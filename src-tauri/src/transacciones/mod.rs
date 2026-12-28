@@ -357,6 +357,7 @@ mod tests {
                         cantidad_milli: 1_000,
                         precio_unit_centavos: 10_000,
                         costo_unit_centavos: Some(5_000),
+                        alicuota_iva_bps: 2100,
                         total_linea_centavos: 10_000,
                     }],
                 },

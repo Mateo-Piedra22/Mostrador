@@ -676,8 +676,20 @@ pub fn datos_ticket_reporte_z(nombre_comercio: &str, cuit: &str, turno: &TurnoCa
         if let Some(m) = pm.monto_centavos {
             items.push(LineaTicket {
                 nombre: pm.medio_nombre.clone(),
-                cantidad_texto: String::new(),
+                cantidad_texto: pm
+                    .cantidad_pagos
+                    .map(|c| format!("{c} op."))
+                    .unwrap_or_default(),
                 total_texto: formatear_centavos_es(Centavos(m), "$"),
+            });
+        }
+    }
+    if let Some(dev_ef) = turno.totales.devoluciones_efectivo_centavos {
+        if dev_ef > 0 {
+            items.push(LineaTicket {
+                nombre: "Devoluciones en efectivo (incl. en egresos)".to_string(),
+                cantidad_texto: String::new(),
+                total_texto: formatear_centavos_es(Centavos(dev_ef), "$"),
             });
         }
     }
@@ -706,7 +718,11 @@ pub fn datos_ticket_reporte_z(nombre_comercio: &str, cuit: &str, turno: &TurnoCa
             .cerrado_en
             .clone()
             .unwrap_or_else(|| turno.abierto_en.clone()),
-        cliente: String::new(),
+        cliente: if turno.usuario_nombre.trim().is_empty() {
+            String::new()
+        } else {
+            format!("Cajero: {}", turno.usuario_nombre.trim())
+        },
         items,
         total_texto: formatear_centavos_es(Centavos(turno.contado_centavos), "$"),
         pagos,

@@ -29,7 +29,7 @@ import {
   parsearMilesimas,
 } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
-import { formatearCuitEnVivo } from "../lib/validacion";
+import { formatearCuitEnVivo, validarCuitArgentino, validarEmail } from "../lib/validacion";
 
 export function PanelCompras() {
   const { moduloActivo } = usePerfil();
@@ -50,6 +50,7 @@ export function PanelCompras() {
 
   // Alta / edición proveedor
   const [editProvId, setEditProvId] = useState(0);
+  const [provOriginal, setProvOriginal] = useState<Proveedor | null>(null);
   const [provNombre, setProvNombre] = useState("");
   const [provCuit, setProvCuit] = useState("");
   const [provTel, setProvTel] = useState("");
@@ -171,6 +172,7 @@ export function PanelCompras() {
 
   function limpiarFormProv() {
     setEditProvId(0);
+    setProvOriginal(null);
     setProvNombre("");
     setProvCuit("");
     setProvTel("");
@@ -181,17 +183,32 @@ export function PanelCompras() {
   async function manejarGuardarProveedor(ev: FormEvent) {
     ev.preventDefault();
     setMensaje(null);
+    if (!provNombre.trim()) {
+      setMensaje({ tipo: "err", texto: "Ingresá la razón social o nombre del proveedor." });
+      return;
+    }
+    const cuitTrim = provCuit.trim();
+    if (cuitTrim && !validarCuitArgentino(cuitTrim)) {
+      setMensaje({ tipo: "err", texto: "El CUIT ingresado no es válido (Módulo 11)." });
+      return;
+    }
+    const emailTrim = provEmail.trim();
+    if (emailTrim && !validarEmail(emailTrim)) {
+      setMensaje({ tipo: "err", texto: "El correo electrónico del proveedor no es válido." });
+      return;
+    }
     try {
+      const orig = editProvId > 0 ? (provOriginal ?? proveedores.find((p) => p.id === editProvId) ?? null) : null;
       await guardarProveedor({
         id: editProvId,
-        nombre: provNombre,
-        cuit: provCuit,
+        nombre: provNombre.trim(),
+        cuit: cuitTrim ? (validarCuitArgentino(cuitTrim) ?? cuitTrim) : "",
         telefono: provTel,
-        email: provEmail,
+        email: emailTrim,
         direccion: provDir,
-        nota: "",
-        saldo_centavos: 0,
-        activo: true,
+        nota: orig?.nota ?? "",
+        saldo_centavos: orig?.saldo_centavos ?? 0,
+        activo: orig?.activo ?? true,
       });
       const editando = editProvId > 0;
       limpiarFormProv();
@@ -640,6 +657,7 @@ export function PanelCompras() {
                       aria-label={`Editar ${p.nombre}`}
                       onClick={() => {
                         setEditProvId(p.id);
+                        setProvOriginal(p);
                         setProvNombre(p.nombre);
                         setProvCuit(p.cuit);
                         setProvTel(p.telefono);

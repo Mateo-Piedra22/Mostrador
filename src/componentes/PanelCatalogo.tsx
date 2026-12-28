@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { truncarMedio } from "../lib/soporte";
 import { Combobox } from "./ui/Combobox";
+import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
@@ -46,6 +47,7 @@ import {
   listarListasPrecios,
   listarProductosCatalogo,
   listarPromociones,
+  listarProveedores,
   listarSeriesProducto,
   listarUnidades,
   obtenerConfigBalanza,
@@ -66,6 +68,7 @@ import {
   type ProductoCatalogo,
   type ProductoDetalle,
   type Promocion,
+  type Proveedor,
   type SerieProducto,
   type UnidadMedida,
   type VarianteProducto,
@@ -90,6 +93,9 @@ import { extraerMensajeError } from "../lib/ipc";
 type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas" | "csv";
 
 const LIMITE_PAGINA = 250;
+const MIMES_IMAGEN_PERMITIDOS = new Set(["image/png", "image/jpeg", "image/webp"]);
+const MAX_BYTES_IMAGEN_VARIANTE = 10 * 1024 * 1024;
+const MAX_BYTES_CSV = 15 * 1024 * 1024;
 
 export function PanelCatalogo() {
   const { moduloActivo } = usePerfil();
@@ -116,6 +122,7 @@ export function PanelCatalogo() {
   const [totalProductos, setTotalProductos] = useState(0);
   const [productos, setProductos] = useState<ProductoCatalogo[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
+  const [proveedores, setProveedores] = useState<Proveedor[]>([]);
   const [unidades, setUnidades] = useState<UnidadMedida[]>([]);
   const [alicuotas, setAlicuotas] = useState<AlicuotaIva[]>([]);
   const [listas, setListas] = useState<ListaPrecio[]>([]);
@@ -168,7 +175,9 @@ export function PanelCatalogo() {
   // Importación masiva CSV
   const [csvTexto, setCsvTexto] = useState("");
   const [csvPreview, setCsvPreview] = useState<PreviewImportacionCsv | null>(null);
-  const [csvActualizar, setCsvActualizar] = useState(true);
+  const [csvActualizar, setCsvActualizar] = useState(false);
+  const [importandoCsv, setImportandoCsv] = useState(false);
+  const [confirmarCsvAbierto, setConfirmarCsvAbierto] = useState(false);
 
   // Ajuste rápido de stock
   const [ajusteDelta, setAjusteDelta] = useState("0");
@@ -176,18 +185,28 @@ export function PanelCatalogo() {
 
   // Auxiliares (soporta edición)
   const [editCatId, setEditCatId] = useState<number | null>(null);
+  const [editCatColor, setEditCatColor] = useState("");
   const [nuevaCat, setNuevaCat] = useState("");
   const [editListaId, setEditListaId] = useState(0);
+  const [editListaPredeterminada, setEditListaPredeterminada] = useState(false);
+  const [editListaActiva, setEditListaActiva] = useState(true);
   const [nuevaListaCod, setNuevaListaCod] = useState("");
   const [nuevaListaNom, setNuevaListaNom] = useState("");
   const [nuevaListaAjustePct, setNuevaListaAjustePct] = useState("0");
 
   // Aumento masivo
   const [campoAumento, setCampoAumento] = useState<"precio" | "costo">("precio");
+  const [catAumentoId, setCatAumentoId] = useState("");
+  const [provAumentoId, setProvAumentoId] = useState("");
   const [pctAumento, setPctAumento] = useState("10");
   const [redondeoPesos, setRedondeoPesos] = useState("10");
   const [motivoAumento, setMotivoAumento] = useState("");
   const [previa, setPrevia] = useState<VistaPreviaAumento[]>([]);
+  const [confirmarAumentoAbierto, setConfirmarAumentoAbierto] = useState(false);
+  const [aplicandoAumento, setAplicandoAumento] = useState(false);
+
+  const prodReqSeqRef = useRef(0);
+  const editReqSeqRef = useRef(0);
 
   // Promociones (soporta edición)
   const [editPromoId, setEditPromoId] = useState(0);
@@ -210,8 +229,9 @@ export function PanelCatalogo() {
   // Carga estática separada de la búsqueda para evitar 9 IPCs por cada tecla.
   const cargarEstaticos = useCallback(async () => {
     try {
-      const [cats, unis, ivas, lsts, hist, prms, bal] = await Promise.all([
+      const [cats, provs, unis, ivas, lsts, hist, prms, bal] = await Promise.all([
         listarCategorias(),
+        listarProveedores().catch(() => []),
         listarUnidades(),
         listarAlicuotasIva(),
         listarListasPrecios(),
@@ -220,6 +240,7 @@ export function PanelCatalogo() {
         obtenerConfigBalanza(),
       ]);
       setCategorias(cats);
+      setProveedores(provs);
       setUnidades(unis);
       setAlicuotas(ivas);
       setListas(lsts);
@@ -235,6 +256,7 @@ export function PanelCatalogo() {
   }, []);
 
   const cargarProductos = useCallback(async () => {
+    const seq = ++prodReqSeqRef.current;
     try {
       const [pagina, kdx] = await Promise.all([
         listarProductosCatalogo(
@@ -247,6 +269,7 @@ export function PanelCatalogo() {
         ),
         listarKardex(editId, 30),
       ]);
+      if (seq !== prodReqSeqRef.current) return;
       const filtrados = pagina.items.filter((p) => {
         if (estadoFiltro === "inactivos" && p.activo) return false;
         if (soloSinStock && (!p.controla_stock || p.es_combo || p.stock_milli > 0)) return false;
@@ -270,6 +293,7 @@ export function PanelCatalogo() {
         }
       }
     } catch (err) {
+      if (seq !== prodReqSeqRef.current) return;
       setMensaje({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cargar el listado de productos."),
@@ -293,6 +317,7 @@ export function PanelCatalogo() {
   }, [cargarProductos, busqueda]);
 
   function limpiarFormulario() {
+    editReqSeqRef.current += 1;
     setDetalleOriginal(null);
     setEditId(null);
     setSku("");
@@ -314,8 +339,10 @@ export function PanelCatalogo() {
   }
 
   async function manejarEditarProducto(id: number) {
+    const seq = ++editReqSeqRef.current;
     try {
       const det = await obtenerProductoDetalle(id);
+      if (seq !== editReqSeqRef.current) return;
       const p = det.producto;
       setDetalleOriginal(det);
       setEditId(p.id);
@@ -333,12 +360,14 @@ export function PanelCatalogo() {
       setImgAlt(p.imagen_alt ?? "");
       if (p.imagen_hash) {
         const url = await obtenerImagenDataUrl(p.imagen_hash, "full").catch(() => null);
+        if (seq !== editReqSeqRef.current) return;
         setImgDataUrl(url);
       } else {
         setImgDataUrl(null);
       }
       if (seriesActivas) {
         const sers = await listarSeriesProducto(p.id).catch(() => []);
+        if (seq !== editReqSeqRef.current) return;
         setSeries(sers);
       }
       for (const v of det.variantes) {
@@ -353,9 +382,11 @@ export function PanelCatalogo() {
         }
       }
       const kdx = await listarKardex(p.id, 30);
+      if (seq !== editReqSeqRef.current) return;
       setKardex(kdx);
       setMensaje({ tipo: "info", texto: `Editando ${p.sku} — ${p.nombre}.` });
     } catch (err) {
+      if (seq !== editReqSeqRef.current) return;
       setMensaje({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cargar el detalle del producto."),
@@ -425,9 +456,47 @@ export function PanelCatalogo() {
     const file = ev.target.files?.[0];
     ev.target.value = "";
     if (!file) return;
-    const text = await file.text();
-    setCsvTexto(text);
-    setCsvPreview(null);
+    if (!file.name.toLowerCase().endsWith(".csv") && file.type !== "text/csv") {
+      setMensaje({ tipo: "err", texto: "Seleccioná un archivo CSV válido (.csv)." });
+      return;
+    }
+    if (file.size > MAX_BYTES_CSV) {
+      setMensaje({ tipo: "err", texto: "El archivo CSV supera el límite permitido de 15 MB." });
+      return;
+    }
+    try {
+      const text = await file.text();
+      setCsvTexto(text);
+      setCsvPreview(null);
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo leer el archivo CSV."),
+      });
+    }
+  }
+
+  async function ejecutarImportacionCsv() {
+    if (importandoCsv) return;
+    setImportandoCsv(true);
+    try {
+      const res = await importarProductosCsv(csvTexto, csvActualizar);
+      setCsvPreview(null);
+      setCsvTexto("");
+      setConfirmarCsvAbierto(false);
+      setMensaje({
+        tipo: "ok",
+        texto: `Importación completada: ${res.creados} creados, ${res.actualizados} actualizados, ${res.omitidos} omitidos.`,
+      });
+      await cargarTodo();
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "Error al importar el CSV."),
+      });
+    } finally {
+      setImportandoCsv(false);
+    }
   }
 
   function agregarCodigoLista() {
@@ -551,10 +620,15 @@ export function PanelCatalogo() {
   async function manejarAltaCategoria(ev: FormEvent) {
     ev.preventDefault();
     try {
-      const colorToken =
-        typeof document !== "undefined"
-          ? getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()
+      const colorExistente =
+        editCatId !== null
+          ? editCatColor || categorias.find((c) => c.id === editCatId)?.color || ""
           : "";
+      const colorToken =
+        colorExistente ||
+        (typeof document !== "undefined"
+          ? getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()
+          : "");
       await guardarCategoria({
         id: editCatId,
         nombre: nuevaCat,
@@ -563,6 +637,7 @@ export function PanelCatalogo() {
         activa: true,
       });
       setEditCatId(null);
+      setEditCatColor("");
       setNuevaCat("");
       toast.success(editCatId ? "Categoría actualizada." : "Categoría creada.");
       await cargarEstaticos();
@@ -582,15 +657,18 @@ export function PanelCatalogo() {
       return;
     }
     try {
+      const orig = editListaId > 0 ? listas.find((l) => l.id === editListaId) : undefined;
       await guardarListaPrecio({
         id: editListaId,
         codigo: nuevaListaCod,
         nombre: nuevaListaNom,
         ajuste_bps: ajusteBps,
-        predeterminada: false,
-        activa: true,
+        predeterminada: editListaId > 0 ? (orig?.predeterminada ?? editListaPredeterminada) : false,
+        activa: editListaId > 0 ? (orig?.activa ?? editListaActiva) : true,
       });
       setEditListaId(0);
+      setEditListaPredeterminada(false);
+      setEditListaActiva(true);
       setNuevaListaCod("");
       setNuevaListaNom("");
       setNuevaListaAjustePct("0");
@@ -616,8 +694,8 @@ export function PanelCatalogo() {
       return null;
     }
     return {
-      categoria_id: null,
-      proveedor_id: null,
+      categoria_id: catAumentoId ? Number(catAumentoId) : null,
+      proveedor_id: provAumentoId ? Number(provAumentoId) : null,
       campo: campoAumento,
       porcentaje_bps: pctBps,
       redondeo_multiplo_centavos: redondeoC,
@@ -645,11 +723,17 @@ export function PanelCatalogo() {
   }
 
   async function manejarAplicarAumento() {
+    if (aplicandoAumento) return;
     setMensaje(null);
     const filtro = construirFiltroAumento(motivoAumento);
-    if (!filtro) return;
+    if (!filtro) {
+      setConfirmarAumentoAbierto(false);
+      return;
+    }
+    setAplicandoAumento(true);
     try {
       const n = await aplicarAumentoMasivo(filtro);
+      setConfirmarAumentoAbierto(false);
       setPrevia([]);
       setMotivoAumento("");
       setMensaje({
@@ -662,6 +746,8 @@ export function PanelCatalogo() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo aplicar el aumento masivo."),
       });
+    } finally {
+      setAplicandoAumento(false);
     }
   }
 
@@ -1046,14 +1132,32 @@ export function PanelCatalogo() {
                                 const file = ev.target.files?.[0];
                                 ev.target.value = "";
                                 if (!file) return;
-                                const reader = new FileReader();
-                                const raw = await new Promise<string>((resolve) => {
-                                  reader.onload = () =>
-                                    resolve(typeof reader.result === "string" ? reader.result : "");
-                                  reader.readAsDataURL(file);
-                                });
-                                const b64 = raw.includes(",") ? (raw.split(",")[1] ?? "") : raw;
+                                if (!MIMES_IMAGEN_PERMITIDOS.has(file.type)) {
+                                  setMensaje({
+                                    tipo: "err",
+                                    texto: "Formato de imagen no permitido. Usá PNG, JPG o WEBP.",
+                                  });
+                                  return;
+                                }
+                                if (file.size > MAX_BYTES_IMAGEN_VARIANTE) {
+                                  setMensaje({
+                                    tipo: "err",
+                                    texto: "La imagen supera el tamaño máximo de 10 MB.",
+                                  });
+                                  return;
+                                }
                                 try {
+                                  const raw = await new Promise<string>((resolve, reject) => {
+                                    const reader = new FileReader();
+                                    reader.onload = () =>
+                                      resolve(
+                                        typeof reader.result === "string" ? reader.result : "",
+                                      );
+                                    reader.onerror = () =>
+                                      reject(new Error("No se pudo leer el archivo de imagen."));
+                                    reader.readAsDataURL(file);
+                                  });
+                                  const b64 = raw.includes(",") ? (raw.split(",")[1] ?? "") : raw;
                                   const res = await guardarImagenVariante(
                                     v.id,
                                     b64,
@@ -1704,8 +1808,21 @@ export function PanelCatalogo() {
                   required
                 />
                 <button type="submit" className="btn btn-primario btn-sm">
-                  Agregar
+                  {editCatId !== null ? "Actualizar" : "Agregar"}
                 </button>
+                {editCatId !== null && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setEditCatId(null);
+                      setEditCatColor("");
+                      setNuevaCat("");
+                    }}
+                  >
+                    Cancelar
+                  </button>
+                )}
               </form>
             )}
             <ul>
@@ -1718,6 +1835,7 @@ export function PanelCatalogo() {
                       className="btn btn-sm"
                       onClick={() => {
                         setEditCatId(c.id);
+                        setEditCatColor(c.color);
                         setNuevaCat(c.nombre);
                       }}
                     >
@@ -1764,6 +1882,22 @@ export function PanelCatalogo() {
                 <button type="submit" className="btn btn-primario btn-sm">
                   {editListaId > 0 ? "Actualizar" : "Agregar"}
                 </button>
+                {editListaId > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setEditListaId(0);
+                      setEditListaPredeterminada(false);
+                      setEditListaActiva(true);
+                      setNuevaListaCod("");
+                      setNuevaListaNom("");
+                      setNuevaListaAjustePct("0");
+                    }}
+                  >
+                    Cancelar
+                  </button>
+                )}
               </form>
             )}
             <ul>
@@ -1778,6 +1912,8 @@ export function PanelCatalogo() {
                       className="btn btn-sm"
                       onClick={() => {
                         setEditListaId(l.id);
+                        setEditListaPredeterminada(l.predeterminada);
+                        setEditListaActiva(l.activa);
                         setNuevaListaCod(l.codigo);
                         setNuevaListaNom(l.nombre);
                         setNuevaListaAjustePct(String(l.ajuste_bps / 100).replace(".", ","));
@@ -1813,10 +1949,43 @@ export function PanelCatalogo() {
               <select
                 aria-label="Campo a ajustar"
                 value={campoAumento}
-                onChange={(e) => setCampoAumento(e.target.value as "precio" | "costo")}
+                onChange={(e) => {
+                  setCampoAumento(e.target.value as "precio" | "costo");
+                  setPrevia([]);
+                }}
               >
                 <option value="precio">Precio de venta</option>
                 {puedeVerCosto && <option value="costo">Costo</option>}
+              </select>
+              <select
+                aria-label="Categoría del aumento masivo"
+                value={catAumentoId}
+                onChange={(e) => {
+                  setCatAumentoId(e.target.value);
+                  setPrevia([]);
+                }}
+              >
+                <option value="">Todas las categorías</option>
+                {categorias.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Proveedor del aumento masivo"
+                value={provAumentoId}
+                onChange={(e) => {
+                  setProvAumentoId(e.target.value);
+                  setPrevia([]);
+                }}
+              >
+                <option value="">Todos los proveedores</option>
+                {proveedores.map((pr) => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.nombre}
+                  </option>
+                ))}
               </select>
               <input
                 type="text"
@@ -1824,7 +1993,10 @@ export function PanelCatalogo() {
                 placeholder="% ajuste"
                 aria-label="Porcentaje de ajuste"
                 value={pctAumento}
-                onChange={(e) => setPctAumento(e.target.value)}
+                onChange={(e) => {
+                  setPctAumento(e.target.value);
+                  setPrevia([]);
+                }}
               />
               <input
                 type="text"
@@ -1832,7 +2004,10 @@ export function PanelCatalogo() {
                 placeholder="Redondeo $"
                 aria-label="Redondeo en pesos"
                 value={redondeoPesos}
-                onChange={(e) => setRedondeoPesos(e.target.value)}
+                onChange={(e) => {
+                  setRedondeoPesos(e.target.value);
+                  setPrevia([]);
+                }}
               />
               <input
                 type="text"
@@ -1844,7 +2019,7 @@ export function PanelCatalogo() {
               <button
                 type="button"
                 className="btn"
-                disabled={!puedeEditar}
+                disabled={!puedeEditar || aplicandoAumento}
                 onClick={() => void manejarPreviaAumento()}
               >
                 Previsualizar
@@ -1852,8 +2027,10 @@ export function PanelCatalogo() {
               <button
                 type="button"
                 className="btn btn-primario"
-                disabled={!puedeEditar || previa.length === 0 || !motivoAumento.trim()}
-                onClick={() => void manejarAplicarAumento()}
+                disabled={
+                  !puedeEditar || aplicandoAumento || previa.length === 0 || !motivoAumento.trim()
+                }
+                onClick={() => setConfirmarAumentoAbierto(true)}
               >
                 Aplicar a {formatearEnteroEs(previa.length)}
               </button>
@@ -2096,13 +2273,17 @@ export function PanelCatalogo() {
             className="mono"
             placeholder="sku;nombre;precio;costo;stock;categoria&#10;ART-100;Gaseosa 2L;2800;1900;24;Bebidas"
             value={csvTexto}
-            onChange={(e) => setCsvTexto(e.target.value)}
+            onChange={(e) => {
+              setCsvTexto(e.target.value);
+              setCsvPreview(null);
+            }}
           />
           <div className="acciones-fila">
             <label className="check-inline">
               <input
                 type="checkbox"
                 checked={csvActualizar}
+                disabled={importandoCsv}
                 onChange={(e) => setCsvActualizar(e.target.checked)}
               />
               <span>Actualizar productos existentes si coincide el SKU</span>
@@ -2110,7 +2291,7 @@ export function PanelCatalogo() {
             <button
               type="button"
               className="btn"
-              disabled={!csvTexto.trim()}
+              disabled={!csvTexto.trim() || importandoCsv}
               onClick={() =>
                 void previsualizarImportacionCsv(csvTexto)
                   .then((prev) => {
@@ -2133,27 +2314,16 @@ export function PanelCatalogo() {
             <button
               type="button"
               className="btn btn-primario"
-              disabled={!puedeEditar || !csvPreview}
-              onClick={() =>
-                void importarProductosCsv(csvTexto, csvActualizar)
-                  .then((res) => {
-                    setCsvPreview(null);
-                    setCsvTexto("");
-                    setMensaje({
-                      tipo: "ok",
-                      texto: `Importación completada: ${res.creados} creados, ${res.actualizados} actualizados, ${res.omitidos} omitidos.`,
-                    });
-                    return cargarTodo();
-                  })
-                  .catch((err) =>
-                    setMensaje({
-                      tipo: "err",
-                      texto: extraerMensajeError(err, "Error al importar el CSV."),
-                    }),
-                  )
-              }
+              disabled={!puedeEditar || !csvPreview || importandoCsv}
+              onClick={() => {
+                if (csvActualizar && csvPreview && csvPreview.duplicadas > 0) {
+                  setConfirmarCsvAbierto(true);
+                  return;
+                }
+                void ejecutarImportacionCsv();
+              }}
             >
-              Confirmar importación
+              {importandoCsv ? "Importando…" : "Confirmar importación"}
             </button>
           </div>
           {csvPreview && (
@@ -2207,6 +2377,26 @@ export function PanelCatalogo() {
           )}
         </section>
       )}
+
+      <DialogoConfirmacion
+        abierto={confirmarAumentoAbierto}
+        titulo="Confirmar aumento masivo"
+        descripcion={`Se actualizará el ${campoAumento === "costo" ? "costo" : "precio de venta"} de ${formatearEnteroEs(previa.length)} producto(s) con un ajuste de ${pctAumento}% y redondeo $${redondeoPesos || "0"}. Motivo: ${motivoAumento.trim()}.`}
+        etiquetaConfirmar={`Aplicar a ${formatearEnteroEs(previa.length)}`}
+        procesando={aplicandoAumento}
+        onConfirmar={() => void manejarAplicarAumento()}
+        onCancelar={() => setConfirmarAumentoAbierto(false)}
+      />
+
+      <DialogoConfirmacion
+        abierto={confirmarCsvAbierto}
+        titulo="Sobrescribir productos existentes"
+        descripcion={`Esta importación actualizará ${formatearEnteroEs(csvPreview?.duplicadas ?? 0)} producto(s) existente(s) cuyo SKU coincide con el CSV. ¿Querés continuar?`}
+        etiquetaConfirmar="Sobrescribir e importar"
+        procesando={importandoCsv}
+        onConfirmar={() => void ejecutarImportacionCsv()}
+        onCancelar={() => setConfirmarCsvAbierto(false)}
+      />
     </>
   );
 }

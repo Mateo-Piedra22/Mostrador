@@ -6,7 +6,7 @@ pub mod perfil;
 pub mod semilla;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -46,8 +46,9 @@ pub struct EstadoSistema {
 }
 
 /// Contenedor compartido de conexión SQLite protegida por [`Mutex`].
+#[derive(Clone)]
 pub struct BaseDatos {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
     ruta: PathBuf,
     dir_datos: PathBuf,
 }
@@ -89,7 +90,7 @@ impl BaseDatos {
         let mut conn = Connection::open(&ruta)?;
         Self::configurar_y_preparar(&mut conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             ruta,
             dir_datos: dir_datos.to_path_buf(),
         })
@@ -101,7 +102,7 @@ impl BaseDatos {
         let mut conn = Connection::open_in_memory()?;
         Self::configurar_y_preparar(&mut conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             ruta: PathBuf::from(":memory:"),
             dir_datos: PathBuf::from("."),
         })

@@ -411,7 +411,7 @@ pub fn obtener_libro_cliente(
     })
 }
 
-/// Exporta los datos personales e historial de un cliente (Ley 25.326; requiere `customers.manage`).
+/// Exporta los datos personales y el historial asociado de un cliente (Ley 25.326; requiere `audit.view`, `BED-020`).
 #[tauri::command]
 pub fn exportar_datos_cliente(
     token: Option<String>,
@@ -419,12 +419,12 @@ pub fn exportar_datos_cliente(
     bd: State<'_, BaseDatos>,
 ) -> Result<ExportacionCliente, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "customers.manage")?;
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "audit.view")?;
         clientes::exportar_datos_cliente(conn, &actor, cliente_id)
     })
 }
 
-/// Anonimiza los datos personales de un cliente preservando integridad contable (Ley 25.326).
+/// Anonimiza los datos personales de un cliente preservando integridad contable (Ley 25.326; requiere `config.manage`, `BED-020`).
 #[tauri::command]
 pub fn anonimizar_cliente(
     token: Option<String>,
@@ -433,7 +433,7 @@ pub fn anonimizar_cliente(
     bd: State<'_, BaseDatos>,
 ) -> Result<ClienteResumen, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "customers.manage")?;
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "config.manage")?;
         clientes::anonimizar_cliente(conn, &actor, cliente_id, &motivo)
     })
 }

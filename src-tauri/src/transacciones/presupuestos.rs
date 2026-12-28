@@ -29,7 +29,7 @@ pub struct PresupuestoResumen {
     pub cliente_nombre: String,
     /// Total final.
     pub total_centavos: i64,
-    /// Estado (`abierto`, `convertido`).
+    /// Estado (`abierto`, `cerrado`, `convertido`).
     pub estado: String,
     /// ID de venta generada (si se convirtió).
     pub venta_id_convertida: Option<i64>,
@@ -57,8 +57,19 @@ pub struct PresupuestoItem {
     /// Costo unitario (`None` si el actor no posee `catalog.see_cost`).
     #[serde(default)]
     pub costo_unit_centavos: Option<i64>,
+    /// Alícuota IVA en basis points (`2100 = 21%`, `1050 = 10,5%`, `0 = exento`).
+    #[serde(default = "alicuota_iva_defecto")]
+    pub alicuota_iva_bps: u32,
     /// Total de línea.
     pub total_linea_centavos: i64,
+}
+
+fn alicuota_iva_defecto() -> u32 {
+    2100
+}
+
+fn condicion_iva_defecto() -> String {
+    "consumidor_final".to_string()
 }
 
 /// Detalle completo de un presupuesto.
@@ -68,6 +79,15 @@ pub struct PresupuestoDetalle {
     pub resumen: PresupuestoResumen,
     /// ID de cliente opcional.
     pub cliente_id: Option<i64>,
+    /// CUIT o DNI del cliente (vacío si es consumidor final sin cargar).
+    #[serde(default)]
+    pub cliente_documento: String,
+    /// Condición frente al IVA del cliente.
+    #[serde(default = "condicion_iva_defecto")]
+    pub cliente_condicion_iva: String,
+    /// Dirección del cliente (vacía si no fue cargada).
+    #[serde(default)]
+    pub cliente_direccion: String,
     /// Subtotal bruto.
     pub subtotal_centavos: i64,
     /// Descuento en bps.
@@ -144,6 +164,7 @@ pub fn listar_presupuestos(
         let coincide = match est_filtro {
             "abiertos" => item.estado == "abierto" && !item.vencido,
             "vencidos" => item.vencido,
+            "cerrados" => item.estado == "cerrado",
             "convertidos" => item.estado == "convertido",
             _ => true,
         };
@@ -224,10 +245,34 @@ pub fn obtener_presupuesto(
     let dias_restantes = dias_hasta_vencimiento(&fecha, valido_dias, hoy);
     let vencido = estado == "abierto" && dias_restantes.is_some_and(|d| d < 0);
 
+    let (cliente_documento, cliente_condicion_iva, cliente_direccion) =
+        if let Some(cid) = cliente_id {
+            conn.query_row(
+                "SELECT documento, condicion_iva, direccion FROM clientes WHERE id = ?1",
+                [cid],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or_else(|| (String::new(), condicion_iva_defecto(), String::new()))
+        } else {
+            (String::new(), condicion_iva_defecto(), String::new())
+        };
+
     let mut stmt_it = conn.prepare(
-        "SELECT producto_id, sku, nombre, variante, unidad, cantidad_milli,
-                precio_unit_centavos, costo_unit_centavos, total_linea_centavos
-         FROM presupuesto_items WHERE presupuesto_id = ?1 ORDER BY id ASC",
+        "SELECT pi.producto_id, pi.sku, pi.nombre, pi.variante, pi.unidad, pi.cantidad_milli,
+                pi.precio_unit_centavos, pi.costo_unit_centavos,
+                COALESCE(a.tasa_bps, 2100), pi.total_linea_centavos
+         FROM presupuesto_items pi
+         LEFT JOIN productos p ON p.id = pi.producto_id
+         LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
+         WHERE pi.presupuesto_id = ?1
+         ORDER BY pi.id ASC",
     )?;
     let filas_it = stmt_it.query_map([id], |r| {
         Ok(PresupuestoItem {
@@ -239,7 +284,8 @@ pub fn obtener_presupuesto(
             cantidad_milli: r.get(5)?,
             precio_unit_centavos: r.get(6)?,
             costo_unit_centavos: if ver_costos { Some(r.get(7)?) } else { None },
-            total_linea_centavos: r.get(8)?,
+            alicuota_iva_bps: u32::try_from(r.get::<_, i64>(8)?).unwrap_or(2100),
+            total_linea_centavos: r.get(9)?,
         })
     })?;
     let mut items = Vec::new();
@@ -262,6 +308,9 @@ pub fn obtener_presupuesto(
             nota,
         },
         cliente_id,
+        cliente_documento,
+        cliente_condicion_iva,
+        cliente_direccion,
         subtotal_centavos,
         descuento_bps: u32::try_from(descuento_bps).unwrap_or(0),
         descuento_centavos,
@@ -322,10 +371,25 @@ pub fn guardar_presupuesto(
             )
             .optional()?;
         if let Some(est) = est_prev {
-            if est == "convertido" {
-                return Err(ErrorMostrador::Validacion(
-                    "No se puede editar un presupuesto que ya fue convertido a venta.".to_string(),
-                ));
+            match est.as_str() {
+                "convertido" => {
+                    return Err(ErrorMostrador::Validacion(
+                        "No se puede editar un presupuesto que ya fue convertido a venta."
+                            .to_string(),
+                    ));
+                }
+                "cerrado" => {
+                    return Err(ErrorMostrador::Validacion(
+                        "No se puede editar un presupuesto cerrado. Reabrilo primero para modificarlo."
+                            .to_string(),
+                    ));
+                }
+                "abierto" => {}
+                otro => {
+                    return Err(ErrorMostrador::Validacion(format!(
+                        "No se puede editar un presupuesto en estado '{otro}'."
+                    )));
+                }
             }
         } else {
             return Err(ErrorMostrador::NoEncontrado(format!("Presupuesto #{eid}")));
@@ -383,8 +447,12 @@ pub fn guardar_presupuesto(
     if requiere_price_override
         && actor.seguridad_activa
         && !actor.tiene_permiso("pos.price_override")
-        && !token_consumido
     {
+        if token_consumido {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para modificar precios en presupuestos (solicitá autorización de supervisor específica).".to_string(),
+            ));
+        }
         seguridad::consumir_autorizacion_supervisor(
             &tx,
             actor.usuario_id,
@@ -568,6 +636,11 @@ pub fn preparar_conversion_presupuesto(
 ) -> Result<EstadoCarrito, ErrorMostrador> {
     let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
     let det = obtener_presupuesto(conn, actor, id)?;
+    if det.resumen.estado == "cerrado" {
+        return Err(ErrorMostrador::Validacion(format!(
+            "El presupuesto #{id} está cerrado. Reabrilo antes de convertirlo a venta."
+        )));
+    }
     if det.resumen.estado != "abierto" || det.resumen.venta_id_convertida.is_some() {
         return Err(ErrorMostrador::Validacion(format!(
             "El presupuesto #{id} ya fue convertido a venta."

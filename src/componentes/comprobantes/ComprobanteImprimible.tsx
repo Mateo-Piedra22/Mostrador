@@ -87,11 +87,11 @@ export interface DatosReporteZ {
   ingresos_centavos: number;
   cobros_fiado_centavos: number;
   egresos_centavos: number;
-  devoluciones_efectivo_centavos: number;
+  devoluciones_efectivo_centavos: number | null;
   efectivo_esperado_centavos: number;
   efectivo_contado_centavos: number;
   diferencia_centavos: number;
-  por_medio: Array<{ nombre: string; cantidad: number; total_centavos: number }>;
+  por_medio: Array<{ nombre: string; cantidad: number | null; total_centavos: number }>;
 }
 
 export interface DatosComprobante {
@@ -155,60 +155,31 @@ function padIzq(num: number, digitos: number): string {
 }
 
 /**
- * Matriz SVG determinística pura en JSX para QR fiscal ARCA (`role="img"`).
- * No usa `dangerouslySetInnerHTML`. En Fase 10 podrá recibir módulos ISO/IEC 18004 desde Rust.
+ * Recuadro honesto mostrado cuando un comprobante fiscal no dispone de geometría QR oficial.
+ * Nunca fabrica ni simula un código QR.
  */
-function QrFiscalSvg({ payload, clase }: { payload: string; clase: string }) {
-  const n = 21;
-  const modulos: Array<{ x: number; y: number }> = [];
-  const esFinder = (r: number, c: number) =>
-    (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
-  const pintarFinder = (or: number, oc: number) => {
-    for (let r = 0; r < 7; r += 1) {
-      for (let c = 0; c < 7; c += 1) {
-        const borde = r === 0 || r === 6 || c === 0 || c === 6;
-        const centro = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        if (borde || centro) modulos.push({ x: oc + c, y: or + r });
-      }
-    }
-  };
-  pintarFinder(0, 0);
-  pintarFinder(0, n - 7);
-  pintarFinder(n - 7, 0);
-
-  let hash = 2166136261;
-  for (let i = 0; i < payload.length; i += 1) {
-    hash ^= payload.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  for (let r = 0; r < n; r += 1) {
-    for (let c = 0; c < n; c += 1) {
-      if (esFinder(r, c)) continue;
-      if (r === 6 || c === 6) {
-        if ((r + c) % 2 === 0) modulos.push({ x: c, y: r });
-        continue;
-      }
-      hash ^= (r * 31 + c * 17) & 0xff;
-      hash = Math.imul(hash, 16777619);
-      if ((hash >>> 0) % 3 !== 0) {
-        modulos.push({ x: c, y: r });
-      }
-    }
-  }
-
+function QrFiscalNoDisponible({ clase }: { clase: string }) {
   return (
-    <svg
+    <div
       className={clase}
-      viewBox={`-1 -1 ${n + 2} ${n + 2}`}
-      role="img"
-      aria-label="Código QR fiscal ARCA"
-      shapeRendering="crispEdges"
+      role="note"
+      aria-label="QR fiscal no disponible"
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        textAlign: "center",
+        padding: 4,
+        border: "1px dashed var(--paper-muted)",
+        background: "var(--paper-sub)",
+        color: "var(--paper-muted)",
+        fontSize: "0.72em",
+        fontWeight: 600,
+        lineHeight: 1.2,
+      }}
     >
-      <rect x={-1} y={-1} width={n + 2} height={n + 2} fill="var(--paper-pure-bg)" />
-      {modulos.map((m) => (
-        <rect key={`${m.x}-${m.y}`} x={m.x} y={m.y} width={1} height={1} fill="var(--paper-pure-ink)" />
-      ))}
-    </svg>
+      QR fiscal no disponible
+    </div>
   );
 }
 
@@ -420,7 +391,11 @@ export function ComprobanteImprimible({
             </div>
             <div className="comp-total-fila">
               <span>Devoluciones efectivo</span>
-              <span className="mono">-{fmt(datos.reporte_z.devoluciones_efectivo_centavos)}</span>
+              <span className="mono">
+                {datos.reporte_z.devoluciones_efectivo_centavos === null
+                  ? "—"
+                  : `-${fmt(datos.reporte_z.devoluciones_efectivo_centavos)}`}
+              </span>
             </div>
           </div>
           <div className="comp-totales">
@@ -443,7 +418,8 @@ export function ComprobanteImprimible({
               {datos.reporte_z.por_medio.map((pm) => (
                 <div key={pm.nombre} className="comp-total-fila">
                   <span>
-                    {pm.nombre} ({pm.cantidad})
+                    {pm.nombre}
+                    {pm.cantidad !== null ? ` (${pm.cantidad})` : ""}
                   </span>
                   <span className="mono">{fmt(pm.total_centavos)}</span>
                 </div>
@@ -631,7 +607,7 @@ export function ComprobanteImprimible({
                 ariaLabel="Código QR fiscal ARCA"
               />
             ) : (
-              <QrFiscalSvg payload={fiscal.qr_url} clase={claseQr} />
+              <QrFiscalNoDisponible clase={claseQr} />
             )}
             <div>
               <div>

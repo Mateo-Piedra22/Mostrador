@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Printer } from "lucide-react";
+import { toast } from "sonner";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
@@ -7,12 +8,13 @@ import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearCentavosEs } from "../lib/dinero";
-import { presupuestoResumenAComprobante } from "../lib/impresion_helpers";
+import { presupuestoDetalleAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
 import {
   eliminarPresupuesto,
   guardarCarritoActivo,
   listarPresupuestos,
+  obtenerPresupuesto,
   prepararConversionPresupuesto,
   reabrirPresupuesto,
   type PresupuestoResumen,
@@ -31,8 +33,27 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
   const [aBorrar, setABorrar] = useState<PresupuestoResumen | null>(null);
   const [vencidoAConvertir, setVencidoAConvertir] = useState<PresupuestoResumen | null>(null);
   const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
+  const [cargandoCompId, setCargandoCompId] = useState<number | null>(null);
   const [procesando, setProcesando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
+
+  async function manejarImprimirPresupuesto(p: PresupuestoResumen) {
+    if (cargandoCompId !== null) return;
+    setCargandoCompId(p.id);
+    try {
+      const detalle = await obtenerPresupuesto(p.id);
+      setComprobante(presupuestoDetalleAComprobante(detalle, perfil));
+    } catch (err) {
+      toast.error(
+        extraerMensajeError(
+          err,
+          `No se pudo cargar el detalle del presupuesto #${p.id} para imprimir.`,
+        ),
+      );
+    } finally {
+      setCargandoCompId(null);
+    }
+  }
 
   const cargar = useCallback(async () => {
     try {
@@ -220,10 +241,11 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
                         type="button"
                         className="btn btn-sm"
                         aria-label={`Imprimir presupuesto #${p.id}`}
-                        onClick={() => setComprobante(presupuestoResumenAComprobante(p, perfil))}
+                        disabled={cargandoCompId === p.id}
+                        onClick={() => void manejarImprimirPresupuesto(p)}
                       >
                         <Printer size={14} aria-hidden="true" />
-                        <span>Imprimir</span>
+                        <span>{cargandoCompId === p.id ? "Cargando…" : "Imprimir"}</span>
                       </button>
                       {p.estado === "abierto" ? (
                         <button

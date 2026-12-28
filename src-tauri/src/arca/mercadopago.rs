@@ -11,6 +11,7 @@ use crate::arca::secretos;
 use crate::arca::transporte::TransporteHttp;
 use crate::arca::wsfe::centavos_a_decimal_arca;
 use crate::core::fecha::ahora_ar_iso8601;
+use crate::db::BaseDatos;
 use crate::error::ErrorMostrador;
 
 const API_MP_BASE: &str = "https://api.mercadopago.com";
@@ -241,22 +242,23 @@ pub fn listar_cobros_digitales(
     Ok(out)
 }
 
-/// Crea una orden QR dinámica real en Mercado Pago Orders (`POST /v1/orders`) sin floats.
-pub fn crear_orden_mercadopago_qr(
-    conn: &Connection,
+struct OrdenQrPersistir {
+    ext_ref: String,
+    order_id: Option<String>,
+    qr_payload: String,
+    estado: &'static str,
+    raw_json: String,
+    expira_en: Option<String>,
+}
+
+fn ejecutar_orden_qr_http(
+    cfg: &ConfigCobroDigital,
     dir_datos: &Path,
     transporte: &dyn TransporteHttp,
     monto_centavos: i64,
     referencia: &str,
     descripcion: &str,
-    venta_id: Option<i64>,
-) -> Result<CobroDigital, ErrorMostrador> {
-    if monto_centavos <= 0 {
-        return Err(ErrorMostrador::Validacion(
-            "El monto del cobro debe ser mayor a cero.".to_string(),
-        ));
-    }
-    let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+) -> Result<OrdenQrPersistir, ErrorMostrador> {
     if cfg.mp_pos_external_id.trim().is_empty() {
         return Err(ErrorMostrador::Validacion(
             "Configurá el ID externo de caja (POS) de Mercado Pago antes de generar un QR."
@@ -313,30 +315,73 @@ pub fn crear_orden_mercadopago_qr(
     let estado_raw = val["status"].as_str().unwrap_or("created");
     let estado = mapear_estado_mp(estado_raw);
     let expira_en = val["expiration_time"].as_str().map(str::to_string);
-    let ahora = ahora_ar_iso8601();
 
+    Ok(OrdenQrPersistir {
+        ext_ref,
+        order_id,
+        qr_payload,
+        estado,
+        raw_json: resp.cuerpo,
+        expira_en,
+    })
+}
+
+fn persistir_orden_qr(
+    conn: &Connection,
+    monto_centavos: i64,
+    venta_id: Option<i64>,
+    datos: OrdenQrPersistir,
+) -> Result<CobroDigital, ErrorMostrador> {
+    let ahora = ahora_ar_iso8601();
     conn.execute(
         "INSERT INTO cobros_digitales
             (proveedor, external_reference, order_id, venta_id, monto_centavos, estado,
              qr_payload, raw_estado_json, intentos, ultimo_error, expira_en, creado_en, actualizado_en)
          VALUES ('mercadopago_qr', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, '', ?8, ?9, ?9)",
         params![
-            ext_ref,
-            order_id,
+            datos.ext_ref,
+            datos.order_id,
             venta_id,
             monto_centavos,
-            estado,
-            qr_payload,
-            resp.cuerpo,
-            expira_en,
+            datos.estado,
+            datos.qr_payload,
+            datos.raw_json,
+            datos.expira_en,
             ahora
         ],
     )?;
     obtener_cobro_digital(conn, conn.last_insert_rowid())
 }
 
-/// Crea una intención de cobro real en una terminal Mercado Pago Point (`payment-intents`).
-pub fn crear_intencion_mercadopago_point(
+/// Crea una orden QR dinámica real en Mercado Pago Orders liberando el `Mutex<Connection>` durante HTTPS (`BED-004`).
+pub fn crear_orden_mercadopago_qr_sin_lock(
+    bd: &BaseDatos,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    monto_centavos: i64,
+    referencia: &str,
+    descripcion: &str,
+    venta_id: Option<i64>,
+) -> Result<CobroDigital, ErrorMostrador> {
+    if monto_centavos <= 0 {
+        return Err(ErrorMostrador::Validacion(
+            "El monto del cobro debe ser mayor a cero.".to_string(),
+        ));
+    }
+    let cfg = bd.con_conexion(|conn| cobros_digitales::obtener_config_cobro_digital(conn))?;
+    let datos = ejecutar_orden_qr_http(
+        &cfg,
+        dir_datos,
+        transporte,
+        monto_centavos,
+        referencia,
+        descripcion,
+    )?;
+    bd.con_conexion(|conn| persistir_orden_qr(conn, monto_centavos, venta_id, datos))
+}
+
+/// Crea una orden QR dinámica real en Mercado Pago Orders (`POST /v1/orders`) sin floats.
+pub fn crear_orden_mercadopago_qr(
     conn: &Connection,
     dir_datos: &Path,
     transporte: &dyn TransporteHttp,
@@ -351,6 +396,25 @@ pub fn crear_intencion_mercadopago_point(
         ));
     }
     let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+    let datos = ejecutar_orden_qr_http(
+        &cfg,
+        dir_datos,
+        transporte,
+        monto_centavos,
+        referencia,
+        descripcion,
+    )?;
+    persistir_orden_qr(conn, monto_centavos, venta_id, datos)
+}
+
+fn ejecutar_point_http(
+    cfg: &ConfigCobroDigital,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    monto_centavos: i64,
+    referencia: &str,
+    descripcion: &str,
+) -> Result<(String, Option<String>, String), ErrorMostrador> {
     let device_id = cfg.mp_point_device_id.trim();
     if device_id.is_empty() {
         return Err(ErrorMostrador::Validacion(
@@ -392,16 +456,174 @@ pub fn crear_intencion_mercadopago_point(
         ))
     })?;
     let order_id = val["id"].as_str().map(str::to_string);
-    let ahora = ahora_ar_iso8601();
+    Ok((ext_ref, order_id, resp.cuerpo))
+}
 
+fn persistir_point(
+    conn: &Connection,
+    monto_centavos: i64,
+    venta_id: Option<i64>,
+    ext_ref: String,
+    order_id: Option<String>,
+    raw_json: String,
+) -> Result<CobroDigital, ErrorMostrador> {
+    let ahora = ahora_ar_iso8601();
     conn.execute(
         "INSERT INTO cobros_digitales
             (proveedor, external_reference, order_id, venta_id, monto_centavos, estado,
              qr_payload, raw_estado_json, intentos, ultimo_error, expira_en, creado_en, actualizado_en)
          VALUES ('mercadopago_point', ?1, ?2, ?3, ?4, 'pendiente', '', ?5, 1, '', NULL, ?6, ?6)",
-        params![ext_ref, order_id, venta_id, monto_centavos, resp.cuerpo, ahora],
+        params![ext_ref, order_id, venta_id, monto_centavos, raw_json, ahora],
     )?;
     obtener_cobro_digital(conn, conn.last_insert_rowid())
+}
+
+/// Crea una intención de cobro Point liberando el `Mutex<Connection>` durante HTTPS (`BED-004`).
+pub fn crear_intencion_mercadopago_point_sin_lock(
+    bd: &BaseDatos,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    monto_centavos: i64,
+    referencia: &str,
+    descripcion: &str,
+    venta_id: Option<i64>,
+) -> Result<CobroDigital, ErrorMostrador> {
+    if monto_centavos <= 0 {
+        return Err(ErrorMostrador::Validacion(
+            "El monto del cobro debe ser mayor a cero.".to_string(),
+        ));
+    }
+    let cfg = bd.con_conexion(|conn| cobros_digitales::obtener_config_cobro_digital(conn))?;
+    let (ext_ref, order_id, raw_json) = ejecutar_point_http(
+        &cfg,
+        dir_datos,
+        transporte,
+        monto_centavos,
+        referencia,
+        descripcion,
+    )?;
+    bd.con_conexion(|conn| {
+        persistir_point(conn, monto_centavos, venta_id, ext_ref, order_id, raw_json)
+    })
+}
+
+/// Crea una intención de cobro real en una terminal Mercado Pago Point (`payment-intents`).
+pub fn crear_intencion_mercadopago_point(
+    conn: &Connection,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    monto_centavos: i64,
+    referencia: &str,
+    descripcion: &str,
+    venta_id: Option<i64>,
+) -> Result<CobroDigital, ErrorMostrador> {
+    if monto_centavos <= 0 {
+        return Err(ErrorMostrador::Validacion(
+            "El monto del cobro debe ser mayor a cero.".to_string(),
+        ));
+    }
+    let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+    let (ext_ref, order_id, raw_json) = ejecutar_point_http(
+        &cfg,
+        dir_datos,
+        transporte,
+        monto_centavos,
+        referencia,
+        descripcion,
+    )?;
+    persistir_point(conn, monto_centavos, venta_id, ext_ref, order_id, raw_json)
+}
+
+enum ResultadoConsultaEstado {
+    ErrorHttp {
+        mensaje: String,
+    },
+    Actualizado {
+        nuevo_estado: &'static str,
+        raw_json: String,
+    },
+}
+
+fn ejecutar_consulta_estado_http(
+    actual: &CobroDigital,
+    order_id: &str,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+) -> Result<ResultadoConsultaEstado, ErrorMostrador> {
+    let token = leer_token_mp(dir_datos)?;
+    let url = if actual.proveedor == "mercadopago_point" {
+        format!("{API_MP_BASE}/point/integration-api/payment-intents/{order_id}")
+    } else {
+        format!("{API_MP_BASE}/v1/orders/{order_id}")
+    };
+
+    let resp = transporte.request_json("GET", &url, &token, None, None)?;
+    if resp.status >= 400 {
+        let mensaje = format!(
+            "Error consultando estado (HTTP {}): {}",
+            resp.status,
+            resp.cuerpo.chars().take(200).collect::<String>()
+        );
+        return Ok(ResultadoConsultaEstado::ErrorHttp { mensaje });
+    }
+
+    let val: serde_json::Value =
+        serde_json::from_str(&resp.cuerpo).unwrap_or(serde_json::Value::Null);
+    let raw_estado = val["status"]
+        .as_str()
+        .or_else(|| val["state"].as_str())
+        .unwrap_or("open");
+    let nuevo_estado = mapear_estado_mp(raw_estado);
+    Ok(ResultadoConsultaEstado::Actualizado {
+        nuevo_estado,
+        raw_json: resp.cuerpo,
+    })
+}
+
+fn persistir_consulta_estado(
+    conn: &Connection,
+    cobro_id: i64,
+    res: ResultadoConsultaEstado,
+) -> Result<CobroDigital, ErrorMostrador> {
+    let ahora = ahora_ar_iso8601();
+    match res {
+        ResultadoConsultaEstado::ErrorHttp { mensaje } => {
+            conn.execute(
+                "UPDATE cobros_digitales SET intentos = intentos + 1, ultimo_error = ?1, actualizado_en = ?2 WHERE id = ?3",
+                params![mensaje, ahora, cobro_id],
+            )?;
+        }
+        ResultadoConsultaEstado::Actualizado {
+            nuevo_estado,
+            raw_json,
+        } => {
+            conn.execute(
+                "UPDATE cobros_digitales
+                 SET estado = ?1, raw_estado_json = ?2, intentos = intentos + 1, ultimo_error = '', actualizado_en = ?3
+                 WHERE id = ?4",
+                params![nuevo_estado, raw_json, ahora, cobro_id],
+            )?;
+        }
+    }
+    obtener_cobro_digital(conn, cobro_id)
+}
+
+/// Consulta el estado real en Mercado Pago liberando el `Mutex<Connection>` durante HTTPS (`BED-004`).
+pub fn consultar_estado_cobro_digital_sin_lock(
+    bd: &BaseDatos,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    cobro_id: i64,
+) -> Result<CobroDigital, ErrorMostrador> {
+    let actual = bd.con_conexion(|conn| obtener_cobro_digital(conn, cobro_id))?;
+    if actual.proveedor == "transferencia_3_0" {
+        return Ok(actual);
+    }
+    let Some(order_id) = actual.order_id.as_deref() else {
+        return Ok(actual);
+    };
+    let res = ejecutar_consulta_estado_http(&actual, order_id, dir_datos, transporte)?;
+    bd.con_conexion(|conn| persistir_consulta_estado(conn, cobro_id, res))
 }
 
 /// Consulta el estado real de una orden QR o intención Point en Mercado Pago y actualiza SQLite.
@@ -418,42 +640,75 @@ pub fn consultar_estado_cobro_digital(
     let Some(order_id) = actual.order_id.as_deref() else {
         return Ok(actual);
     };
+    let res = ejecutar_consulta_estado_http(&actual, order_id, dir_datos, transporte)?;
+    persistir_consulta_estado(conn, cobro_id, res)
+}
+
+fn ejecutar_cancelacion_http(
+    proveedor: &str,
+    order_id: &str,
+    point_device_id: &str,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+) -> Result<(), ErrorMostrador> {
     let token = leer_token_mp(dir_datos)?;
-    let url = if actual.proveedor == "mercadopago_point" {
-        format!("{API_MP_BASE}/point/integration-api/payment-intents/{order_id}")
+    let url = if proveedor == "mercadopago_point" {
+        format!(
+            "{API_MP_BASE}/point/integration-api/devices/{}/payment-intents/{order_id}",
+            point_device_id.trim()
+        )
     } else {
         format!("{API_MP_BASE}/v1/orders/{order_id}")
     };
-
-    let resp = transporte.request_json("GET", &url, &token, None, None)?;
-    let ahora = ahora_ar_iso8601();
-    if resp.status >= 400 {
-        let msg = format!(
-            "Error consultando estado (HTTP {}): {}",
+    let resp = transporte.request_json("DELETE", &url, &token, None, None)?;
+    if resp.status >= 400 && resp.status != 404 {
+        return Err(ErrorMostrador::Validacion(format!(
+            "No se pudo cancelar en Mercado Pago (HTTP {}): {}",
             resp.status,
             resp.cuerpo.chars().take(200).collect::<String>()
-        );
-        conn.execute(
-            "UPDATE cobros_digitales SET intentos = intentos + 1, ultimo_error = ?1, actualizado_en = ?2 WHERE id = ?3",
-            params![msg, ahora, cobro_id],
-        )?;
-        return obtener_cobro_digital(conn, cobro_id);
+        )));
     }
+    Ok(())
+}
 
-    let val: serde_json::Value =
-        serde_json::from_str(&resp.cuerpo).unwrap_or(serde_json::Value::Null);
-    let raw_estado = val["status"]
-        .as_str()
-        .or_else(|| val["state"].as_str())
-        .unwrap_or("open");
-    let nuevo_estado = mapear_estado_mp(raw_estado);
+fn persistir_cancelacion(conn: &Connection, cobro_id: i64) -> Result<CobroDigital, ErrorMostrador> {
+    let ahora = ahora_ar_iso8601();
     conn.execute(
-        "UPDATE cobros_digitales
-         SET estado = ?1, raw_estado_json = ?2, intentos = intentos + 1, ultimo_error = '', actualizado_en = ?3
-         WHERE id = ?4",
-        params![nuevo_estado, resp.cuerpo, ahora, cobro_id],
+        "UPDATE cobros_digitales SET estado = 'cancelado', ultimo_error = '', actualizado_en = ?1 WHERE id = ?2",
+        params![ahora, cobro_id],
     )?;
     obtener_cobro_digital(conn, cobro_id)
+}
+
+/// Cancela un cobro digital liberando el `Mutex<Connection>` durante HTTPS (`BED-004`).
+pub fn cancelar_cobro_digital_sin_lock(
+    bd: &BaseDatos,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    cobro_id: i64,
+) -> Result<CobroDigital, ErrorMostrador> {
+    let (actual, point_device_id) = bd.con_conexion(|conn| {
+        let actual = obtener_cobro_digital(conn, cobro_id)?;
+        let device_id = if actual.proveedor == "mercadopago_point" && actual.order_id.is_some() {
+            cobros_digitales::obtener_config_cobro_digital(conn)?.mp_point_device_id
+        } else {
+            String::new()
+        };
+        Ok((actual, device_id))
+    })?;
+    if let (Some(order_id), true) = (
+        actual.order_id.as_deref(),
+        actual.proveedor.starts_with("mercadopago_"),
+    ) {
+        ejecutar_cancelacion_http(
+            &actual.proveedor,
+            order_id,
+            &point_device_id,
+            dir_datos,
+            transporte,
+        )?;
+    }
+    bd.con_conexion(|conn| persistir_cancelacion(conn, cobro_id))
 }
 
 /// Cancela una orden QR o intención Point en Mercado Pago y la marca como `'cancelado'`.
@@ -464,33 +719,22 @@ pub fn cancelar_cobro_digital(
     cobro_id: i64,
 ) -> Result<CobroDigital, ErrorMostrador> {
     let actual = obtener_cobro_digital(conn, cobro_id)?;
-    let ahora = ahora_ar_iso8601();
     if let (Some(order_id), true) = (
         actual.order_id.as_deref(),
         actual.proveedor.starts_with("mercadopago_"),
     ) {
-        let token = leer_token_mp(dir_datos)?;
-        let url = if actual.proveedor == "mercadopago_point" {
-            let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
-            format!(
-                "{API_MP_BASE}/point/integration-api/devices/{}/payment-intents/{order_id}",
-                cfg.mp_point_device_id.trim()
-            )
+        let device_id = if actual.proveedor == "mercadopago_point" {
+            cobros_digitales::obtener_config_cobro_digital(conn)?.mp_point_device_id
         } else {
-            format!("{API_MP_BASE}/v1/orders/{order_id}")
+            String::new()
         };
-        let resp = transporte.request_json("DELETE", &url, &token, None, None)?;
-        if resp.status >= 400 && resp.status != 404 {
-            return Err(ErrorMostrador::Validacion(format!(
-                "No se pudo cancelar en Mercado Pago (HTTP {}): {}",
-                resp.status,
-                resp.cuerpo.chars().take(200).collect::<String>()
-            )));
-        }
+        ejecutar_cancelacion_http(
+            &actual.proveedor,
+            order_id,
+            &device_id,
+            dir_datos,
+            transporte,
+        )?;
     }
-    conn.execute(
-        "UPDATE cobros_digitales SET estado = 'cancelado', ultimo_error = '', actualizado_en = ?1 WHERE id = ?2",
-        params![ahora, cobro_id],
-    )?;
-    obtener_cobro_digital(conn, cobro_id)
+    persistir_cancelacion(conn, cobro_id)
 }

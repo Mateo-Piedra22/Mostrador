@@ -76,6 +76,11 @@ interface TramoPagoUi {
   referencia: string;
 }
 
+function aplicarListaPrecio(precioBase: number, lista: ListaPrecio | null): number {
+  if (!lista || lista.ajuste_bps === 0) return precioBase;
+  return Math.max(0, precioBase + aplicarBpsHalfUp(precioBase, lista.ajuste_bps));
+}
+
 /**
  * Punto de venta ergonómico `100dvh`:
  * izquierda con buscador `F2`, favoritos/categorías y grilla con miniaturas;
@@ -148,7 +153,11 @@ export function PanelPos() {
   const [altaCodigo, setAltaCodigo] = useState<string | null>(null);
   const [altaNombre, setAltaNombre] = useState("");
   const [altaPrecio, setAltaPrecio] = useState("");
+  const [altaStock, setAltaStock] = useState("1");
   const altaDlgRef = useRef<HTMLDialogElement>(null);
+
+  const [cobrando, setCobrando] = useState(false);
+  const cobrandoRef = useRef(false);
 
   const lineasRef = useRef<LineaCarrito[]>(lineas);
   lineasRef.current = lineas;
@@ -448,13 +457,33 @@ export function PanelPos() {
     void cargarCatalogoPos(busqueda, "", true);
   }
 
+  const listaActiva = useMemo(
+    () =>
+      listasActivas && listaPrecioId !== null
+        ? (listasPrecios.find((lp) => lp.id === listaPrecioId) ?? null)
+        : null,
+    [listasActivas, listaPrecioId, listasPrecios],
+  );
+
+  const lineasConLista = useMemo(
+    () =>
+      lineas.map((l) => {
+        const base = l.precio_orig_centavos > 0 ? l.precio_orig_centavos : l.precio_unit_centavos;
+        const ajustado = aplicarListaPrecio(base, listaActiva);
+        return ajustado === l.precio_unit_centavos
+          ? l
+          : { ...l, precio_unit_centavos: ajustado };
+      }),
+    [lineas, listaActiva],
+  );
+
   const subtotal = useMemo(
     () =>
-      lineas.reduce(
+      lineasConLista.reduce(
         (acc, l) => acc + calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
         0,
       ),
-    [lineas],
+    [lineasConLista],
   );
   const descuentoCentavos = useMemo(
     () => aplicarBpsHalfUp(subtotal, descuentoBps),
@@ -473,7 +502,7 @@ export function PanelPos() {
 
   const ivaTotalEstimado = useMemo(
     () =>
-      lineas.reduce(
+      lineasConLista.reduce(
         (acc, l) =>
           acc +
           calcularIvaIncluido(
@@ -482,7 +511,7 @@ export function PanelPos() {
           ),
         0,
       ),
-    [lineas],
+    [lineasConLista],
   );
 
   const sumaTramosMulti = useMemo(() => {
@@ -645,6 +674,7 @@ export function PanelPos() {
             setAltaCodigo(codigo);
             setAltaNombre("");
             setAltaPrecio("");
+            setAltaStock("1");
             toast.info(`Código ${codigo} no encontrado. Podés crearlo ahora.`);
           } else {
             toast.error(`No se encontró un producto para el código “${codigo}”.`);
@@ -732,6 +762,7 @@ export function PanelPos() {
   }
 
   const manejarCobrar = useCallback(async () => {
+    if (cobrandoRef.current) return;
     if (!enEntornoTauri()) {
       toast.info("El cobro se confirma desde la aplicación de escritorio.");
       return;
@@ -767,21 +798,26 @@ export function PanelPos() {
           }));
     const abonado = abonadoCentavos ?? 0;
 
+    cobrandoRef.current = true;
+    setCobrando(true);
     try {
       const venta = await confirmarVenta({
-        items: lineasRef.current.map((l) => ({
-          producto_id: l.producto_id,
-          variante_id: l.variante_id ?? null,
-          sku: l.sku,
-          nombre: l.nombre,
-          variante: l.variante,
-          unidad: l.unidad,
-          cantidad_milli: l.cantidad_milli,
-          precio_unit_centavos: l.precio_unit_centavos,
-          costo_unit_centavos: l.costo_unit_centavos,
-          alicuota_iva_bps: l.alicuota_iva_bps,
-          nota: l.nota,
-        })),
+        items: lineasRef.current.map((l) => {
+          const base = l.precio_orig_centavos > 0 ? l.precio_orig_centavos : l.precio_unit_centavos;
+          return {
+            producto_id: l.producto_id,
+            variante_id: l.variante_id ?? null,
+            sku: l.sku,
+            nombre: l.nombre,
+            variante: l.variante,
+            unidad: l.unidad,
+            cantidad_milli: l.cantidad_milli,
+            precio_unit_centavos: aplicarListaPrecio(base, listaActiva),
+            costo_unit_centavos: l.costo_unit_centavos,
+            alicuota_iva_bps: l.alicuota_iva_bps,
+            nota: l.nota,
+          };
+        }),
         pagos,
         descuento_bps: descuentoBps,
         cliente_id: clienteId,
@@ -822,6 +858,9 @@ export function PanelPos() {
       }
     } catch (err) {
       toast.error(extraerMensajeError(err, "No se pudo confirmar la venta."));
+    } finally {
+      cobrandoRef.current = false;
+      setCobrando(false);
     }
   }, [
     abonadoCentavos,
@@ -829,6 +868,7 @@ export function PanelPos() {
     clienteId,
     descuentoBps,
     lineasConExcesoStock,
+    listaActiva,
     listaPrecioId,
     listasActivas,
     medios,
@@ -870,17 +910,22 @@ export function PanelPos() {
         descuento_bps: descuentoBps,
         nota,
         token_autorizacion: tokenAutorizacion,
-        items: lineasRef.current.map((l) => ({
-          producto_id: l.producto_id,
-          sku: l.sku,
-          nombre: l.nombre,
-          variante: l.variante,
-          unidad: l.unidad,
-          cantidad_milli: l.cantidad_milli,
-          precio_unit_centavos: l.precio_unit_centavos,
-          costo_unit_centavos: l.costo_unit_centavos,
-          total_linea_centavos: calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
-        })),
+        items: lineasRef.current.map((l) => {
+          const base = l.precio_orig_centavos > 0 ? l.precio_orig_centavos : l.precio_unit_centavos;
+          const precioUnit = aplicarListaPrecio(base, listaActiva);
+          return {
+            producto_id: l.producto_id,
+            sku: l.sku,
+            nombre: l.nombre,
+            variante: l.variante,
+            unidad: l.unidad,
+            cantidad_milli: l.cantidad_milli,
+            precio_unit_centavos: precioUnit,
+            costo_unit_centavos: l.costo_unit_centavos,
+            alicuota_iva_bps: l.alicuota_iva_bps,
+            total_linea_centavos: calcularTotalLinea(precioUnit, l.cantidad_milli),
+          };
+        }),
       });
       setTokenAutorizacion(null);
       setAutorizadoPor(null);
@@ -888,7 +933,7 @@ export function PanelPos() {
     } catch (err) {
       toast.error(extraerMensajeError(err, "No se pudo guardar el presupuesto."));
     }
-  }, [clienteId, descuentoBps, nota, tokenAutorizacion]);
+  }, [clienteId, descuentoBps, listaActiva, nota, tokenAutorizacion]);
 
   // Atajos del mostrador: F2, F4, F6, F8, F9, F10, F12
   useEffect(() => {
@@ -913,6 +958,7 @@ export function PanelPos() {
         setModalCompAbierto(true);
       } else if (ev.key === "F12") {
         ev.preventDefault();
+        if (cobrandoRef.current) return;
         void manejarCobrar();
       }
     }
@@ -1150,7 +1196,9 @@ export function PanelPos() {
                       </div>
                       <div className="acciones-fila" style={{ justifyContent: "space-between", marginTop: 3, gap: 4 }}>
                         <strong className="mono" style={{ fontSize: "0.9rem" }}>
-                          {formatearCentavosEs(p.precio_centavos)}
+                          {formatearCentavosEs(
+                            aplicarListaPrecio(p.precio_centavos, listaActiva),
+                          )}
                         </strong>
                         {sinStockInicial ? (
                           <BadgeEstado tono="err">Sin stock</BadgeEstado>
@@ -1247,7 +1295,7 @@ export function PanelPos() {
               descripcion="Escaneá un código o tocá un producto para empezar."
             />
           ) : (
-            lineas.map((l) => {
+            lineasConLista.map((l) => {
               const subtotalLinea = calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli);
               const prod = l.producto_id !== null ? productosPorId.get(l.producto_id) : undefined;
               const restante = prod ? stockRestanteDe(prod, lineas) : null;
@@ -1611,17 +1659,21 @@ export function PanelPos() {
           <button
             type="button"
             className="btn btn-primario pos-cobrar-btn"
-            disabled={lineasConExcesoStock.size > 0}
+            disabled={cobrando || lineasConExcesoStock.size > 0}
             title={
-              lineasConExcesoStock.size > 0
-                ? "Ajustá las cantidades que superan el stock disponible."
-                : "Confirmar venta (F12)"
+              cobrando
+                ? "Confirmando la venta…"
+                : lineasConExcesoStock.size > 0
+                  ? "Ajustá las cantidades que superan el stock disponible."
+                  : "Confirmar venta (F12)"
             }
             onClick={() => void manejarCobrar()}
           >
-            {lineasConExcesoStock.size > 0
-              ? "Revisar stock antes de cobrar"
-              : "Confirmar venta (F12)"}
+            {cobrando
+              ? "Cobrando…"
+              : lineasConExcesoStock.size > 0
+                ? "Revisar stock antes de cobrar"
+                : "Confirmar venta (F12)"}
           </button>
         </div>
 
@@ -1678,9 +1730,20 @@ export function PanelPos() {
             ev.preventDefault();
             if (!altaCodigo) return;
             const precioC = parsearCentavosEs(altaPrecio);
-            const cantCheck = parsearMilesimas("1", false);
-            if (!precioC || precioC <= 0 || cantCheck === null) {
+            const stockIniMilli = parsearMilesimas(
+              altaStock.trim() === "" ? "1" : altaStock,
+              false,
+            );
+            if (!altaNombre.trim()) {
+              toast.error("Ingresá un nombre para el producto.");
+              return;
+            }
+            if (!precioC || precioC <= 0) {
               toast.error("Ingresá un precio de venta válido.");
+              return;
+            }
+            if (stockIniMilli === null || stockIniMilli < 1000) {
+              toast.error("El stock inicial debe ser al menos 1.");
               return;
             }
             try {
@@ -1697,7 +1760,7 @@ export function PanelPos() {
                 alicuota_iva_id: null,
                 costo_centavos: null,
                 precio_centavos: precioC,
-                stock_milli: 0,
+                stock_milli: stockIniMilli,
                 stock_min_milli: 0,
                 stock_obj_milli: 0,
                 controla_stock: true,
@@ -1719,6 +1782,28 @@ export function PanelPos() {
               });
               setAltaCodigo(null);
               const prod = guardado.producto;
+              const nuevoPos: ProductoPos = {
+                id: prod.id,
+                sku: prod.sku,
+                codigo_barras: altaCodigo,
+                nombre: prod.nombre,
+                variante: prod.variante,
+                unidad: prod.unidad_codigo || "un",
+                permite_decimales: false,
+                paso_milli: 1000,
+                precio_centavos: prod.precio_centavos,
+                costo_centavos: prod.costo_centavos,
+                stock_milli: prod.stock_milli,
+                controla_stock: prod.controla_stock,
+                alicuota_iva_bps: prod.alicuota_iva_bps,
+                favorito: prod.favorito,
+                categoria_id: prod.categoria_id,
+                categoria_nombre: prod.categoria_nombre,
+                stock_min_milli: prod.stock_min_milli,
+                es_combo: prod.es_combo,
+                es_pesable: prod.es_pesable,
+              };
+              setProductos((prev) => [nuevoPos, ...prev.filter((x) => x.id !== prod.id)]);
               await persistir([
                 ...lineasRef.current,
                 {
@@ -1763,6 +1848,20 @@ export function PanelPos() {
             valor={altaPrecio}
             onChange={setAltaPrecio}
           />
+          <div className="campo">
+            <label htmlFor="alta-rapida-stock">Stock inicial</label>
+            <input
+              id="alta-rapida-stock"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              value={altaStock}
+              onChange={(e) => setAltaStock(e.target.value)}
+            />
+            <small className="texto-suave">
+              Mínimo 1 unidad para poder agregarlo al ticket inmediatamente.
+            </small>
+          </div>
           <div className="modal-foot" style={{ padding: 0, border: 0 }}>
             <button type="button" className="btn" onClick={() => setAltaCodigo(null)}>
               Cancelar

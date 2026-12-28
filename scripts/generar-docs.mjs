@@ -94,6 +94,26 @@ function limpiarComentariosLineaSql(bloque) {
     .trim();
 }
 
+function normalizarColumnaSql(col) {
+  return col
+    .replaceAll('"', "")
+    .replace(/\b(?:ASC|DESC|COLLATE\s+\w+)\b/gi, "")
+    .trim()
+    .toLowerCase();
+}
+
+function parsearReferenciaFk(texto) {
+  const m = texto.match(/REFERENCES\s+("?\w+"?)\s*\(([^)]+)\)/i);
+  if (!m) return null;
+  return {
+    refTabla: m[1].replaceAll('"', ""),
+    refCols: m[2]
+      .split(",")
+      .map((c) => c.replaceAll('"', "").trim())
+      .filter(Boolean),
+  };
+}
+
 function parsearColumnaSql(def, origen) {
   const match = def.match(/^("?[\w]+"?)\s+([A-Z]+)(?:\s*\([^)]*\))?(?:\s+(.*))?$/i);
   if (!match) {
@@ -124,6 +144,7 @@ function generarEsquemaBd() {
   const mapaTablas = new Map();
   const indices = [];
   const triggers = [];
+  const clavesForaneas = [];
 
   for (const archivo of archivos) {
     const contenido = fs
@@ -145,13 +166,34 @@ function generarEsquemaBd() {
         if (!def) continue;
         if (/^(PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CHECK|CONSTRAINT)\b/i.test(def)) {
           constraints.push(def);
+          const fkTabla = def.match(/FOREIGN\s+KEY\s*\(([^)]+)\)\s+REFERENCES\s+("?\w+"?)\s*\(([^)]+)\)/i);
+          if (fkTabla) {
+            clavesForaneas.push({
+              tabla: nombre,
+              cols: fkTabla[1].split(",").map((c) => c.replaceAll('"', "").trim()).filter(Boolean),
+              refTabla: fkTabla[2].replaceAll('"', ""),
+              refCols: fkTabla[3].split(",").map((c) => c.replaceAll('"', "").trim()).filter(Boolean),
+              archivo,
+            });
+          }
           continue;
         }
         if (/^(content|content_rowid|tokenize)\s*=/i.test(def)) {
           constraints.push(def);
           continue;
         }
-        columnas.push(parsearColumnaSql(def, archivo));
+        const col = parsearColumnaSql(def, archivo);
+        columnas.push(col);
+        const fkInline = parsearReferenciaFk(col.atributos);
+        if (fkInline) {
+          clavesForaneas.push({
+            tabla: nombre,
+            cols: [col.nombre],
+            refTabla: fkInline.refTabla,
+            refCols: fkInline.refCols,
+            archivo,
+          });
+        }
       }
 
       const tabla = { archivo, nombre, esVirtual, columnas, constraints };
@@ -166,7 +208,18 @@ function generarEsquemaBd() {
       const defCol = limpiarComentariosLineaSql(m[2]);
       const tabla = mapaTablas.get(nombreTabla);
       if (tabla && defCol) {
-        tabla.columnas.push(parsearColumnaSql(defCol, archivo));
+        const col = parsearColumnaSql(defCol, archivo);
+        tabla.columnas.push(col);
+        const fkAlter = parsearReferenciaFk(col.atributos);
+        if (fkAlter) {
+          clavesForaneas.push({
+            tabla: nombreTabla,
+            cols: [col.nombre],
+            refTabla: fkAlter.refTabla,
+            refCols: fkAlter.refCols,
+            archivo,
+          });
+        }
       }
     }
 
@@ -195,6 +248,91 @@ function generarEsquemaBd() {
     }
   }
 
+  // Detecta claves foráneas cuyas columnas no coinciden con el prefijo de ningún índice, PK o UNIQUE.
+  const prefijosIndexadosPorTabla = new Map();
+  const agregarPrefijo = (tabla, cols) => {
+    if (cols.length === 0) return;
+    if (!prefijosIndexadosPorTabla.has(tabla)) {
+      prefijosIndexadosPorTabla.set(tabla, []);
+    }
+    prefijosIndexadosPorTabla.get(tabla).push(cols.map(normalizarColumnaSql));
+  };
+
+  for (const t of tablas) {
+    for (const c of t.columnas) {
+      if (/\b(?:PRIMARY\s+KEY|UNIQUE)\b/i.test(c.atributos)) {
+        agregarPrefijo(t.nombre, [c.nombre]);
+      }
+    }
+    for (const cons of t.constraints) {
+      const mPk = cons.match(/^(?:CONSTRAINT\s+\w+\s+)?PRIMARY\s+KEY\s*\(([^)]+)\)/i);
+      if (mPk) agregarPrefijo(t.nombre, mPk[1].split(","));
+      const mUniq = cons.match(/^(?:CONSTRAINT\s+\w+\s+)?UNIQUE\s*\(([^)]+)\)/i);
+      if (mUniq) agregarPrefijo(t.nombre, mUniq[1].split(","));
+    }
+  }
+  for (const idx of indices) {
+    agregarPrefijo(idx.tabla, idx.cols.split(","));
+  }
+
+  const fksSinIndice = clavesForaneas.filter((fk) => {
+    const fkNorm = fk.cols.map(normalizarColumnaSql);
+    const listas = prefijosIndexadosPorTabla.get(fk.tabla) ?? [];
+    return !listas.some(
+      (idxCols) =>
+        idxCols.length >= fkNorm.length &&
+        fkNorm.every((col, pos) => idxCols[pos] === col),
+    );
+  });
+
+  // Verifica pares conocidos de duplicación SSOT presentes realmente en el DDL actual.
+  const tieneColumna = (tabla, col) =>
+    Boolean(mapaTablas.get(tabla)?.columnas.some((c) => c.nombre === col));
+  const candidatosSsot = [
+    {
+      campoA: "perfil_comercio.ancho_ticket",
+      existeA: tieneColumna("perfil_comercio", "ancho_ticket"),
+      campoB: "impresora_config.ancho_mm",
+      existeB: tieneColumna("impresora_config", "ancho_mm"),
+      nota: "Ancho de papel térmico duplicado entre perfil comercial y configuración de impresora.",
+    },
+    {
+      campoA: "perfil_comercio.abrir_cajon_efectivo",
+      existeA: tieneColumna("perfil_comercio", "abrir_cajon_efectivo"),
+      campoB: "impresora_config.abrir_cajon_efectivo",
+      existeB: tieneColumna("impresora_config", "abrir_cajon_efectivo"),
+      nota: "Pulso de cajón duplicado; fuente operativa debe ser `impresora_config`.",
+    },
+    {
+      campoA: "perfil_comercio.copias_ticket",
+      existeA: tieneColumna("perfil_comercio", "copias_ticket"),
+      campoB: "impresora_config.copias",
+      existeB: tieneColumna("impresora_config", "copias"),
+      nota: "Cantidad de copias térmicas duplicada entre perfil e impresora.",
+    },
+    {
+      campoA: "arca_config.condicion_iva",
+      existeA: tieneColumna("arca_config", "condicion_iva"),
+      campoB: "arca_config.condicion_iva_emisor",
+      existeB: tieneColumna("arca_config", "condicion_iva_emisor"),
+      nota: "Condición frente al IVA del emisor duplicada en la misma tabla (`BED-044`).",
+    },
+    {
+      campoA: "configuracion (clave='redondeo_pesos')",
+      existeA: tieneColumna("configuracion", "clave"),
+      campoB: "perfil_comercio.redondeo_comercial_centavos",
+      existeB: tieneColumna("perfil_comercio", "redondeo_comercial_centavos"),
+      nota: "Revisar sincronización entre tabla clave-valor `configuracion` y `perfil_comercio` (`BED-060`).",
+    },
+    {
+      campoA: "configuracion (clave='prefijos_balanza_ean13')",
+      existeA: tieneColumna("configuracion", "clave"),
+      campoB: "balanza_config.prefijo_peso / prefijo_precio",
+      existeB: tieneColumna("balanza_config", "prefijo_peso"),
+      nota: "Revisar unificación de prefijos EAN-13 (`BED-060` / `BED-067`).",
+    },
+  ].filter((item) => item.existeA && item.existeB);
+
   const totalColumnas = tablas.reduce((acc, t) => acc + t.columnas.length, 0);
   const totalConstraints = tablas.reduce((acc, t) => acc + t.constraints.length, 0);
   const totalIndicesUnicos = indices.filter((i) => i.unico).length;
@@ -204,6 +342,7 @@ function generarEsquemaBd() {
   md += `- **Tablas totales**: ${tablas.length}\n`;
   md += `- **Columnas totales (incluye \`ALTER TABLE\`)**: ${totalColumnas}\n`;
   md += `- **Constraints de tabla / FTS5**: ${totalConstraints}\n`;
+  md += `- **Claves foráneas declaradas**: ${clavesForaneas.length} (**${fksSinIndice.length} sin índice líder**)\n`;
   md += `- **Índices explícitos**: ${indices.length} (${totalIndicesUnicos} \`UNIQUE\`)\n`;
   md += `- **Triggers**: ${triggers.length}\n`;
   md += `- **Migraciones**: ${archivos.map((a) => `\`${a}\``).join(", ")}\n\n`;
@@ -230,6 +369,27 @@ function generarEsquemaBd() {
   md += `| --- | --- | --- | --- | --- |\n`;
   for (const idx of indices) {
     md += `| \`${idx.nombre}\` | ${idx.unico ? "UNIQUE" : "INDEX"} | \`${idx.tabla}\` | \`${escaparCeldaMd(idx.cols)}\` | \`${idx.archivo}\` |\n`;
+  }
+
+  md += `\n## Claves foráneas sin índice líder\n\n`;
+  if (fksSinIndice.length === 0) {
+    md += `Todas las claves foráneas declaradas cuentan con un índice líder (\`PRIMARY KEY\`, \`UNIQUE\` o \`CREATE INDEX\`).\n`;
+  } else {
+    md += `> Detectadas automáticamente contra el DDL actual (${fksSinIndice.length} de ${clavesForaneas.length} FKs). Evaluar índices en migración de rendimiento (\`BED-025\`).\n\n`;
+    md += `| Tabla | Columna(s) FK | Referencia | Migración |\n`;
+    md += `| --- | --- | --- | --- |\n`;
+    for (const fk of fksSinIndice) {
+      md += `| \`${fk.tabla}\` | \`${fk.cols.join(", ")}\` | \`${fk.refTabla}(${fk.refCols.join(", ")})\` | \`${fk.archivo}\` |\n`;
+    }
+  }
+
+  if (candidatosSsot.length > 0) {
+    md += `\n## Duplicaciones de configuración conocidas (estado SSOT)\n\n`;
+    md += `| Fuente A | Fuente B | Observación |\n`;
+    md += `| --- | --- | --- |\n`;
+    for (const item of candidatosSsot) {
+      md += `| \`${item.campoA}\` | \`${item.campoB}\` | ${item.nota} |\n`;
+    }
   }
 
   md += `\n## Triggers\n\n`;
@@ -272,7 +432,68 @@ function extraerCuerpoFuncion(texto, inicioLlave) {
   return texto.slice(inicioLlave);
 }
 
+function extraerPermisosMatchDinamico(cuerpo, nombreVar) {
+  const regexMatch = new RegExp(
+    `let\\s+${nombreVar}\\s*=\\s*match\\s+([\\w.()\\s]+?)\\s*\\{([\\s\\S]*?)\\};`,
+  );
+  const m = cuerpo.match(regexMatch);
+  if (!m) return null;
+  const expresion = m[1].trim().split(".")[0];
+  const brazos = [];
+  const regexBrazo = /(?:"([^"]+)"|(_))\s*=>\s*"([^"]+)"/g;
+  let b;
+  while ((b = regexBrazo.exec(m[2])) !== null) {
+    const clave = b[1] ?? "otros";
+    brazos.push(`\`${b[3]}\` (${clave})`);
+  }
+  if (brazos.length === 0) return null;
+  return `Según \`${expresion}\`: ${brazos.join(" / ")}`;
+}
+
+function extraerPermisosOr(cuerpo) {
+  const permisosOr = new Set();
+  const regexBloque =
+    /if\s+[^{]*seguridad_activa[^{]*\{/g;
+  let m;
+  while ((m = regexBloque.exec(cuerpo)) !== null) {
+    const cabecera = m[0];
+    if (!/!\s*\w+\.tiene_permiso\s*\(/.test(cabecera)) continue;
+    const posLlave = m.index + m[0].length - 1;
+    const bloque = extraerCuerpoFuncion(cuerpo, posLlave);
+    if (!/PermisoDenegado/.test(bloque)) continue;
+    const regexPerm = /!\s*\w+\.tiene_permiso\s*\(\s*"([^"]+)"\s*\)/g;
+    let p;
+    while ((p = regexPerm.exec(cabecera)) !== null) {
+      permisosOr.add(`\`${p[1]}\``);
+    }
+  }
+  return Array.from(permisosOr);
+}
+
 function detectarAutorizacion(cuerpo, nombre) {
+  // Casos explícitos con acceso público parcial verificados contra el cuerpo real.
+  if (
+    nombre === "listar_medios_pago" &&
+    /if\s*!\s*solo_activos\s*\{[\s\S]*?resolver_sesion\s*\(/.test(cuerpo)
+  ) {
+    return "Público si `solo_activos = true`; sesión activa si `false`";
+  }
+  if (
+    nombre === "obtener_perfil_comercio" &&
+    /resolver_sesion\s*\(/.test(cuerpo) &&
+    /obtener_perfil_publico\s*\(/.test(cuerpo)
+  ) {
+    return "Público (perfil mínimo); completo con sesión activa";
+  }
+  if (
+    nombre === "obtener_estado_sistema" &&
+    /resolver_sesion\s*\(/.test(cuerpo) &&
+    /tiene_permiso\s*\(\s*"config\.manage"\s*\)/.test(cuerpo)
+  ) {
+    return "Público (mínimo); conteos con sesión; `ruta_bd` con `config.manage`";
+  }
+
+  // Permisos fijos con exigir_permiso(..., "permiso").
   const permisos = new Set();
   const regexPermiso = /exigir_permiso\([^,]+,[^,]+,\s*"([^"]+)"\s*\)/g;
   let m;
@@ -282,21 +503,32 @@ function detectarAutorizacion(cuerpo, nombre) {
   if (permisos.size > 0) {
     return Array.from(permisos).join(", ");
   }
+
+  // Permiso dinámico resuelto por `let var = match ... { ... }; exigir_permiso(..., var)`.
+  const matchVar = cuerpo.match(/exigir_permiso\([^,]+,[^,]+,\s*([a-zA-Z_]\w*)\s*\)/);
+  if (matchVar) {
+    const descDinamica = extraerPermisosMatchDinamico(cuerpo, matchVar[1]);
+    if (descDinamica) return descDinamica;
+  }
+
+  // Autorización combinada con OR (`if actor.seguridad_activa && !actor.tiene_permiso("a") && !actor.tiene_permiso("b")`).
+  const permisosOr = extraerPermisosOr(cuerpo);
+  if (permisosOr.length > 0) {
+    return permisosOr.join(" o ");
+  }
+
   if (/autorizar_supervisor\s*\(/.test(cuerpo)) return "PIN de supervisor";
   if (/resolver_sesion\s*\(/.test(cuerpo)) return "Sesión activa";
   if (/iniciar_sesion\s*\(/.test(cuerpo)) return "Público (login + rate-limit)";
   if (/cerrar_sesion\s*\(/.test(cuerpo)) return "Token de sesión";
-  if (nombre === "obtener_estado_sistema" || nombre === "obtener_preset_rubro") {
-    return "Sin auth (lectura básica)";
+  if (nombre === "obtener_preset_rubro") {
+    return "Público (lectura estática de preset)";
   }
   if (nombre === "listar_catalogo_permisos" || nombre === "listar_usuarios_login") {
     return "Público (pantalla de login)";
   }
-  if (nombre === "listar_medios_pago" || nombre === "listar_denominaciones_efectivo") {
+  if (nombre === "listar_denominaciones_efectivo") {
     return "Sin auth (catálogo operativo)";
-  }
-  if (nombre === "verificar_actualizacion" || nombre === "instalar_actualizacion") {
-    return "Sin auth (pendiente hardening)";
   }
   return "Sin `exigir_permiso` explícito";
 }

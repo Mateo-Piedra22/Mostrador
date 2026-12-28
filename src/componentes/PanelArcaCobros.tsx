@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   FileCheck2,
   History,
@@ -131,8 +131,19 @@ export function PanelArcaCobros() {
     payload: string;
     geo: GeometriaQr;
   } | null>(null);
+  const qrDlgRef = useRef<HTMLDialogElement>(null);
   const [errorTransferencia, setErrorTransferencia] = useState<string | null>(null);
   const [procesando, setProcesando] = useState(false);
+
+  useEffect(() => {
+    const dlg = qrDlgRef.current;
+    if (!dlg) return;
+    if (qrModal && !dlg.open) {
+      dlg.showModal();
+    } else if (!qrModal && dlg.open) {
+      dlg.close();
+    }
+  }, [qrModal]);
 
   const cargar = useCallback(async () => {
     try {
@@ -972,35 +983,43 @@ export function PanelArcaCobros() {
         </section>
       )}
 
-      {qrModal && (
-        <dialog
-          open
-          className="modal"
-          aria-label={qrModal.titulo}
-          style={{ position: "fixed", inset: 0, margin: "auto" }}
-        >
-          <div className="modal-head">
-            <h2>{qrModal.titulo}</h2>
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              aria-label="Cerrar código QR"
-              onClick={() => setQrModal(null)}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-          <div className="modal-body" style={{ display: "flex", justifyContent: "center" }}>
-            <CodigoQr
-              geometria={qrModal.geo}
-              payload={qrModal.payload}
-              tamanoPx={240}
-              ariaLabel={qrModal.titulo}
-              mostrarAcciones
-            />
-          </div>
-        </dialog>
-      )}
+      <dialog
+        ref={qrDlgRef}
+        className="modal"
+        aria-labelledby="titulo-qr-cobro-digital"
+        onCancel={(e) => {
+          e.preventDefault();
+          setQrModal(null);
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setQrModal(null);
+        }}
+      >
+        {qrModal && (
+          <>
+            <div className="modal-head">
+              <h2 id="titulo-qr-cobro-digital">{qrModal.titulo}</h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label="Cerrar código QR"
+                onClick={() => setQrModal(null)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: "flex", justifyContent: "center" }}>
+              <CodigoQr
+                geometria={qrModal.geo}
+                payload={qrModal.payload}
+                tamanoPx={240}
+                ariaLabel={qrModal.titulo}
+                mostrarAcciones
+              />
+            </div>
+          </>
+        )}
+      </dialog>
 
       <DialogoConfirmacion
         abierto={confirmarBorrarToken}

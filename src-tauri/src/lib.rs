@@ -13,6 +13,8 @@ pub mod seguridad;
 pub mod transacciones;
 
 #[cfg(test)]
+mod fase11_tests;
+#[cfg(test)]
 mod fase8_tests;
 #[cfg(test)]
 mod fase9_tests;
@@ -86,14 +88,12 @@ pub fn run() {
                             if let Ok(transporte) =
                                 crate::arca::transporte::TransporteReqwest::nuevo()
                             {
-                                if let Err(err) = bd_state.con_conexion(|conn| {
-                                    crate::arca::wsfe::procesar_cola_arca_con_transporte(
-                                        conn,
-                                        &dir,
-                                        &transporte,
-                                        None,
-                                    )
-                                }) {
+                                if let Err(err) = crate::arca::wsfe::procesar_cola_arca_sin_lock(
+                                    &bd_state,
+                                    &dir,
+                                    &transporte,
+                                    None,
+                                ) {
                                     eprintln!("Advertencia en worker ARCA automático: {err}");
                                 }
                             }

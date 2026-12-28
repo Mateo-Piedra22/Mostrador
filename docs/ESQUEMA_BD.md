@@ -5,6 +5,7 @@
 - **Tablas totales**: 53
 - **Columnas totales (incluye `ALTER TABLE`)**: 505
 - **Constraints de tabla / FTS5**: 59
+- **Claves foráneas declaradas**: 56 (**38 sin índice líder**)
 - **Índices explícitos**: 25 (0 `UNIQUE`)
 - **Triggers**: 3
 - **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`
@@ -283,6 +284,62 @@
 | `idx_producto_series_prod` | INDEX | `producto_series` | `producto_id, estado` | `007_perfil_imagenes_sku_series.sql` |
 | `idx_cobros_digitales_estado` | INDEX | `cobros_digitales` | `estado, creado_en` | `008_arca_y_mercadopago_real.sql` |
 | `idx_cola_arca_reintento` | INDEX | `cola_arca` | `estado, proximo_reintento_en` | `008_arca_y_mercadopago_real.sql` |
+
+## Claves foráneas sin índice líder
+
+> Detectadas automáticamente contra el DDL actual (38 de 56 FKs). Evaluar índices en migración de rendimiento (`BED-025`).
+
+| Tabla | Columna(s) FK | Referencia | Migración |
+| --- | --- | --- | --- |
+| `usuarios` | `rol_id` | `roles(id)` | `001_esquema_inicial.sql` |
+| `productos` | `unidad_id` | `unidades_medida(id)` | `001_esquema_inicial.sql` |
+| `productos` | `alicuota_iva_id` | `alicuotas_iva(id)` | `001_esquema_inicial.sql` |
+| `producto_precios_lista` | `lista_id` | `listas_precios(id)` | `001_esquema_inicial.sql` |
+| `producto_variantes` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
+| `producto_lotes` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
+| `combo_componentes` | `componente_producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
+| `clientes` | `lista_precio_id` | `listas_precios(id)` | `001_esquema_inicial.sql` |
+| `turnos_caja` | `caja_id` | `cajas(id)` | `001_esquema_inicial.sql` |
+| `turnos_caja` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
+| `ventas` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
+| `ventas` | `lista_precio_id` | `listas_precios(id)` | `001_esquema_inicial.sql` |
+| `venta_items` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
+| `devoluciones` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
+| `devoluciones` | `cliente_id` | `clientes(id)` | `001_esquema_inicial.sql` |
+| `devolucion_items` | `devolucion_id` | `devoluciones(id)` | `001_esquema_inicial.sql` |
+| `devolucion_items` | `venta_item_id` | `venta_items(id)` | `001_esquema_inicial.sql` |
+| `devolucion_items` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
+| `presupuestos` | `cliente_id` | `clientes(id)` | `001_esquema_inicial.sql` |
+| `presupuestos` | `venta_id_convertida` | `ventas(id)` | `001_esquema_inicial.sql` |
+| `presupuesto_items` | `presupuesto_id` | `presupuestos(id)` | `001_esquema_inicial.sql` |
+| `presupuesto_items` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
+| `compras` | `proveedor_id` | `proveedores(id)` | `001_esquema_inicial.sql` |
+| `compra_items` | `compra_id` | `compras(id)` | `001_esquema_inicial.sql` |
+| `compra_items` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
+| `proveedor_movimientos` | `proveedor_id` | `proveedores(id)` | `001_esquema_inicial.sql` |
+| `movimientos_stock` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
+| `cola_arca` | `venta_id` | `ventas(id)` | `001_esquema_inicial.sql` |
+| `cola_arca` | `devolucion_id` | `devoluciones(id)` | `001_esquema_inicial.sql` |
+| `auditoria` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
+| `historial_precios` | `usuario_id` | `usuarios(id)` | `003_catalogo_precios_historial.sql` |
+| `autorizaciones_supervisor` | `cajero_usuario_id` | `usuarios(id)` | `006_integridad_y_ley25326.sql` |
+| `autorizaciones_supervisor` | `supervisor_usuario_id` | `usuarios(id)` | `006_integridad_y_ley25326.sql` |
+| `compras` | `usuario_id` | `usuarios(id)` | `006_integridad_y_ley25326.sql` |
+| `venta_items` | `variante_id` | `producto_variantes(id)` | `006_integridad_y_ley25326.sql` |
+| `producto_series` | `variante_id` | `producto_variantes(id)` | `007_perfil_imagenes_sku_series.sql` |
+| `producto_series` | `venta_id` | `ventas(id)` | `007_perfil_imagenes_sku_series.sql` |
+| `cobros_digitales` | `venta_id` | `ventas(id)` | `008_arca_y_mercadopago_real.sql` |
+
+## Duplicaciones de configuración conocidas (estado SSOT)
+
+| Fuente A | Fuente B | Observación |
+| --- | --- | --- |
+| `perfil_comercio.ancho_ticket` | `impresora_config.ancho_mm` | Ancho de papel térmico duplicado entre perfil comercial y configuración de impresora. |
+| `perfil_comercio.abrir_cajon_efectivo` | `impresora_config.abrir_cajon_efectivo` | Pulso de cajón duplicado; fuente operativa debe ser `impresora_config`. |
+| `perfil_comercio.copias_ticket` | `impresora_config.copias` | Cantidad de copias térmicas duplicada entre perfil e impresora. |
+| `arca_config.condicion_iva` | `arca_config.condicion_iva_emisor` | Condición frente al IVA del emisor duplicada en la misma tabla (`BED-044`). |
+| `configuracion (clave='redondeo_pesos')` | `perfil_comercio.redondeo_comercial_centavos` | Revisar sincronización entre tabla clave-valor `configuracion` y `perfil_comercio` (`BED-060`). |
+| `configuracion (clave='prefijos_balanza_ean13')` | `balanza_config.prefijo_peso / prefijo_precio` | Revisar unificación de prefijos EAN-13 (`BED-060` / `BED-067`). |
 
 ## Triggers
 

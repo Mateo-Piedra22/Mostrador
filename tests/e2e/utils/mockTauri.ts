@@ -342,9 +342,169 @@ export async function instalarMockTauriEnPagina(
         },
       ];
 
+      const presupuestos = [
+        {
+          resumen: {
+            id: 1,
+            fecha: "2026-12-28 10:15:00",
+            valido_dias: 7,
+            dias_restantes: 7,
+            vencido: false,
+            vendedor_nombre: esAdmin ? "Mateo Admin" : "Lucía Cajera",
+            cliente_nombre: "Panadería San Jorge",
+            total_centavos: 2251500,
+            estado: "abierto",
+            venta_id_convertida: null,
+            nota: "Sujeto a disponibilidad de stock.",
+          },
+          cliente_id: 1,
+          cliente_condicion_iva: "responsable_inscripto",
+          cliente_documento: "30-70123456-7",
+          cliente_direccion: "Calle Mitre 450",
+          subtotal_centavos: 2370000,
+          descuento_bps: 500,
+          descuento_centavos: 118500,
+          items: [
+            {
+              producto_id: 1,
+              sku: "YER-1K",
+              nombre: "Yerba Mate Playadito 1kg",
+              variante: "",
+              unidad: "u.",
+              cantidad_milli: 2000,
+              precio_unit_centavos: 450000,
+              costo_unit_centavos: esAdmin ? 310000 : null,
+              alicuota_iva_bps: 2100,
+              total_linea_centavos: 900000,
+            },
+            {
+              producto_id: 3,
+              sku: "FIA-TYB",
+              nombre: "Queso Tybo por Kg",
+              variante: "Feteado",
+              unidad: "kg",
+              cantidad_milli: 1500,
+              precio_unit_centavos: 980000,
+              costo_unit_centavos: esAdmin ? 680000 : null,
+              alicuota_iva_bps: 1050,
+              total_linea_centavos: 1470000,
+            },
+          ],
+        },
+        {
+          resumen: {
+            id: 2,
+            fecha: "2026-12-18 11:00:00",
+            valido_dias: 7,
+            dias_restantes: -3,
+            vencido: true,
+            vendedor_nombre: "Lucía Cajera",
+            cliente_nombre: "María Gómez",
+            total_centavos: 320000,
+            estado: "abierto",
+            venta_id_convertida: null,
+            nota: "",
+          },
+          cliente_id: 2,
+          cliente_condicion_iva: "consumidor_final",
+          cliente_documento: "27-33445566-8",
+          cliente_direccion: "Belgrano 820",
+          subtotal_centavos: 320000,
+          descuento_bps: 0,
+          descuento_centavos: 0,
+          items: [
+            {
+              producto_id: 2,
+              sku: "BEB-225",
+              nombre: "Gaseosa Cola 2,25L",
+              variante: "",
+              unidad: "u.",
+              cantidad_milli: 1000,
+              precio_unit_centavos: 320000,
+              costo_unit_centavos: esAdmin ? 200000 : null,
+              alicuota_iva_bps: 2100,
+              total_linea_centavos: 320000,
+            },
+          ],
+        },
+        {
+          resumen: {
+            id: 3,
+            fecha: "2026-12-20 16:30:00",
+            valido_dias: 7,
+            dias_restantes: null,
+            vencido: false,
+            vendedor_nombre: "Mateo Admin",
+            cliente_nombre: "Consumidor Final",
+            total_centavos: 295000,
+            estado: "cerrado",
+            venta_id_convertida: null,
+            nota: "Cliente desistió.",
+          },
+          cliente_id: null,
+          cliente_condicion_iva: "consumidor_final",
+          cliente_documento: "",
+          cliente_direccion: "",
+          subtotal_centavos: 295000,
+          descuento_bps: 0,
+          descuento_centavos: 0,
+          items: [
+            {
+              producto_id: 4,
+              sku: "PAN-500",
+              nombre: "Pan Lactal Integral 500g",
+              variante: "",
+              unidad: "u.",
+              cantidad_milli: 1000,
+              precio_unit_centavos: 295000,
+              costo_unit_centavos: esAdmin ? 190000 : null,
+              alicuota_iva_bps: 2100,
+              total_linea_centavos: 295000,
+            },
+          ],
+        },
+        {
+          resumen: {
+            id: 4,
+            fecha: "2026-12-27 09:00:00",
+            valido_dias: 7,
+            dias_restantes: null,
+            vencido: false,
+            vendedor_nombre: "Mateo Admin",
+            cliente_nombre: "Panadería San Jorge",
+            total_centavos: 450000,
+            estado: "convertido",
+            venta_id_convertida: 101,
+            nota: "",
+          },
+          cliente_id: 1,
+          cliente_condicion_iva: "responsable_inscripto",
+          cliente_documento: "30-70123456-7",
+          cliente_direccion: "Calle Mitre 450",
+          subtotal_centavos: 450000,
+          descuento_bps: 0,
+          descuento_centavos: 0,
+          items: [
+            {
+              producto_id: 1,
+              sku: "YER-1K",
+              nombre: "Yerba Mate Playadito 1kg",
+              variante: "",
+              unidad: "u.",
+              cantidad_milli: 1000,
+              precio_unit_centavos: 450000,
+              costo_unit_centavos: esAdmin ? 310000 : null,
+              alicuota_iva_bps: 2100,
+              total_linea_centavos: 450000,
+            },
+          ],
+        },
+      ];
+
       const turnoActivo = {
         id: 1,
         caja_id: 1,
+        usuario_nombre: esAdmin ? "Mateo Admin" : "Lucía Cajera",
         abierto_en: esWorst ? "2026-12-27 08:30" : "2026-12-28 08:30",
         cerrado_en: null,
         fondo_inicial_centavos: 5000000,
@@ -360,12 +520,13 @@ export async function instalarMockTauriEnPagina(
           cantidad_ventas: 1,
           cantidad_anuladas: 0,
           por_medio: [
-            { medio_codigo: "efectivo", medio_nombre: "Efectivo", impacta_caja_fisica: true, monto_centavos: esAdmin ? 770000 : null },
+            { medio_codigo: "efectivo", medio_nombre: "Efectivo", impacta_caja_fisica: true, monto_centavos: esAdmin ? 770000 : null, cantidad_pagos: esAdmin ? 1 : null },
           ],
           ventas_efectivo_centavos: esAdmin ? 770000 : null,
           ingresos_centavos: esAdmin ? 0 : null,
           cobros_fiado_centavos: esAdmin ? 0 : null,
           egresos_centavos: esAdmin ? 0 : null,
+          devoluciones_efectivo_centavos: esAdmin ? 0 : null,
           esperado_visible_centavos: esAdmin ? 5770000 : null,
         },
         movimientos: [],
@@ -582,7 +743,22 @@ export async function instalarMockTauriEnPagina(
           case "listar_turnos": return [turnoActivo];
           case "listar_clientes": return clientes;
           case "obtener_libro_cliente": return { cliente: clientes[0], movimientos: [] };
-          case "listar_presupuestos": return [];
+          case "listar_presupuestos": {
+            const est = String(args.estado ?? "").trim().toLowerCase();
+            return presupuestos
+              .map((p) => p.resumen)
+              .filter((r) => {
+                if (est === "abiertos") return r.estado === "abierto" && !r.vencido;
+                if (est === "vencidos") return r.vencido;
+                if (est === "cerrados") return r.estado === "cerrado";
+                if (est === "convertidos") return r.estado === "convertido";
+                return true;
+              });
+          }
+          case "obtener_presupuesto": {
+            const id = Number(args.id ?? args.presupuestoId ?? 0);
+            return presupuestos.find((p) => p.resumen.id === id) ?? null;
+          }
           case "generar_reporte_pnl": return reportePnl;
           case "obtener_config_respaldo":
             return { automatico_habilitado: true, frecuencia_horas: 24, retencion_maxima: 15, comprimir_gzip: true, incluir_imagenes: true, respaldar_al_cerrar_turno: true, ultimo_respaldo_en: esWorst ? "2026-12-26T10:00:00-03:00" : "2026-12-28T09:00:00-03:00" };

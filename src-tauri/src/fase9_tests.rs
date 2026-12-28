@@ -282,6 +282,7 @@ fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() {
                     cantidad_milli: 1_000,
                     precio_unit_centavos: 200_000,
                     costo_unit_centavos: Some(100_000),
+                    alicuota_iva_bps: 2100,
                     total_linea_centavos: 200_000,
                 }],
                 token_autorizacion: None,

@@ -342,6 +342,13 @@ export function PanelConfiguracionComercio() {
     try {
       const guardada = await guardarConfigImpresora(cfgImp);
       setCfgImp(guardada);
+      if (puedeConfig && form.impresion_automatica !== perfilCtx.impresion_automatica) {
+        const perfilGuardado = await guardarPerfilComercio({
+          ...perfilCtx,
+          impresion_automatica: form.impresion_automatica,
+        });
+        actualizarPerfilLocal(perfilGuardado);
+      }
       setAviso({ tipo: "ok", texto: "Configuración de impresora guardada." });
     } catch (err) {
       setAviso({

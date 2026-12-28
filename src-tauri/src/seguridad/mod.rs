@@ -727,8 +727,18 @@ pub fn listar_supervisores_autorizacion(
     Ok(out)
 }
 
+/// Clave sintética por `(actor, supervisor)` para limitar intentos de autorización
+/// sin incrementar ni bloquear `intentos_login` del login principal del supervisor (`BED-019`).
+fn clave_intento_supervisor(actor_id: i64, supervisor_nombre: &str) -> String {
+    format!(
+        "__sup_auth__:{actor_id}:{}",
+        supervisor_nombre.trim().to_ascii_lowercase()
+    )
+}
+
 /// Autoriza una acción puntual con PIN de supervisor y emite token CSPRNG single-use (TTL 120s).
-/// Exige `usuario_supervisor` explícito para impedir DoS global y enumera solo usuarios con `permiso` (`BE-04`, `BE-19`).
+/// Exige `usuario_supervisor` explícito y aísla los fallos por `(actor, supervisor)` para impedir
+/// DoS sobre la cuenta del supervisor o sobre otros cajeros (`BE-04`, `BE-19`, `BED-019`).
 pub fn autorizar_supervisor(
     conn: &Connection,
     actor: &ContextoSesion,
@@ -745,8 +755,9 @@ pub fn autorizar_supervisor(
     let sup_nombre_req = validar_texto_obligatorio(usuario_supervisor, "Supervisor", 60)?;
     let pin_limpio = validar_pin(pin)?;
     let cfg = obtener_config_seguridad(conn);
+    let clave_limite = clave_intento_supervisor(actor.usuario_id, &sup_nombre_req);
 
-    verificar_bloqueo_login(conn, &sup_nombre_req, &cfg)?;
+    verificar_bloqueo_login(conn, &clave_limite, &cfg)?;
 
     let fila: Option<(i64, String, String, String)> = conn
         .query_row(
@@ -763,7 +774,7 @@ pub fn autorizar_supervisor(
         .optional()?;
 
     let Some((sup_id, sup_nombre, sup_rol, hash)) = fila else {
-        registrar_intento_login(conn, &sup_nombre_req, false)?;
+        registrar_intento_login(conn, &clave_limite, false)?;
         registrar_auditoria(
             conn,
             Some(actor),
@@ -778,7 +789,7 @@ pub fn autorizar_supervisor(
     };
 
     if !crypto::verificar_pin_hash(&pin_limpio, &hash) {
-        registrar_intento_login(conn, &sup_nombre, false)?;
+        registrar_intento_login(conn, &clave_limite, false)?;
         registrar_auditoria(
             conn,
             Some(actor),
@@ -792,7 +803,7 @@ pub fn autorizar_supervisor(
         ));
     }
 
-    registrar_intento_login(conn, &sup_nombre, true)?;
+    registrar_intento_login(conn, &clave_limite, true)?;
     let ahora = ahora_local_iso();
     let expira_en = fecha_ahora_mas_seg(120);
     let (token_plano, token_hash) = crypto::generar_token_sesion();
@@ -1500,6 +1511,77 @@ mod tests {
                 "ok",
             )?;
             assert_eq!(auth.supervisor_nombre, "Mostrador");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn pin_fallido_supervisor_no_bloquea_login_del_supervisor() {
+        let bd = preparar_bd_con_admin_y_cajero();
+        bd.con_conexion(|conn| {
+            let login_c = iniciar_sesion(conn, "Lucia", "4321")?;
+            let roles = listar_roles(conn)?;
+            let cajero_rol = roles
+                .iter()
+                .find(|r| r.codigo == "cajero")
+                .map(|r| r.id)
+                .ok_or_else(|| ErrorMostrador::NoEncontrado("rol cajero".to_string()))?;
+            let login_a = iniciar_sesion(conn, "Mostrador", "123456")?;
+            guardar_usuario(
+                conn,
+                &login_a.sesion,
+                &EntradaUsuario {
+                    id: None,
+                    nombre: "Tomas".to_string(),
+                    rol_id: cajero_rol,
+                    pin: Some("5555".to_string()),
+                    activo: true,
+                },
+            )?;
+            let login_t = iniciar_sesion(conn, "Tomas", "5555")?;
+
+            // Lucia falla 3 veces (max_intentos_login = 3) contra el supervisor "Mostrador".
+            for _ in 0..3 {
+                assert!(autorizar_supervisor(
+                    conn,
+                    &login_c.sesion,
+                    "Mostrador",
+                    "9999",
+                    "pos.discount",
+                    "fallo",
+                )
+                .is_err());
+            }
+
+            // Lucia queda bloqueada solo en su propio par (Lucia, Mostrador).
+            let err_lucia = autorizar_supervisor(
+                conn,
+                &login_c.sesion,
+                "Mostrador",
+                "123456",
+                "pos.discount",
+                "bloqueado",
+            );
+            assert!(err_lucia.is_err());
+            assert!(err_lucia
+                .err()
+                .is_some_and(|e| e.to_string().contains("bloqueado")));
+
+            // El login principal del admin "Mostrador" sigue funcionando normalmente.
+            let nuevo_login_admin = iniciar_sesion(conn, "Mostrador", "123456")?;
+            assert_eq!(nuevo_login_admin.sesion.usuario_nombre, "Mostrador");
+
+            // Otro cajero ("Tomas") tampoco queda bloqueado para pedir autorización a "Mostrador".
+            let auth_tomas = autorizar_supervisor(
+                conn,
+                &login_t.sesion,
+                "Mostrador",
+                "123456",
+                "pos.discount",
+                "ok otro cajero",
+            )?;
+            assert_eq!(auth_tomas.supervisor_nombre, "Mostrador");
             Ok(())
         })
         .unwrap();

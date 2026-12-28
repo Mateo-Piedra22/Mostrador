@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
@@ -6,7 +7,7 @@ import { instalarMockTauriEnPagina, type TemaMock } from "./utils/mockTauri";
 
 const DIR_CAPTURAS =
   process.env.PW_SCREENSHOT_DIR ??
-  "C:/Users/mateo/.gemini/antigravity/brain/6ba0d6b6-c5d5-49eb-888f-6dd7151f6fc7/e2e_v2";
+  path.join(os.tmpdir(), "mostrador-e2e-capturas");
 
 const VISTAS: Array<{ hash: string; nombre: string }> = [
   { hash: "#/pos", nombre: "pos" },

@@ -28,7 +28,7 @@ jobs:
       - name: Configurar Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
         with:
-          node-version: 22
+          node-version: "22.22.2"
           cache: pnpm
 
       - name: Instalar dependencias
@@ -40,8 +40,8 @@ jobs:
       - name: Ejecutar ESLint
         run: pnpm lint
 
-      - name: Ejecutar pruebas unitarias (Vitest)
-        run: pnpm test
+      - name: Ejecutar pruebas unitarias con cobertura (Vitest)
+        run: pnpm test:coverage
 
       - name: Compilar frontend de producción
         run: pnpm build
@@ -51,6 +51,37 @@ jobs:
 
       - name: Verificar diseño, tokens y copy humano (UI gate)
         run: node scripts/verificar-ui.mjs
+
+  e2e:
+    name: Pruebas E2E, Visual, Responsive y WCAG (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Obtener código fuente
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (Node 24)
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
+        with:
+          node-version: "22.22.2"
+          cache: pnpm
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Instalar Chromium para Playwright
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Compilar frontend de producción
+        run: pnpm build
+
+      - name: Ejecutar pruebas E2E y WCAG 2.2 AA+
+        env:
+          PW_SCREENSHOT_DIR: test-results
+        run: pnpm exec playwright test
 
   rust:
     name: Backend Rust (Fmt, Clippy y Tests)
@@ -95,7 +126,7 @@ jobs:
       - name: Configurar Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
         with:
-          node-version: 22
+          node-version: "22.22.2"
 
       - name: Auditar dependencias npm/pnpm (bloqueante)
         run: pnpm audit --audit-level=high

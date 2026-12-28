@@ -99,21 +99,28 @@ pub fn encolar_venta_arca(
     bd.con_conexion(|conn| wsfe::encolar_venta_arca(conn, venta_id))
 }
 
-/// Procesa los comprobantes pendientes en `cola_arca` usando WSAA + WSFEv1 real (HTTPS/SOAP).
+/// Procesa los comprobantes pendientes en `cola_arca` usando WSAA + WSFEv1 real (HTTPS/SOAP)
+/// sin mantener el `Mutex<Connection>` durante llamadas de red (`BED-004`).
 #[tauri::command]
-pub fn procesar_cola_arca(
+pub async fn procesar_cola_arca(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<usize, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
-    let transporte = TransporteReqwest::nuevo()?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| wsfe::procesar_cola_arca_con_transporte(conn, &dir, &transporte, None))
+    tauri::async_runtime::spawn_blocking(move || {
+        let transporte = TransporteReqwest::nuevo()?;
+        wsfe::procesar_cola_arca_sin_lock(&bd_clon, &dir, &transporte, None)
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error ejecutando procesamiento ARCA: {e}")))?
 }
 
-/// Fuerza el reintento inmediato de un comprobante puntual en `cola_arca` (`config.manage` o `pos.sell`).
+/// Fuerza el reintento inmediato de un comprobante puntual en `cola_arca` (`config.manage` o `pos.sell`)
+/// sin mantener el `Mutex<Connection>` durante llamadas de red (`BED-004`).
 #[tauri::command]
-pub fn reintentar_item_arca(
+pub async fn reintentar_item_arca(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     id: i64,
@@ -130,12 +137,15 @@ pub fn reintentar_item_arca(
         }
         Ok(())
     })?;
-    let transporte = TransporteReqwest::nuevo()?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| {
-        let _n = wsfe::procesar_cola_arca_con_transporte(conn, &dir, &transporte, Some(id))?;
-        wsfe::obtener_item_cola_arca(conn, id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let transporte = TransporteReqwest::nuevo()?;
+        let _n = wsfe::procesar_cola_arca_sin_lock(&bd_clon, &dir, &transporte, Some(id))?;
+        bd_clon.con_conexion(|conn| wsfe::obtener_item_cola_arca(conn, id))
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error ejecutando reintento ARCA: {e}")))?
 }
 
 /// Obtiene la configuración de cobros digitales (sin exponer tokens secretos).
@@ -195,9 +205,9 @@ pub fn eliminar_token_mercadopago(
     bd.con_conexion(|conn| mercadopago::eliminar_token_mercadopago(conn, &dir))
 }
 
-/// Crea una orden QR dinámica real en Mercado Pago Orders (`pos.sell`).
+/// Crea una orden QR dinámica real en Mercado Pago Orders (`pos.sell`) sin bloquear SQLite (`BED-004`).
 #[tauri::command]
-pub fn crear_orden_mercadopago_qr(
+pub async fn crear_orden_mercadopago_qr(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     monto_centavos: i64,
@@ -206,11 +216,12 @@ pub fn crear_orden_mercadopago_qr(
     venta_id: Option<i64>,
 ) -> Result<CobroDigital, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "pos.sell"))?;
-    let transporte = TransporteReqwest::nuevo()?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| {
-        mercadopago::crear_orden_mercadopago_qr(
-            conn,
+    tauri::async_runtime::spawn_blocking(move || {
+        let transporte = TransporteReqwest::nuevo()?;
+        mercadopago::crear_orden_mercadopago_qr_sin_lock(
+            &bd_clon,
             &dir,
             &transporte,
             monto_centavos,
@@ -219,11 +230,13 @@ pub fn crear_orden_mercadopago_qr(
             venta_id,
         )
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error creando orden QR Mercado Pago: {e}")))?
 }
 
-/// Crea una intención de cobro real en terminal Mercado Pago Point (`pos.sell`).
+/// Crea una intención de cobro real en terminal Mercado Pago Point (`pos.sell`) sin bloquear SQLite (`BED-004`).
 #[tauri::command]
-pub fn crear_intencion_mercadopago_point(
+pub async fn crear_intencion_mercadopago_point(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     monto_centavos: i64,
@@ -232,11 +245,12 @@ pub fn crear_intencion_mercadopago_point(
     venta_id: Option<i64>,
 ) -> Result<CobroDigital, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "pos.sell"))?;
-    let transporte = TransporteReqwest::nuevo()?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| {
-        mercadopago::crear_intencion_mercadopago_point(
-            conn,
+    tauri::async_runtime::spawn_blocking(move || {
+        let transporte = TransporteReqwest::nuevo()?;
+        mercadopago::crear_intencion_mercadopago_point_sin_lock(
+            &bd_clon,
             &dir,
             &transporte,
             monto_centavos,
@@ -245,11 +259,13 @@ pub fn crear_intencion_mercadopago_point(
             venta_id,
         )
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error creando intención Point: {e}")))?
 }
 
-/// Consulta el estado real de un cobro digital (`pos.sell` o `sales.view`).
+/// Consulta el estado real de un cobro digital (`pos.sell` o `sales.view`) sin bloquear SQLite (`BED-004`).
 #[tauri::command]
-pub fn consultar_estado_cobro_digital(
+pub async fn consultar_estado_cobro_digital(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     cobro_id: i64,
@@ -266,16 +282,19 @@ pub fn consultar_estado_cobro_digital(
         }
         Ok(())
     })?;
-    let transporte = TransporteReqwest::nuevo()?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| {
-        mercadopago::consultar_estado_cobro_digital(conn, &dir, &transporte, cobro_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let transporte = TransporteReqwest::nuevo()?;
+        mercadopago::consultar_estado_cobro_digital_sin_lock(&bd_clon, &dir, &transporte, cobro_id)
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error consultando estado de cobro: {e}")))?
 }
 
-/// Cancela un cobro digital (`pos.sell` o `sales.void`).
+/// Cancela un cobro digital (`pos.sell` o `sales.void`) sin bloquear SQLite (`BED-004`).
 #[tauri::command]
-pub fn cancelar_cobro_digital(
+pub async fn cancelar_cobro_digital(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     cobro_id: i64,
@@ -292,9 +311,14 @@ pub fn cancelar_cobro_digital(
         }
         Ok(())
     })?;
-    let transporte = TransporteReqwest::nuevo()?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| mercadopago::cancelar_cobro_digital(conn, &dir, &transporte, cobro_id))
+    tauri::async_runtime::spawn_blocking(move || {
+        let transporte = TransporteReqwest::nuevo()?;
+        mercadopago::cancelar_cobro_digital_sin_lock(&bd_clon, &dir, &transporte, cobro_id)
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error cancelando cobro digital: {e}")))?
 }
 
 /// Lista los últimos cobros digitales (`sales.view` o `pos.sell`).

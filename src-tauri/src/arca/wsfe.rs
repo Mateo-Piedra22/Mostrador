@@ -1267,17 +1267,38 @@ fn registrar_error_con_backoff(
     Ok(())
 }
 
-fn procesar_item_wsfe(
+struct ItemWsfePreparado {
+    item: ItemColaArca,
+    total_centavos: i64,
+    iva_centavos: i64,
+    alicuotas: Vec<AlicuotaIvaWsfe>,
+    cbtes_asoc: Vec<ComprobanteAsociadoWsfe>,
+}
+
+enum ResultadoItemWsfe {
+    Emitido {
+        nro_cmp: i64,
+        cae: String,
+        cae_vto: String,
+        qr_url: String,
+        obs_json: String,
+    },
+    Rechazado {
+        mensaje: String,
+        obs_json: String,
+    },
+    ErrorUltimoAut {
+        mensaje: String,
+    },
+}
+
+fn preparar_item_wsfe(
     conn: &Connection,
-    transporte: &dyn TransporteHttp,
-    url_wsfe: &str,
-    ta: &wsaa::TicketAccesoWsaa,
-    cuit_digitos: &str,
-    it: &ItemColaArca,
-) -> Result<bool, ErrorMostrador> {
+    item: ItemColaArca,
+) -> Result<ItemWsfePreparado, ErrorMostrador> {
     let payload_str: String = conn.query_row(
         "SELECT payload_json FROM cola_arca WHERE id = ?1",
-        [it.id],
+        [item.id],
         |r| r.get(0),
     )?;
     let val: serde_json::Value = serde_json::from_str(&payload_str)?;
@@ -1288,9 +1309,11 @@ fn procesar_item_wsfe(
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
 
-    let cbtes_asoc = if let (Some(t), Some(p), Some(n)) =
-        (it.cbte_asoc_tipo, it.cbte_asoc_pto_vta, it.cbte_asoc_nro)
-    {
+    let cbtes_asoc = if let (Some(t), Some(p), Some(n)) = (
+        item.cbte_asoc_tipo,
+        item.cbte_asoc_pto_vta,
+        item.cbte_asoc_nro,
+    ) {
         vec![ComprobanteAsociadoWsfe {
             tipo: t,
             pto_vta: p,
@@ -1300,6 +1323,23 @@ fn procesar_item_wsfe(
         Vec::new()
     };
 
+    Ok(ItemWsfePreparado {
+        item,
+        total_centavos,
+        iva_centavos,
+        alicuotas,
+        cbtes_asoc,
+    })
+}
+
+fn ejecutar_item_wsfe_http(
+    transporte: &dyn TransporteHttp,
+    url_wsfe: &str,
+    ta: &wsaa::TicketAccesoWsaa,
+    cuit_digitos: &str,
+    prep: &ItemWsfePreparado,
+) -> Result<ResultadoItemWsfe, ErrorMostrador> {
+    let it = &prep.item;
     // 1. Consultar último comprobante autorizado
     let soap_ult = construir_soap_ultimo_autorizado(
         &ta.token,
@@ -1316,8 +1356,9 @@ fn procesar_item_wsfe(
     let ultimo_nro = match parsear_ultimo_autorizado(&resp_ult.cuerpo) {
         Ok(n) => n,
         Err(err) => {
-            registrar_error_con_backoff(conn, it.id, it.intentos, &err.to_string(), "[]")?;
-            return Ok(false);
+            return Ok(ResultadoItemWsfe::ErrorUltimoAut {
+                mensaje: err.to_string(),
+            });
         }
     };
     let nro_cmp = ultimo_nro + 1;
@@ -1337,10 +1378,10 @@ fn procesar_item_wsfe(
         doc_tipo: it.doc_tipo,
         doc_nro: &it.doc_nro,
         condicion_iva_receptor_id: it.condicion_iva_receptor_id,
-        total_centavos,
-        iva_centavos,
-        alicuotas_iva: alicuotas,
-        cbtes_asoc,
+        total_centavos: prep.total_centavos,
+        iva_centavos: prep.iva_centavos,
+        alicuotas_iva: prep.alicuotas.clone(),
+        cbtes_asoc: prep.cbtes_asoc.clone(),
     });
     let resp_cae = transporte.post_soap(
         url_wsfe,
@@ -1361,7 +1402,7 @@ fn procesar_item_wsfe(
             pto_vta: it.punto_venta,
             tipo_cmp: it.tipo_comprobante,
             nro_cmp,
-            importe_centavos: total_centavos,
+            importe_centavos: prep.total_centavos,
             moneda: "PES".to_string(),
             ctz: 1,
             tipo_doc_rec: it.doc_tipo,
@@ -1369,44 +1410,69 @@ fn procesar_item_wsfe(
             tipo_cod_aut: "E".to_string(),
             cod_aut: cae_num,
         })?;
-        conn.execute(
-            "UPDATE cola_arca
-             SET estado = 'emitido', numero_comprobante = ?1, cae = ?2, cae_vencimiento = ?3,
-                 qr_payload = ?4, error_ultimo = '', intentos = intentos + 1,
-                 proximo_reintento_en = NULL, observaciones_json = ?5, actualizado_en = ?6
-             WHERE id = ?7",
-            params![
-                nro_cmp,
-                parsed.cae.trim(),
-                parsed.cae_vto,
-                qr_url,
-                obs_json,
-                ahora_ar_iso8601(),
-                it.id
-            ],
-        )?;
-        Ok(true)
+        Ok(ResultadoItemWsfe::Emitido {
+            nro_cmp,
+            cae: parsed.cae.trim().to_string(),
+            cae_vto: parsed.cae_vto,
+            qr_url,
+            obs_json,
+        })
     } else {
         let mut motivos = parsed.errores;
         motivos.extend(parsed.observaciones);
-        let msg = if motivos.is_empty() {
+        let mensaje = if motivos.is_empty() {
             "ARCA rechazó el comprobante sin detallar código de error.".to_string()
         } else {
             motivos.join(" | ")
         };
-        registrar_error_con_backoff(conn, it.id, it.intentos, &msg, &obs_json)?;
-        Ok(false)
+        Ok(ResultadoItemWsfe::Rechazado { mensaje, obs_json })
     }
 }
 
-/// Refresca y cachea la tabla oficial `FEParamGetCondicionIvaReceptor` si aún está vacía.
-fn asegurar_cache_condiciones_iva(
+fn persistir_resultado_item_wsfe(
     conn: &Connection,
-    transporte: &dyn TransporteHttp,
-    url_wsfe: &str,
-    ta: &wsaa::TicketAccesoWsaa,
-    cuit_digitos: &str,
-) {
+    id: i64,
+    intentos_prev: i64,
+    res: ResultadoItemWsfe,
+) -> Result<bool, ErrorMostrador> {
+    match res {
+        ResultadoItemWsfe::Emitido {
+            nro_cmp,
+            cae,
+            cae_vto,
+            qr_url,
+            obs_json,
+        } => {
+            conn.execute(
+                "UPDATE cola_arca
+                 SET estado = 'emitido', numero_comprobante = ?1, cae = ?2, cae_vencimiento = ?3,
+                     qr_payload = ?4, error_ultimo = '', intentos = intentos + 1,
+                     proximo_reintento_en = NULL, observaciones_json = ?5, actualizado_en = ?6
+                 WHERE id = ?7",
+                params![
+                    nro_cmp,
+                    cae,
+                    cae_vto,
+                    qr_url,
+                    obs_json,
+                    ahora_ar_iso8601(),
+                    id
+                ],
+            )?;
+            Ok(true)
+        }
+        ResultadoItemWsfe::Rechazado { mensaje, obs_json } => {
+            registrar_error_con_backoff(conn, id, intentos_prev, &mensaje, &obs_json)?;
+            Ok(false)
+        }
+        ResultadoItemWsfe::ErrorUltimoAut { mensaje } => {
+            registrar_error_con_backoff(conn, id, intentos_prev, &mensaje, "[]")?;
+            Ok(false)
+        }
+    }
+}
+
+fn necesita_cache_condiciones_iva(conn: &Connection) -> bool {
     let actual: String = conn
         .query_row(
             "SELECT condicion_iva_cache_json FROM arca_config WHERE id = 1",
@@ -1414,62 +1480,43 @@ fn asegurar_cache_condiciones_iva(
             |r| r.get(0),
         )
         .unwrap_or_else(|_| "[]".to_string());
-    if actual.trim().len() > 4 {
-        return;
-    }
+    actual.trim().len() <= 4
+}
+
+fn consultar_cache_condiciones_iva_http(
+    transporte: &dyn TransporteHttp,
+    url_wsfe: &str,
+    ta: &wsaa::TicketAccesoWsaa,
+    cuit_digitos: &str,
+) -> Option<String> {
     let soap = construir_soap_condiciones_iva_receptor(&ta.token, &ta.sign, cuit_digitos, None);
-    if let Ok(resp) = transporte.post_soap(
-        url_wsfe,
-        "http://ar.gov.afip.dif.FEV1/FEParamGetCondicionIvaReceptor",
-        &soap,
+    let resp = transporte
+        .post_soap(
+            url_wsfe,
+            "http://ar.gov.afip.dif.FEV1/FEParamGetCondicionIvaReceptor",
+            &soap,
+        )
+        .ok()?;
+    let lista = parsear_condiciones_iva_receptor(&resp.cuerpo);
+    if lista.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&lista).ok()
+}
+
+fn guardar_cache_condiciones_iva(conn: &Connection, json: &str) {
+    if let Err(err) = conn.execute(
+        "UPDATE arca_config SET condicion_iva_cache_json = ?1 WHERE id = 1",
+        [json],
     ) {
-        let lista = parsear_condiciones_iva_receptor(&resp.cuerpo);
-        if !lista.is_empty() {
-            if let Ok(json) = serde_json::to_string(&lista) {
-                if let Err(err) = conn.execute(
-                    "UPDATE arca_config SET condicion_iva_cache_json = ?1 WHERE id = 1",
-                    [json],
-                ) {
-                    eprintln!("No se pudo guardar cache CondicionIvaReceptor: {err}");
-                }
-            }
-        }
+        eprintln!("No se pudo guardar cache CondicionIvaReceptor: {err}");
     }
 }
 
-/// Ejecuta el flujo **real** WSAA + WSFEv1 tanto en `homologacion` como en `produccion`
-/// (si faltan certificado, clave cifrada o CUIT válido, falla explícitamente y **nunca** fabrica CAE).
-pub fn procesar_cola_arca_con_transporte(
+fn listar_candidatos_cola_arca(
     conn: &Connection,
-    dir_datos: &Path,
-    transporte: &dyn TransporteHttp,
     forzar_reintento_id: Option<i64>,
-) -> Result<usize, ErrorMostrador> {
-    let cfg = obtener_config_arca(conn)?;
-    let cuit_norm = validar_cuit_argentino(&cfg.cuit_emisor).map_err(|_| {
-        ErrorMostrador::Validacion(
-            "Configurá un CUIT emisor válido (Módulo 11) en Facturación antes de emitir comprobantes ARCA.".to_string(),
-        )
-    })?;
-    let cuit_digitos: String = cuit_norm.chars().filter(char::is_ascii_digit).collect();
-    let (cert_pem, key_pem) = certificados::cargar_credenciales_arca(dir_datos)?;
-
-    let ta = wsaa::solicitar_ta_wsaa(
-        conn,
-        dir_datos,
-        transporte,
-        &cfg.ambiente,
-        &cert_pem,
-        &key_pem,
-    )?;
-    let url_wsfe = if cfg.ambiente == "produccion" {
-        URL_WSFE_PRODUCCION
-    } else {
-        URL_WSFE_HOMOLOGACION
-    };
-
-    asegurar_cache_condiciones_iva(conn, transporte, url_wsfe, &ta, &cuit_digitos);
-
+) -> Result<Vec<ItemWsfePreparado>, ErrorMostrador> {
     let ahora = Utc::now();
     let candidatos: Vec<ItemColaArca> = if let Some(target_id) = forzar_reintento_id {
         let item = obtener_item_cola_arca(conn, target_id)?;
@@ -1499,9 +1546,155 @@ pub fn procesar_cola_arca_con_transporte(
             .collect()
     };
 
+    let mut preparados = Vec::with_capacity(candidatos.len());
+    for it in candidatos {
+        preparados.push(preparar_item_wsfe(conn, it)?);
+    }
+    Ok(preparados)
+}
+
+fn validar_cuit_config(cfg: &ConfigArca) -> Result<String, ErrorMostrador> {
+    let cuit_norm = validar_cuit_argentino(&cfg.cuit_emisor).map_err(|_| {
+        ErrorMostrador::Validacion(
+            "Configurá un CUIT emisor válido (Módulo 11) en Facturación antes de emitir comprobantes ARCA.".to_string(),
+        )
+    })?;
+    Ok(cuit_norm.chars().filter(char::is_ascii_digit).collect())
+}
+
+/// Ejecuta el flujo **real** WSAA + WSFEv1 liberando el `Mutex<Connection>` de SQLite
+/// antes de cada operación DPAPI o HTTPS bloqueante (`BED-004`).
+pub fn procesar_cola_arca_sin_lock(
+    bd: &crate::db::BaseDatos,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    forzar_reintento_id: Option<i64>,
+) -> Result<usize, ErrorMostrador> {
+    // Fase 1 (lock breve): leer configuración y metadata del TA en caché.
+    let (cfg, ta_meta) = bd.con_conexion(|conn| {
+        let cfg = obtener_config_arca(conn)?;
+        let ta_meta = wsaa::leer_ta_metadata_vigente(conn, &cfg.ambiente)?;
+        Ok((cfg, ta_meta))
+    })?;
+    let cuit_digitos = validar_cuit_config(&cfg)?;
+
+    // Fuera del lock: leer credenciales DPAPI/PEM y resolver o renovar TA vía WSAA HTTPS.
+    let (cert_pem, key_pem) = certificados::cargar_credenciales_arca(dir_datos)?;
+    let ta = match ta_meta {
+        Some((gen, exp)) => wsaa::leer_ta_secretos(dir_datos, &cfg.ambiente, gen, exp)?,
+        None => None,
+    };
+    let ta = match ta {
+        Some(vigente) => vigente,
+        None => {
+            let (url_wsaa, soap_wsaa) =
+                wsaa::preparar_solicitud_ta(&cfg.ambiente, &cert_pem, &key_pem)?;
+            match wsaa::ejecutar_solicitud_ta(transporte, &url_wsaa, &soap_wsaa, &cfg.ambiente)? {
+                wsaa::ResultadoWsaaHttp::YaAutenticado => {
+                    let meta_recheck = bd
+                        .con_conexion(|conn| wsaa::leer_ta_metadata_vigente(conn, &cfg.ambiente))?;
+                    let ta_recheck = match meta_recheck {
+                        Some((gen, exp)) => {
+                            wsaa::leer_ta_secretos(dir_datos, &cfg.ambiente, gen, exp)?
+                        }
+                        None => None,
+                    };
+                    ta_recheck.ok_or_else(|| {
+                        ErrorMostrador::Validacion(
+                            "ARCA indicó que ya existe un Ticket de Acceso vigente (alreadyAuthenticated). Esperá unos minutos e intentá nuevamente.".to_string(),
+                        )
+                    })?
+                }
+                wsaa::ResultadoWsaaHttp::Obtenido(nuevo) => {
+                    wsaa::guardar_ta_secretos(dir_datos, &nuevo)?;
+                    bd.con_conexion(|conn| wsaa::guardar_ta_metadata(conn, &nuevo))?;
+                    nuevo
+                }
+            }
+        }
+    };
+
+    let url_wsfe = if cfg.ambiente == "produccion" {
+        URL_WSFE_PRODUCCION
+    } else {
+        URL_WSFE_HOMOLOGACION
+    };
+
+    // Fase 2 (lock breve): chequear caché de condiciones IVA y preparar ítems candidatos.
+    let (falta_cache_iva, preparados) = bd.con_conexion(|conn| {
+        Ok((
+            necesita_cache_condiciones_iva(conn),
+            listar_candidatos_cola_arca(conn, forzar_reintento_id)?,
+        ))
+    })?;
+
+    // Fuera del lock: refrescar caché de condiciones IVA si estaba vacío.
+    if falta_cache_iva {
+        if let Some(json) =
+            consultar_cache_condiciones_iva_http(transporte, url_wsfe, &ta, &cuit_digitos)
+        {
+            if let Err(err) = bd.con_conexion(|conn| {
+                guardar_cache_condiciones_iva(conn, &json);
+                Ok(())
+            }) {
+                eprintln!("No se pudo persistir cache CondicionIvaReceptor: {err}");
+            }
+        }
+    }
+
+    // Fase 3: ejecutar HTTPS por cada ítem SIN sostener el lock y persistir con lock breve.
     let mut emitidos = 0_usize;
-    for it in &candidatos {
-        if procesar_item_wsfe(conn, transporte, url_wsfe, &ta, &cuit_digitos, it)? {
+    for prep in &preparados {
+        let res_http = ejecutar_item_wsfe_http(transporte, url_wsfe, &ta, &cuit_digitos, prep)?;
+        let fue_emitido = bd.con_conexion(|conn| {
+            persistir_resultado_item_wsfe(conn, prep.item.id, prep.item.intentos, res_http)
+        })?;
+        if fue_emitido {
+            emitidos += 1;
+        }
+    }
+    Ok(emitidos)
+}
+
+/// Ejecuta el flujo **real** WSAA + WSFEv1 tanto en `homologacion` como en `produccion`
+/// (si faltan certificado, clave cifrada o CUIT válido, falla explícitamente y **nunca** fabrica CAE).
+pub fn procesar_cola_arca_con_transporte(
+    conn: &Connection,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    forzar_reintento_id: Option<i64>,
+) -> Result<usize, ErrorMostrador> {
+    let cfg = obtener_config_arca(conn)?;
+    let cuit_digitos = validar_cuit_config(&cfg)?;
+    let (cert_pem, key_pem) = certificados::cargar_credenciales_arca(dir_datos)?;
+
+    let ta = wsaa::solicitar_ta_wsaa(
+        conn,
+        dir_datos,
+        transporte,
+        &cfg.ambiente,
+        &cert_pem,
+        &key_pem,
+    )?;
+    let url_wsfe = if cfg.ambiente == "produccion" {
+        URL_WSFE_PRODUCCION
+    } else {
+        URL_WSFE_HOMOLOGACION
+    };
+
+    if necesita_cache_condiciones_iva(conn) {
+        if let Some(json) =
+            consultar_cache_condiciones_iva_http(transporte, url_wsfe, &ta, &cuit_digitos)
+        {
+            guardar_cache_condiciones_iva(conn, &json);
+        }
+    }
+
+    let preparados = listar_candidatos_cola_arca(conn, forzar_reintento_id)?;
+    let mut emitidos = 0_usize;
+    for prep in &preparados {
+        let res_http = ejecutar_item_wsfe_http(transporte, url_wsfe, &ta, &cuit_digitos, prep)?;
+        if persistir_resultado_item_wsfe(conn, prep.item.id, prep.item.intentos, res_http)? {
             emitidos += 1;
         }
     }

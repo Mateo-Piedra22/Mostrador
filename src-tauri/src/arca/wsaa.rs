@@ -215,6 +215,119 @@ pub fn construir_soap_login_cms(cms_base64: &str) -> String {
     )
 }
 
+/// Resultado HTTP de una solicitud `loginCms` a WSAA sin mantener lock sobre SQLite (`BED-004`).
+pub enum ResultadoWsaaHttp {
+    /// WSAA devolvió un Ticket de Acceso válido.
+    Obtenido(TicketAccesoWsaa),
+    /// WSAA informó `alreadyAuthenticated` (revisar caché local).
+    YaAutenticado,
+}
+
+/// Lee únicamente las fechas de vigencia del TA cacheado si le quedan más de 5 minutos.
+pub fn leer_ta_metadata_vigente(
+    conn: &Connection,
+    ambiente: &str,
+) -> Result<Option<(String, String)>, ErrorMostrador> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT generado_en, expira_en FROM arca_tokens_ta WHERE ambiente = ?1",
+            [ambiente],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((generado_en, expira_en)) = row else {
+        return Ok(None);
+    };
+    let Ok(exp) = DateTime::parse_from_rfc3339(&expira_en) else {
+        return Ok(None);
+    };
+    if exp.with_timezone(&Utc) <= Utc::now() + Duration::minutes(5) {
+        return Ok(None);
+    }
+    Ok(Some((generado_en, expira_en)))
+}
+
+/// Lee `token` y `sign` desde DPAPI fuera del lock de SQLite.
+pub fn leer_ta_secretos(
+    dir_datos: &Path,
+    ambiente: &str,
+    generado_en: String,
+    expira_en: String,
+) -> Result<Option<TicketAccesoWsaa>, ErrorMostrador> {
+    let (k_tok, k_sig) = claves_secreto_ta(ambiente);
+    let (Some(token), Some(sign)) = (
+        secretos::leer_secreto(dir_datos, &k_tok)?,
+        secretos::leer_secreto(dir_datos, &k_sig)?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(TicketAccesoWsaa {
+        ambiente: ambiente.to_string(),
+        token,
+        sign,
+        generado_en,
+        expira_en,
+    }))
+}
+
+/// Firma el TRA XML y construye `(url, soap)` en memoria, sin red ni lock de SQLite.
+pub fn preparar_solicitud_ta(
+    ambiente: &str,
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<(String, String), ErrorMostrador> {
+    let url = if ambiente == "produccion" {
+        URL_WSAA_PRODUCCION
+    } else {
+        URL_WSAA_HOMOLOGACION
+    };
+    let unique_id = u64::try_from(Utc::now().timestamp().max(1)).unwrap_or(1);
+    let tra = construir_tra_xml(Utc::now(), unique_id, "wsfe");
+    let cms_b64 = firmar_tra_cms_der(&tra, cert_pem, key_pem)?;
+    let soap = construir_soap_login_cms(&cms_b64);
+    Ok((url.to_string(), soap))
+}
+
+/// Ejecuta la llamada SOAP `loginCms` contra WSAA sin sostener `Mutex<Connection>`.
+pub fn ejecutar_solicitud_ta(
+    transporte: &dyn TransporteHttp,
+    url: &str,
+    soap: &str,
+    ambiente: &str,
+) -> Result<ResultadoWsaaHttp, ErrorMostrador> {
+    let resp = transporte.post_soap(url, "", soap)?;
+    if resp.status >= 400 && resp.cuerpo.to_lowercase().contains("alreadyauthenticated") {
+        return Ok(ResultadoWsaaHttp::YaAutenticado);
+    }
+    Ok(ResultadoWsaaHttp::Obtenido(parsear_respuesta_wsaa(
+        &resp.cuerpo,
+        ambiente,
+    )?))
+}
+
+/// Guarda únicamente `token` y `sign` en DPAPI (sin lock SQLite).
+pub fn guardar_ta_secretos(dir_datos: &Path, ta: &TicketAccesoWsaa) -> Result<(), ErrorMostrador> {
+    let (k_tok, k_sig) = claves_secreto_ta(&ta.ambiente);
+    secretos::guardar_secreto(dir_datos, &k_tok, &ta.token)?;
+    secretos::guardar_secreto(dir_datos, &k_sig, &ta.sign)?;
+    Ok(())
+}
+
+/// Registra únicamente las fechas de vigencia del TA en SQLite (sin exponer secretos).
+pub fn guardar_ta_metadata(conn: &Connection, ta: &TicketAccesoWsaa) -> Result<(), ErrorMostrador> {
+    conn.execute(
+        "INSERT INTO arca_tokens_ta (ambiente, token, sign, generado_en, expira_en)
+         VALUES (?1, 'dpapi', 'dpapi', ?2, ?3)
+         ON CONFLICT(ambiente) DO UPDATE SET
+            token = 'dpapi',
+            sign = 'dpapi',
+            generado_en = excluded.generado_en,
+            expira_en = excluded.expira_en",
+        params![ta.ambiente, ta.generado_en, ta.expira_en],
+    )?;
+    Ok(())
+}
+
 /// Solicita un Ticket de Acceso (TA) real contra WSAA mediante SOAP `loginCms` usando caché cifrado.
 /// Reutiliza el TA vigente con un margen de seguridad de 5 minutos.
 pub fn solicitar_ta_wsaa(
@@ -229,30 +342,22 @@ pub fn solicitar_ta_wsaa(
         return Ok(vigente);
     }
 
-    let url = if ambiente == "produccion" {
-        URL_WSAA_PRODUCCION
-    } else {
-        URL_WSAA_HOMOLOGACION
-    };
-    let unique_id = u64::try_from(Utc::now().timestamp().max(1)).unwrap_or(1);
-    let tra = construir_tra_xml(Utc::now(), unique_id, "wsfe");
-    let cms_b64 = firmar_tra_cms_der(&tra, cert_pem, key_pem)?;
-    let soap = construir_soap_login_cms(&cms_b64);
-
-    let resp = transporte.post_soap(url, "", &soap)?;
-    if resp.status >= 400 && resp.cuerpo.to_lowercase().contains("alreadyauthenticated") {
-        // ARCA ya emitió un TA vigente en otra invocación reciente: intentar devolver caché
-        if let Some(vigente) = obtener_ta_vigente(conn, dir_datos, ambiente)? {
-            return Ok(vigente);
+    let (url, soap) = preparar_solicitud_ta(ambiente, cert_pem, key_pem)?;
+    match ejecutar_solicitud_ta(transporte, &url, &soap, ambiente)? {
+        ResultadoWsaaHttp::YaAutenticado => {
+            // ARCA ya emitió un TA vigente en otra invocación reciente: intentar devolver caché
+            if let Some(vigente) = obtener_ta_vigente(conn, dir_datos, ambiente)? {
+                return Ok(vigente);
+            }
+            Err(ErrorMostrador::Validacion(
+                "ARCA indicó que ya existe un Ticket de Acceso vigente (alreadyAuthenticated). Esperá unos minutos e intentá nuevamente.".to_string(),
+            ))
         }
-        return Err(ErrorMostrador::Validacion(
-            "ARCA indicó que ya existe un Ticket de Acceso vigente (alreadyAuthenticated). Esperá unos minutos e intentá nuevamente.".to_string(),
-        ));
+        ResultadoWsaaHttp::Obtenido(ta) => {
+            guardar_ta_cache(conn, dir_datos, &ta)?;
+            Ok(ta)
+        }
     }
-
-    let ta = parsear_respuesta_wsaa(&resp.cuerpo, ambiente)?;
-    guardar_ta_cache(conn, dir_datos, &ta)?;
-    Ok(ta)
 }
 
 fn claves_secreto_ta(ambiente: &str) -> (String, String) {
@@ -273,21 +378,8 @@ pub fn guardar_ta_cache(
     dir_datos: &Path,
     ta: &TicketAccesoWsaa,
 ) -> Result<(), ErrorMostrador> {
-    let (k_tok, k_sig) = claves_secreto_ta(&ta.ambiente);
-    secretos::guardar_secreto(dir_datos, &k_tok, &ta.token)?;
-    secretos::guardar_secreto(dir_datos, &k_sig, &ta.sign)?;
-
-    conn.execute(
-        "INSERT INTO arca_tokens_ta (ambiente, token, sign, generado_en, expira_en)
-         VALUES (?1, 'dpapi', 'dpapi', ?2, ?3)
-         ON CONFLICT(ambiente) DO UPDATE SET
-            token = 'dpapi',
-            sign = 'dpapi',
-            generado_en = excluded.generado_en,
-            expira_en = excluded.expira_en",
-        params![ta.ambiente, ta.generado_en, ta.expira_en],
-    )?;
-    Ok(())
+    guardar_ta_secretos(dir_datos, ta)?;
+    guardar_ta_metadata(conn, ta)
 }
 
 /// Devuelve el TA en caché si todavía le quedan más de 5 minutos de vigencia.
@@ -296,34 +388,8 @@ pub fn obtener_ta_vigente(
     dir_datos: &Path,
     ambiente: &str,
 ) -> Result<Option<TicketAccesoWsaa>, ErrorMostrador> {
-    let row: Option<(String, String)> = conn
-        .query_row(
-            "SELECT generado_en, expira_en FROM arca_tokens_ta WHERE ambiente = ?1",
-            [ambiente],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((generado_en, expira_en)) = row else {
+    let Some((generado_en, expira_en)) = leer_ta_metadata_vigente(conn, ambiente)? else {
         return Ok(None);
     };
-    let Ok(exp) = DateTime::parse_from_rfc3339(&expira_en) else {
-        return Ok(None);
-    };
-    if exp.with_timezone(&Utc) <= Utc::now() + Duration::minutes(5) {
-        return Ok(None);
-    }
-    let (k_tok, k_sig) = claves_secreto_ta(ambiente);
-    let (Some(token), Some(sign)) = (
-        secretos::leer_secreto(dir_datos, &k_tok)?,
-        secretos::leer_secreto(dir_datos, &k_sig)?,
-    ) else {
-        return Ok(None);
-    };
-    Ok(Some(TicketAccesoWsaa {
-        ambiente: ambiente.to_string(),
-        token,
-        sign,
-        generado_en,
-        expira_en,
-    }))
+    leer_ta_secretos(dir_datos, ambiente, generado_en, expira_en)
 }

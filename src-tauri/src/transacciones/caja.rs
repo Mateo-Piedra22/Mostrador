@@ -26,6 +26,9 @@ pub struct TotalPorMedio {
     pub impacta_caja_fisica: bool,
     /// Total recaudado por ventas válidas del turno (`None` si arqueo ciego oculta efectivo).
     pub monto_centavos: Option<i64>,
+    /// Cantidad de pagos registrados con este medio (`None` en snapshots previos sin este conteo).
+    #[serde(default)]
+    pub cantidad_pagos: Option<i64>,
 }
 
 /// Resumen contable calculado o congelado (snapshot) de un turno de caja.
@@ -45,6 +48,10 @@ pub struct TotalesTurno {
     pub cobros_fiado_centavos: Option<i64>,
     /// Egresos, retiros, anulaciones y devoluciones (`None` en arqueo ciego sin permiso).
     pub egresos_centavos: Option<i64>,
+    /// Desglose informativo de devoluciones en efectivo incluidas dentro de `egresos_centavos`
+    /// (NO restar dos veces). `None` en arqueo ciego sin permiso o snapshots previos.
+    #[serde(default)]
+    pub devoluciones_efectivo_centavos: Option<i64>,
     /// Saldo teórico esperado en cajón (`None` cuando aplica arqueo ciego sin permiso).
     pub esperado_visible_centavos: Option<i64>,
 }
@@ -79,6 +86,9 @@ pub struct TurnoCaja {
     pub id: i64,
     /// Caja física asignada.
     pub caja_id: i64,
+    /// Nombre del usuario que abrió el turno.
+    #[serde(default)]
+    pub usuario_nombre: String,
     /// Fecha de apertura.
     pub abierto_en: String,
     /// Fecha de cierre (si corresponde).
@@ -196,7 +206,8 @@ pub fn calcular_totales_turno(
         "SELECT vp.medio_pago_codigo,
                 COALESCE(mp.nombre, vp.medio_pago_codigo),
                 COALESCE(mp.impacta_caja_fisica, 0),
-                SUM(vp.monto_centavos)
+                SUM(vp.monto_centavos),
+                COUNT(vp.id)
          FROM venta_pagos vp
          JOIN ventas v ON v.id = vp.venta_id
          LEFT JOIN medios_pago mp ON LOWER(mp.codigo) = LOWER(vp.medio_pago_codigo)
@@ -207,6 +218,7 @@ pub fn calcular_totales_turno(
     let filas_pagos = stmt_pagos.query_map([turno_id], |r| {
         let impacta = r.get::<_, i64>(2)? != 0;
         let monto = r.get::<_, i64>(3)?;
+        let cant = r.get::<_, i64>(4)?;
         Ok((
             TotalPorMedio {
                 medio_codigo: r.get(0)?,
@@ -217,6 +229,7 @@ pub fn calcular_totales_turno(
                 } else {
                     None
                 },
+                cantidad_pagos: Some(cant),
             },
             impacta,
             monto,
@@ -244,14 +257,17 @@ pub fn calcular_totales_turno(
     let mut ingresos = 0_i64;
     let mut cobros_fiado = 0_i64;
     let mut egresos = 0_i64;
+    let mut devoluciones_efectivo = 0_i64;
     for f in filas_mov {
         let (tipo, monto) = f?;
         match tipo.as_str() {
             "ingreso" => ingresos = ingresos.saturating_add(monto),
             "cobro_fiado" => cobros_fiado = cobros_fiado.saturating_add(monto),
-            "egreso" | "retiro" | "anulacion" | "devolucion" => {
-                egresos = egresos.saturating_add(monto)
+            "devolucion" => {
+                egresos = egresos.saturating_add(monto);
+                devoluciones_efectivo = devoluciones_efectivo.saturating_add(monto);
             }
+            "egreso" | "retiro" | "anulacion" => egresos = egresos.saturating_add(monto),
             _ => {}
         }
     }
@@ -284,6 +300,11 @@ pub fn calcular_totales_turno(
             },
             egresos_centavos: if mostrar_esperado {
                 Some(egresos)
+            } else {
+                None
+            },
+            devoluciones_efectivo_centavos: if mostrar_esperado {
+                Some(devoluciones_efectivo)
             } else {
                 None
             },
@@ -332,6 +353,7 @@ fn listar_movimientos_turno(
 type FilaTurnoCaja = (
     i64,
     String,
+    String,
     Option<String>,
     i64,
     i64,
@@ -350,10 +372,12 @@ fn armar_turno(
     id: i64,
 ) -> Result<TurnoCaja, ErrorMostrador> {
     let fila: FilaTurnoCaja = conn.query_row(
-        "SELECT caja_id, abierto_en, cerrado_en, fondo_inicial_centavos, esperado_centavos,
-                contado_centavos, diferencia_centavos, arqueo_denominaciones_json, snapshot_json,
-                nota_apertura, nota_cierre, abierto
-         FROM turnos_caja WHERE id = ?1",
+        "SELECT t.caja_id, COALESCE(u.nombre, ''), t.abierto_en, t.cerrado_en, t.fondo_inicial_centavos,
+                t.esperado_centavos, t.contado_centavos, t.diferencia_centavos,
+                t.arqueo_denominaciones_json, t.snapshot_json, t.nota_apertura, t.nota_cierre, t.abierto
+         FROM turnos_caja t
+         LEFT JOIN usuarios u ON u.id = t.usuario_id
+         WHERE t.id = ?1",
         [id],
         |r| {
             Ok((
@@ -369,12 +393,14 @@ fn armar_turno(
                 r.get(9)?,
                 r.get(10)?,
                 r.get(11)?,
+                r.get(12)?,
             ))
         },
     )?;
 
     let (
         caja_id,
+        usuario_nombre,
         abierto_en,
         cerrado_en,
         fondo_inicial,
@@ -394,8 +420,13 @@ fn armar_turno(
 
     let totales = if !abierto {
         if let Some(raw) = snapshot_json {
-            serde_json::from_str::<TotalesTurno>(&raw)
-                .unwrap_or(calcular_totales_turno(conn, id, fondo_inicial, true)?.0)
+            match serde_json::from_str::<TotalesTurno>(&raw) {
+                Ok(t) => t,
+                Err(err) => {
+                    eprintln!("Advertencia al leer snapshot del turno #{id}: {err}");
+                    calcular_totales_turno(conn, id, fondo_inicial, true)?.0
+                }
+            }
         } else {
             calcular_totales_turno(conn, id, fondo_inicial, true)?.0
         }
@@ -409,6 +440,7 @@ fn armar_turno(
     Ok(TurnoCaja {
         id,
         caja_id,
+        usuario_nombre,
         abierto_en,
         cerrado_en,
         fondo_inicial_centavos: fondo_inicial,

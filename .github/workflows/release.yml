@@ -34,7 +34,7 @@ jobs:
       - name: Configurar Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
         with:
-          node-version: 22
+          node-version: "22.22.2"
           cache: pnpm
 
       - name: Instalar dependencias
@@ -98,7 +98,7 @@ jobs:
       - name: Configurar Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
         with:
-          node-version: 22
+          node-version: "22.22.2"
 
       - name: Auditar dependencias npm/pnpm (bloqueante)
         run: pnpm audit --audit-level=high
@@ -151,7 +151,7 @@ jobs:
       - name: Configurar Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
         with:
-          node-version: 22
+          node-version: "22.22.2"
           cache: pnpm
 
       - name: Configurar toolchain Rust estable

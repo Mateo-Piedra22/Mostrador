@@ -1,6 +1,6 @@
 /**
  * Conversores puros desde DTOs de backend (`ComprobanteVentaDto`, `VentaDetalle`, `TurnoCaja`,
- * `PresupuestoResumen`) hacia `DatosComprobante` editorial imprimible.
+ * `PresupuestoDetalle`) hacia `DatosComprobante` editorial imprimible.
  */
 
 import type {
@@ -10,7 +10,38 @@ import type {
 import { calcularIvaIncluido, parsearEnteroNoNegativo } from "./dinero";
 import type { PerfilComercio } from "./perfil";
 import type { ComprobanteVentaDto } from "./reportes_impresion";
-import type { PresupuestoResumen, TurnoCaja, VentaDetalle } from "./transacciones";
+import type { PresupuestoDetalle, TurnoCaja, VentaDetalle } from "./transacciones";
+
+const ETIQUETAS_CONDICION_IVA: Record<string, string> = {
+  consumidor_final: "Consumidor Final",
+  responsable_inscripto: "Responsable Inscripto",
+  monotributo: "Responsable Monotributo",
+  responsable_monotributo: "Responsable Monotributo",
+  exento: "IVA Sujeto Exento",
+  no_responsable: "No Responsable",
+};
+
+function formatearCondicionIva(raw: string): string | undefined {
+  const limpio = raw.trim();
+  if (!limpio) return undefined;
+  return ETIQUETAS_CONDICION_IVA[limpio.toLowerCase()] ?? limpio;
+}
+
+function calcularFechaVencimientoEs(fecha: string, validoDias: number): string | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(fecha.trim());
+  if (!m) return undefined;
+  const anio = parsearEnteroNoNegativo(m[1] ?? "");
+  const mes = parsearEnteroNoNegativo(m[2] ?? "");
+  const dia = parsearEnteroNoNegativo(m[3] ?? "");
+  if (anio === null || mes === null || dia === null || mes < 1 || mes > 12 || dia < 1 || dia > 31) {
+    return undefined;
+  }
+  const venc = new Date(Date.UTC(anio, mes - 1, dia + Math.max(0, Math.trunc(validoDias))));
+  const dd = String(venc.getUTCDate()).padStart(2, "0");
+  const mm = String(venc.getUTCMonth() + 1).padStart(2, "0");
+  const yyyy = String(venc.getUTCFullYear());
+  return `${dd}/${mm}/${yyyy}`;
+}
 
 function emisorDesdePerfil(perfil: PerfilComercio): DatosComprobante["emisor"] {
   return {
@@ -198,11 +229,40 @@ export function ventaAComprobante(
   };
 }
 
-/** Construye un Presupuesto `X` imprimible (RG 1415) desde el resumen listado. */
-export function presupuestoResumenAComprobante(
-  p: PresupuestoResumen,
+/** Construye un Presupuesto `X` imprimible (RG 1415) con ítems, IVA y cliente reales. */
+export function presupuestoDetalleAComprobante(
+  detalle: PresupuestoDetalle,
   perfil: PerfilComercio,
 ): DatosComprobante {
+  const p = detalle.resumen;
+  const items: ItemComprobante[] = detalle.items.map((it) => {
+    const iva = calcularIvaIncluido(it.total_linea_centavos, it.alicuota_iva_bps);
+    return {
+      sku: it.sku,
+      nombre: it.nombre,
+      variante: it.variante || undefined,
+      unidad: it.unidad,
+      cantidad_milli: it.cantidad_milli,
+      precio_unit_centavos: it.precio_unit_centavos,
+      alicuota_iva_bps: it.alicuota_iva_bps,
+      neto_centavos: it.total_linea_centavos - iva,
+      iva_centavos: iva,
+      total_linea_centavos: it.total_linea_centavos,
+    };
+  });
+
+  const mapaIva = new Map<number, { base: number; iva: number }>();
+  let ivaTotal = 0;
+  for (const it of items) {
+    const iva = it.iva_centavos ?? 0;
+    ivaTotal += iva;
+    const prev = mapaIva.get(it.alicuota_iva_bps) ?? { base: 0, iva: 0 };
+    mapaIva.set(it.alicuota_iva_bps, {
+      base: prev.base + (it.total_linea_centavos - iva),
+      iva: prev.iva + iva,
+    });
+  }
+
   return {
     id: p.id,
     modo: "presupuesto",
@@ -211,38 +271,30 @@ export function presupuestoResumenAComprobante(
     emisor: emisorDesdePerfil(perfil),
     receptor: {
       nombre: p.cliente_nombre || "Consumidor Final",
+      documento: detalle.cliente_documento || undefined,
+      condicion_iva: formatearCondicionIva(detalle.cliente_condicion_iva),
+      direccion: detalle.cliente_direccion || undefined,
     },
-    items: [
-      {
-        sku: `PRES-${p.id}`,
-        nombre: p.nota || `Presupuesto #${p.id}`,
-        unidad: "un",
-        cantidad_milli: 1000,
-        precio_unit_centavos: p.total_centavos,
-        alicuota_iva_bps: 2100,
-        total_linea_centavos: p.total_centavos,
-      },
-    ],
-    subtotal_centavos: p.total_centavos,
-    descuento_bps: 0,
-    descuento_centavos: 0,
+    items,
+    subtotal_centavos: detalle.subtotal_centavos,
+    descuento_bps: detalle.descuento_bps,
+    descuento_centavos: detalle.descuento_centavos,
     ajuste_pago_centavos: 0,
     total_centavos: p.total_centavos,
-    iva_contenido_centavos: 0,
-    desglose_iva: [],
+    iva_contenido_centavos: ivaTotal,
+    desglose_iva: Array.from(mapaIva.entries()).map(([alicuota_bps, d]) => ({
+      alicuota_bps,
+      base_imponible_centavos: d.base,
+      iva_centavos: d.iva,
+    })),
     pagos: [],
     vuelto_centavos: 0,
-    valido_hasta:
-      p.dias_restantes !== null
-        ? p.dias_restantes >= 0
-          ? `Válido por ${p.dias_restantes} días más`
-          : `Vencido hace ${Math.abs(p.dias_restantes)} días`
-        : undefined,
+    valido_hasta: calcularFechaVencimientoEs(p.fecha, p.valido_dias),
     nota: p.nota || undefined,
   };
 }
 
-/** Construye un Reporte `Z` imprimible desde `TurnoCaja`. */
+/** Construye un Reporte `Z` imprimible usando únicamente los datos reales de `TurnoCaja`. */
 export function turnoAReporteZ(turno: TurnoCaja, perfil: PerfilComercio): DatosComprobante {
   const esperado = turno.esperado_centavos ?? 0;
   const contado = turno.contado_centavos;
@@ -267,20 +319,20 @@ export function turnoAReporteZ(turno: TurnoCaja, perfil: PerfilComercio): DatosC
       turno_id: turno.id,
       abierto_en: turno.abierto_en,
       cerrado_en: turno.cerrado_en ?? "",
-      cajero: `Caja #${turno.caja_id}`,
+      cajero: turno.usuario_nombre?.trim() || "Sin asignar",
       cantidad_ventas: turno.totales.cantidad_ventas,
       fondo_inicial_centavos: turno.fondo_inicial_centavos,
       ventas_efectivo_centavos: turno.totales.ventas_efectivo_centavos ?? 0,
       ingresos_centavos: turno.totales.ingresos_centavos ?? 0,
       cobros_fiado_centavos: turno.totales.cobros_fiado_centavos ?? 0,
       egresos_centavos: turno.totales.egresos_centavos ?? 0,
-      devoluciones_efectivo_centavos: 0,
+      devoluciones_efectivo_centavos: turno.totales.devoluciones_efectivo_centavos ?? null,
       efectivo_esperado_centavos: esperado,
       efectivo_contado_centavos: contado,
       diferencia_centavos: dif,
       por_medio: turno.totales.por_medio.map((pm) => ({
         nombre: pm.medio_nombre,
-        cantidad: 1,
+        cantidad: pm.cantidad_pagos ?? null,
         total_centavos: pm.monto_centavos ?? 0,
       })),
     },

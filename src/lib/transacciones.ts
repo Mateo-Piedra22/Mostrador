@@ -178,6 +178,7 @@ export interface TotalPorMedio {
   medio_nombre: string;
   impacta_caja_fisica: boolean;
   monto_centavos: number | null;
+  cantidad_pagos?: number | null | undefined;
 }
 
 export interface MovimientoCaja {
@@ -195,6 +196,7 @@ export interface MovimientoCaja {
 export interface TurnoCaja {
   id: number;
   caja_id: number;
+  usuario_nombre?: string | undefined;
   abierto_en: string;
   cerrado_en: string | null;
   fondo_inicial_centavos: number;
@@ -214,6 +216,7 @@ export interface TurnoCaja {
     ingresos_centavos: number | null;
     cobros_fiado_centavos: number | null;
     egresos_centavos: number | null;
+    devoluciones_efectivo_centavos?: number | null | undefined;
     esperado_visible_centavos: number | null;
   };
   movimientos: MovimientoCaja[];
@@ -270,6 +273,31 @@ export interface PresupuestoResumen {
   estado: string;
   venta_id_convertida: number | null;
   nota: string;
+}
+
+export interface PresupuestoItemDetalle {
+  producto_id: number | null;
+  sku: string;
+  nombre: string;
+  variante: string;
+  unidad: string;
+  cantidad_milli: number;
+  precio_unit_centavos: number;
+  costo_unit_centavos: number | null;
+  alicuota_iva_bps: number;
+  total_linea_centavos: number;
+}
+
+export interface PresupuestoDetalle {
+  resumen: PresupuestoResumen;
+  cliente_id: number | null;
+  cliente_documento: string;
+  cliente_condicion_iva: string;
+  cliente_direccion: string;
+  subtotal_centavos: number;
+  descuento_bps: number;
+  descuento_centavos: number;
+  items: PresupuestoItemDetalle[];
 }
 
 const MEDIOS_PREVIEW: MedioPago[] = [
@@ -616,6 +644,13 @@ export async function listarPresupuestos(estado?: string): Promise<PresupuestoRe
   });
 }
 
+export async function obtenerPresupuesto(presupuestoId: number): Promise<PresupuestoDetalle> {
+  return invocarSeguro<PresupuestoDetalle>("obtener_presupuesto", {
+    token: obtenerTokenSesion(),
+    presupuestoId,
+  });
+}
+
 export async function guardarPresupuesto(entrada: {
   id: number | null;
   valido_dias: number;
@@ -632,14 +667,21 @@ export async function guardarPresupuesto(entrada: {
     cantidad_milli: number;
     precio_unit_centavos: number;
     costo_unit_centavos: number | null;
+    alicuota_iva_bps?: number;
     total_linea_centavos: number;
   }>;
-}): Promise<void> {
-  await invocarSeguro("guardar_presupuesto", { token: obtenerTokenSesion(), entrada });
+}): Promise<PresupuestoDetalle> {
+  return invocarSeguro<PresupuestoDetalle>("guardar_presupuesto", {
+    token: obtenerTokenSesion(),
+    entrada,
+  });
 }
 
-export async function reabrirPresupuesto(presupuestoId: number): Promise<void> {
-  await invocarSeguro("reabrir_presupuesto", { token: obtenerTokenSesion(), presupuestoId });
+export async function reabrirPresupuesto(presupuestoId: number): Promise<PresupuestoDetalle> {
+  return invocarSeguro<PresupuestoDetalle>("reabrir_presupuesto", {
+    token: obtenerTokenSesion(),
+    presupuestoId,
+  });
 }
 
 export async function eliminarPresupuesto(presupuestoId: number): Promise<void> {

@@ -2,12 +2,13 @@
  * Gate estático de diseño, seguridad UI y copy humano (`es-AR`) para Mostrador.
  *
  * Verifica en `src/` (excluyendo `*.test.*` y `src/test-utils/`):
- * 1. Cero colores hexadecimales literales (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`)
- *    fuera de `src/estilos/tokens.css`.
+ * 1. Cero colores literales (`#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA`, `rgb()`, `rgba()`,
+ *    `hsl()`, `hsla()`, `oklch()`, `oklab()`, `hwb()`, `lab()`, `lch()`) fuera de `src/estilos/tokens.css`.
  * 2. Cero usos del typo histórico `.tabla-wrap`.
- * 3. Cero usos de `dangerouslySetInnerHTML`.
- * 4. Cero términos técnicos prohibidos en copy visible de UI estándar
- *    (permitidos únicamente en el módulo de diagnóstico avanzado).
+ * 3. Cero usos de `dangerouslySetInnerHTML`, popups nativos (`alert`/`confirm`/`prompt`),
+ *    `console.log`/`debug`/`info` ni `target="_blank"` sin `rel="noopener noreferrer"`.
+ * 4. Cero términos técnicos prohibidos en copy visible de UI estándar y strings de usuario
+ *    en `src/lib/` (permitidos únicamente en el módulo de diagnóstico avanzado).
  *
  * Uso:
  *   node scripts/verificar-ui.mjs
@@ -33,6 +34,9 @@ const ARCHIVOS_EXCLUIDOS_COPY = new Set([
 const EXTENSIONES_REVISADAS = new Set([".ts", ".tsx", ".css"]);
 
 const REGEX_HEX = /(?<![\w/&])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})\b/g;
+const REGEX_COLOR_FN = /\b(?:rgba?|hsla?|oklch|oklab|hwb|lab|lch)\s*\(/gi;
+const REGEX_POPUP_NATIVO = /(?:^|[^\w.$])(?:(?:window|globalThis|self)\.)?(?:alert|confirm|prompt)\s*\(/;
+const REGEX_CONSOLE_LOG = /\bconsole\.(?:log|debug|info)\s*\(/;
 
 const PALABRAS_TECNICAS_PROHIBIDAS = [
   { etiqueta: "SQLite", regex: /(?<![.\w])SQLite(?![.\w])/i },
@@ -73,6 +77,10 @@ function quitarComentariosInline(linea) {
   return linea.replace(/\/\*.*?\*\//g, "");
 }
 
+function quitarLiteralesCadena(linea) {
+  return linea.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
+}
+
 function esLineaInternaNoCopy(linea) {
   const t = linea.trim();
   if (
@@ -81,12 +89,41 @@ function esLineaInternaNoCopy(linea) {
     t.startsWith("export interface ") ||
     t.startsWith("interface ") ||
     t.startsWith("type ") ||
-    t.startsWith("console.")
+    t.startsWith("console.") ||
+    /^\}?\s*from\s+["']/.test(t)
   ) {
     return true;
   }
-  // Excluye bloques de tipo/código JS que solo nombran `mostrador_...` o `data-...`
   return false;
+}
+
+function calcularLinea(texto, indice) {
+  let linea = 1;
+  for (let i = 0; i < indice; i += 1) {
+    if (texto.charCodeAt(i) === 10) linea += 1;
+  }
+  return linea;
+}
+
+function revisarTargetBlank(contenido, rel, hallazgos) {
+  const regexTag = /<a\b[^>]*target\s*=\s*(?:["']_blank["']|\{\s*["']_blank["']\s*\})[^>]*>/gi;
+  let m;
+  while ((m = regexTag.exec(contenido)) !== null) {
+    const tag = m[0];
+    const relMatch = tag.match(/rel\s*=\s*(?:["']([^"']*)["']|\{\s*["']([^"']*)["']\s*\})/i);
+    const tokens = (relMatch?.[1] ?? relMatch?.[2] ?? "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!tokens.includes("noopener") || !tokens.includes("noreferrer")) {
+      hallazgos.push({
+        regla: "sin-target-blank-inseguro",
+        archivo: rel,
+        linea: calcularLinea(contenido, m.index),
+        detalle: tag.replace(/\s+/g, " ").trim(),
+      });
+    }
+  }
 }
 
 /**
@@ -132,6 +169,11 @@ for (const abs of archivos) {
 
   let enBloqueComentario = false;
   let enBloqueAvanzado = false;
+  let enImportMultilinea = false;
+
+  if (!esCss) {
+    revisarTargetBlank(contenido, rel, hallazgos);
+  }
 
   for (let i = 0; i < lineas.length; i += 1) {
     const linea = lineas[i];
@@ -155,9 +197,27 @@ for (const abs of archivos) {
     }
 
     const limpia = quitarComentariosInline(linea);
+    const sinCadenas = esCss ? limpia : quitarLiteralesCadena(limpia);
+
+    if (enImportMultilinea) {
+      if (/from\s+["']/.test(limpia)) enImportMultilinea = false;
+      continue;
+    }
+    if (/^import\b/.test(t) && !/from\s+["']/.test(t) && !t.includes(";")) {
+      enImportMultilinea = true;
+      continue;
+    }
 
     if (limpia.includes("dangerouslySetInnerHTML")) {
       hallazgos.push({ regla: "sin-xss", archivo: rel, linea: i + 1, detalle: t });
+    }
+
+    if (!esCss && REGEX_POPUP_NATIVO.test(sinCadenas)) {
+      hallazgos.push({ regla: "sin-popup-nativo", archivo: rel, linea: i + 1, detalle: t });
+    }
+
+    if (!esCss && REGEX_CONSOLE_LOG.test(sinCadenas)) {
+      hallazgos.push({ regla: "sin-console", archivo: rel, linea: i + 1, detalle: t });
     }
 
     if (/\btabla-wrap\b/.test(limpia)) {
@@ -179,11 +239,22 @@ for (const abs of archivos) {
           detalle: `${matchesHex.join(", ")} en: ${t}`,
         });
       }
+      const matchesFn = limpia.match(REGEX_COLOR_FN);
+      if (matchesFn && matchesFn.length > 0) {
+        hallazgos.push({
+          regla: "sin-color-literal",
+          archivo: rel,
+          linea: i + 1,
+          detalle: `${matchesFn.join(", ")} en: ${t}`,
+        });
+      }
     }
 
-    if (!excluyeCopy && !enBloqueAvanzado && !rel.startsWith("src/lib/")) {
+    if (!excluyeCopy && !enBloqueAvanzado) {
       const fragmentos = extraerCopyVisibleTsx(limpia);
       for (const frag of fragmentos) {
+        // En `src/lib/`, omite rutas, nombres de archivo o identificadores técnicos sin espacios.
+        if (rel.startsWith("src/lib/") && !frag.includes(" ")) continue;
         for (const { etiqueta, regex } of PALABRAS_TECNICAS_PROHIBIDAS) {
           if (regex.test(frag)) {
             hallazgos.push({

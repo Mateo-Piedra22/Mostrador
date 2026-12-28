@@ -86,7 +86,7 @@ describe("ComprobanteImprimible (RG 1415, RG 5614, Ticket de cambio y A4 multipÃ
     },
   );
 
-  it("Factura B fiscal incluye bloque RG 5614 (Ley 27.743), CAE, Vto. CAE y QR SVG", () => {
+  it("Factura B fiscal incluye bloque RG 5614 (Ley 27.743), CAE, Vto. CAE y QR SVG oficial", () => {
     const { container } = render(
       <ComprobanteImprimible
         ancho="80mm"
@@ -100,6 +100,14 @@ describe("ComprobanteImprimible (RG 1415, RG 5614, Ticket de cambio y A4 multipÃ
             cae: "75123456789012",
             vto_cae: "07/01/2027",
             qr_url: "https://www.arca.gob.ar/fe/qr/?p=TEST",
+            qr_geometria: {
+              size: 21,
+              rects: [
+                { x: 0, y: 0, w: 7, h: 7 },
+                { x: 14, y: 0, w: 7, h: 7 },
+                { x: 0, y: 14, w: 7, h: 7 },
+              ],
+            },
             condicion_iva_receptor_id: 5,
             condicion_iva_receptor_etiqueta: "Consumidor Final",
             otros_impuestos_indirectos_centavos: 0,
@@ -121,6 +129,30 @@ describe("ComprobanteImprimible (RG 1415, RG 5614, Ticket de cambio y A4 multipÃ
     expect(texto).toContain("Vto. CAE:");
     expect(texto).toContain("07/01/2027");
     expect(screen.getByRole("img", { name: /CÃ³digo QR fiscal ARCA/i })).toBeInTheDocument();
+  });
+
+  it("Factura fiscal sin qr_geometria muestra aviso honesto y jamÃ¡s inventa QR falso", () => {
+    render(
+      <ComprobanteImprimible
+        ancho="80mm"
+        datos={crearComprobanteBase({
+          fiscal: {
+            letra: "B",
+            codigo_arca: "006",
+            punto_venta: 4,
+            numero: 322,
+            cae: "75123456789013",
+            vto_cae: "08/01/2027",
+            qr_url: "https://www.arca.gob.ar/fe/qr/?p=SIN_GEO",
+            condicion_iva_receptor_id: 5,
+            condicion_iva_receptor_etiqueta: "Consumidor Final",
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText("QR fiscal no disponible")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /CÃ³digo QR fiscal/i })).not.toBeInTheDocument();
   });
 
   it("Factura A fiscal discrimina alÃ­cuotas IVA 21% y 10,5%", () => {

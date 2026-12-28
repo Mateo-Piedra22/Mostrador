@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Printer, RotateCcw, Ticket, XCircle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Printer, RotateCcw, Ticket, X, XCircle } from "lucide-react";
 import {
   type AnchoComprobante,
   type DatosComprobante,
@@ -60,8 +60,19 @@ export function PanelVentas() {
   const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
   const [colaArca, setColaArca] = useState<ItemColaArca[]>([]);
   const [qrVenta, setQrVenta] = useState<{ payload: string; geo: GeometriaQr } | null>(null);
+  const qrDlgRef = useRef<HTMLDialogElement>(null);
   const [anchoComp, setAnchoComp] = useState<AnchoComprobante>(perfil.ancho_ticket);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
+
+  useEffect(() => {
+    const dlg = qrDlgRef.current;
+    if (!dlg) return;
+    if (qrVenta && !dlg.open) {
+      dlg.showModal();
+    } else if (!qrVenta && dlg.open) {
+      dlg.close();
+    }
+  }, [qrVenta]);
 
   const cargar = useCallback(async () => {
     try {
@@ -617,25 +628,44 @@ export function PanelVentas() {
         }
       />
 
-      {qrVenta && (
-        <dialog open className="modal" aria-label="Código QR fiscal" style={{ position: "fixed", inset: 0, margin: "auto" }}>
-          <div className="modal-head">
-            <h2>Código QR fiscal</h2>
-            <button type="button" className="btn btn-sm" onClick={() => setQrVenta(null)}>
-              Cerrar
-            </button>
-          </div>
-          <div className="modal-body" style={{ display: "flex", justifyContent: "center" }}>
-            <CodigoQr
-              geometria={qrVenta.geo}
-              payload={qrVenta.payload}
-              tamanoPx={220}
-              ariaLabel="Código QR fiscal de la venta"
-              mostrarAcciones
-            />
-          </div>
-        </dialog>
-      )}
+      <dialog
+        ref={qrDlgRef}
+        className="modal"
+        aria-labelledby="titulo-qr-fiscal-venta"
+        onCancel={(e) => {
+          e.preventDefault();
+          setQrVenta(null);
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setQrVenta(null);
+        }}
+      >
+        {qrVenta && (
+          <>
+            <div className="modal-head">
+              <h2 id="titulo-qr-fiscal-venta">Código QR fiscal</h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label="Cerrar"
+                title="Cerrar código QR fiscal"
+                onClick={() => setQrVenta(null)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: "flex", justifyContent: "center" }}>
+              <CodigoQr
+                geometria={qrVenta.geo}
+                payload={qrVenta.payload}
+                tamanoPx={220}
+                ariaLabel="Código QR fiscal de la venta"
+                mostrarAcciones
+              />
+            </div>
+          </>
+        )}
+      </dialog>
 
       <DialogoConfirmacion
         abierto={ventaAAnular !== null}
