@@ -56,9 +56,27 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: __VERSION__
+          tagName: v__VERSION__
           releaseName: "Mostrador v__VERSION__"
           releaseBody: ${{ steps.notas.outputs.content }}
           releaseDraft: false
           prerelease: false
           updaterJsonPreferNsis: true
+
+      - name: Generar y subir SHA256SUMS.txt al release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $archivos = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -File |
+            Where-Object { $_.Extension -in ".exe", ".sig" } |
+            Sort-Object Name
+          if (-not $archivos) {
+            throw "No se encontraron artefactos NSIS para calcular SHA-256."
+          }
+          $lineas = foreach ($f in $archivos) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $lineas | Set-Content -Path "SHA256SUMS.txt" -Encoding utf8NoBOM
+          gh release upload "${{ github.ref_name }}" SHA256SUMS.txt --clobber
