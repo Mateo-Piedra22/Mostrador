@@ -1,0 +1,1429 @@
+namespace mostrador
+
+/// Runtime interactivo vanilla embebido en el binario (servido en `/app.js`, cero dependencias externas).
+/// Progresivo: si JS está deshabilitado, todos los formularios y rutas SSR siguen funcionando intactos.
+pub fn app_js() -> str {
+    r##"(function () {
+  "use strict";
+
+  const rootHtml = document.documentElement;
+  const body = document.body;
+  const CURRENCY = body.dataset.currency || "$";
+  const ROUNDING = parseInt(body.dataset.rounding || "0", 10) || 0;
+  const rawMk = parseInt(body.dataset.markup || "45", 10);
+  const MARKUP = Number.isNaN(rawMk) ? 45 : rawMk;
+  const MAX_MONEY_WHOLE = 99999999999;
+
+  const ICONS = {
+    ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>',
+    err: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>'
+  };
+
+  function norm(s) {
+    return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  }
+
+  function stripCurrencyPrefix(s) {
+    let out = String(s || "").trim();
+    if (CURRENCY && out.startsWith(CURRENCY)) out = out.slice(CURRENCY.length).trim();
+    if (out.startsWith("$")) out = out.slice(1).trim();
+    return out;
+  }
+
+  function validThousandsDots(s) {
+    if (!s || s.startsWith(".") || s.endsWith(".")) return false;
+    const parts = s.split(".");
+    return parts.every((p, i) => /^\d+$/.test(p) && (i === 0 ? p.length <= 3 : p.length === 3));
+  }
+
+  function parseMoneyCents(raw) {
+    if (!raw) return null;
+    const text = stripCurrencyPrefix(raw);
+    if (!text) return null;
+    let intPart = text, fracRaw = "";
+    if (text.includes(",")) {
+      const i = text.indexOf(",");
+      const left = text.slice(0, i);
+      const right = text.slice(i + 1);
+      if (right.includes(",") || right.includes(".")) return null;
+      if (left.includes(".")) {
+        if (!validThousandsDots(left)) return null;
+        intPart = left.replace(/\./g, "");
+      } else {
+        intPart = left;
+      }
+      fracRaw = right;
+    } else if (text.includes(".")) {
+      const i = text.indexOf(".");
+      const left = text.slice(0, i);
+      const right = text.slice(i + 1);
+      if (right.includes(".")) {
+        if (!validThousandsDots(text)) return null;
+        intPart = text.replace(/\./g, "");
+      } else if (right.length <= 2) {
+        intPart = left;
+        fracRaw = right;
+      } else if (right.length === 3 && left.length >= 1 && left.length <= 3 && /^\d+$/.test(left) && /^\d+$/.test(right)) {
+        intPart = left + right;
+      } else {
+        return null;
+      }
+    }
+    if (!intPart && !fracRaw) return null;
+    if (!intPart) intPart = "0";
+    if (!/^\d+$/.test(intPart)) return null;
+    if (fracRaw && (fracRaw.length > 2 || !/^\d+$/.test(fracRaw))) return null;
+    const whole = parseInt(intPart, 10);
+    if (!Number.isFinite(whole) || whole > MAX_MONEY_WHOLE) return null;
+    const frac = fracRaw.length === 1 ? parseInt(fracRaw, 10) * 10 : (fracRaw.length === 2 ? parseInt(fracRaw, 10) : 0);
+    return whole * 100 + frac;
+  }
+
+  function fmtMoney(cents) {
+    const neg = cents < 0;
+    const abs = Math.abs(Math.round(cents));
+    const whole = Math.floor(abs / 100);
+    const frac = String(abs % 100).padStart(2, "0");
+    const digits = String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+    return (neg ? "-" : "") + CURRENCY + digits + "," + frac;
+  }
+
+  function roundCents(cents, stepPesos) {
+    if (!stepPesos) return cents;
+    const step = stepPesos * 100;
+    const rem = cents % step;
+    return rem >= step / 2 ? cents + (step - rem) : cents - rem;
+  }
+
+  function toast(msg, kind) {
+    const root = document.getElementById("toast-root");
+    if (!root || !msg) return;
+    if (document.querySelector("dialog[open]") && root.showPopover) {
+      try {
+        if (!root.hasAttribute("popover")) root.setAttribute("popover", "manual");
+        if (!root.matches(":popover-open")) root.showPopover();
+      } catch (_) {}
+    }
+    const el = document.createElement("div");
+    el.className = "toast " + (kind === "err" ? "err" : "ok");
+    el.setAttribute("role", kind === "err" ? "alert" : "status");
+    const icon = document.createElement("span");
+    icon.innerHTML = kind === "err" ? ICONS.err : ICONS.ok;
+    const txt = document.createElement("span");
+    txt.textContent = msg;
+    el.appendChild(icon);
+    el.appendChild(txt);
+    el.addEventListener("click", () => el.remove());
+    root.appendChild(el);
+    setTimeout(() => { if (el.parentNode) el.remove(); }, kind === "err" ? 4600 : 2800);
+  }
+
+  function setBanner(el, label, value, isShort) {
+    el.className = isShort ? "change-banner short" : "change-banner";
+    el.textContent = "";
+    const l = document.createElement("span");
+    l.textContent = label;
+    const r = document.createElement("span");
+    r.textContent = value;
+    el.appendChild(l);
+    el.appendChild(r);
+  }
+
+  const focusStack = [];
+  function openDialog(id, focusSel) {
+    const d = document.getElementById(id);
+    if (!d) return;
+    focusStack.push(document.activeElement);
+    if (!d.open) d.showModal();
+    const target = (focusSel && d.querySelector(focusSel)) || d.querySelector("input:not([type=hidden]):not([readonly]), select, button.btn-primary");
+    if (target) setTimeout(() => { if (d.open) { try { target.focus(); if (target.select) target.select(); } catch (_) {} } }, 20);
+  }
+
+  function clearToastLayer() {
+    const root = document.getElementById("toast-root");
+    if (!root) return;
+    root.textContent = "";
+    try {
+      if (root.matches(":popover-open")) root.hidePopover();
+    } catch (_) {}
+    root.removeAttribute("popover");
+  }
+
+  function closeDialog(id) {
+    const d = document.getElementById(id);
+    if (d && d.open) d.close();
+    clearToastLayer();
+  }
+
+  // Backdrop click only if mousedown ALSO started on backdrop (prevents text-selection close)
+  document.querySelectorAll("dialog.modal").forEach((d) => {
+    let downOnBackdrop = false;
+    d.addEventListener("mousedown", (ev) => { downOnBackdrop = (ev.target === d); });
+    d.addEventListener("click", (ev) => { if (downOnBackdrop && ev.target === d) d.close(); downOnBackdrop = false; });
+    d.addEventListener("close", () => {
+      clearToastLayer();
+      const prev = focusStack.pop();
+      if (prev && document.body.contains(prev)) {
+        try { prev.focus(); } catch (_) {}
+      }
+    });
+  });
+
+  // Declarative dialog & action buttons
+  let stockOrigQty = "";
+  const saKind = document.getElementById("sa-kind");
+  const saQty = document.getElementById("sa-qty");
+  const saLbl = document.getElementById("sa-qty-lbl");
+  if (saKind && saQty && saLbl) {
+    saKind.addEventListener("change", () => {
+      if (saKind.value === "conteo") {
+        saLbl.textContent = "Nuevo stock total";
+        saQty.value = stockOrigQty;
+        saQty.placeholder = "Ej. 15 o 2,5";
+      } else if (saKind.value === "merma") {
+        saLbl.textContent = "Cantidad a descontar (−)";
+        saQty.value = "";
+        saQty.placeholder = "Ej. 1 o 0,5";
+      } else {
+        saLbl.textContent = "Cantidad a sumar (+)";
+        saQty.value = "";
+        saQty.placeholder = "Ej. 5 o 2,5";
+      }
+    });
+  }
+
+  document.addEventListener("click", (ev) => {
+    const openBtn = ev.target.closest("[data-open-dialog]");
+    if (openBtn) {
+      ev.preventDefault();
+      openDialog(openBtn.dataset.openDialog);
+      return;
+    }
+    const closeBtn = ev.target.closest("[data-close-dialog]");
+    if (closeBtn) {
+      ev.preventDefault();
+      closeDialog(closeBtn.dataset.closeDialog);
+      return;
+    }
+    const printBtn = ev.target.closest("[data-print]");
+    if (printBtn) {
+      ev.preventDefault();
+      window.print();
+      return;
+    }
+    const editBtn = ev.target.closest("[data-edit-line]");
+    if (editBtn) {
+      ev.preventDefault();
+      const allow = body.dataset.allowOverride !== "0";
+      document.getElementById("le-idx").value = editBtn.dataset.idx || "0";
+      document.getElementById("le-qty").value = editBtn.dataset.qty || "1";
+      const priceEl = document.getElementById("le-price");
+      priceEl.value = editBtn.dataset.price || "0";
+      priceEl.readOnly = !allow;
+      priceEl.title = allow ? "" : "Edición de precio deshabilitada en Configuración";
+      document.getElementById("le-note").value = editBtn.dataset.note || "";
+      document.getElementById("line-edit-title").textContent = "Editar: " + (editBtn.dataset.name || "Línea");
+      openDialog("line-edit-dialog", "#le-qty");
+      return;
+    }
+    const stockBtn = ev.target.closest("[data-stock-adj]");
+    if (stockBtn) {
+      ev.preventDefault();
+      stockOrigQty = stockBtn.dataset.stock || "0";
+      document.getElementById("sa-id").value = stockBtn.dataset.id || "0";
+      document.getElementById("sa-title").textContent = "Ajustar stock: " + (stockBtn.dataset.name || "");
+      if (saKind) saKind.value = "conteo";
+      if (saLbl) saLbl.textContent = "Nuevo stock total";
+      if (saQty) saQty.value = stockOrigQty;
+      document.getElementById("sa-reason").value = "";
+      openDialog("stock-adj-dialog", "#sa-qty");
+      return;
+    }
+    const applySug = ev.target.closest("[data-apply-suggested]");
+    if (applySug) {
+      ev.preventDefault();
+      const priceInput = document.getElementById("p-price");
+      if (priceInput && applySug.dataset.value) {
+        priceInput.value = applySug.dataset.value;
+        priceInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  });
+
+  // Mobile sidebar toggle with aria-expanded + inert
+  const menuToggle = document.getElementById("menu-toggle");
+  const sidebar = document.getElementById("sidebar");
+  const sbScrim = document.getElementById("sb-scrim");
+  function syncSidebarInert() {
+    if (!sidebar) return;
+    const isMob = window.innerWidth <= 960;
+    sidebar.inert = isMob && !sidebar.classList.contains("open");
+  }
+  function setSidebar(open) {
+    if (!sidebar || !sbScrim) return;
+    sidebar.classList.toggle("open", open);
+    sbScrim.classList.toggle("open", open);
+    if (menuToggle) menuToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    syncSidebarInert();
+    if (!open && menuToggle && window.innerWidth <= 960) {
+      try { menuToggle.focus(); } catch (_) {}
+    }
+  }
+  if (menuToggle) menuToggle.addEventListener("click", () => setSidebar(!sidebar.classList.contains("open")));
+  if (sbScrim) sbScrim.addEventListener("click", () => setSidebar(false));
+  window.addEventListener("resize", syncSidebarInert);
+  syncSidebarInert();
+
+  // Auto-submit selects (vendedor activo)
+  document.addEventListener("change", (ev) => {
+    const el = ev.target;
+    if (el.matches("select[data-autosubmit]")) {
+      const form = el.form;
+      if (!form || el.disabled || form.dataset.submitting === "1") return;
+      form.dataset.submitting = "1";
+      // Disabled controls are not serialized: mirror the value in a hidden field first
+      if (el.name) {
+        const hidden = document.createElement("input");
+        hidden.type = "hidden";
+        hidden.name = el.name;
+        hidden.value = el.value;
+        form.appendChild(hidden);
+      }
+      el.disabled = true;
+      el.setAttribute("aria-busy", "true");
+      if (form.requestSubmit) form.requestSubmit(); else form.submit();
+    }
+  });
+
+  // Theme toggle without losing scroll/unsaved inputs
+  document.addEventListener("submit", (ev) => {
+    const form = ev.target;
+    if (!(form instanceof HTMLFormElement) || form.getAttribute("action") !== "/tema") return;
+    ev.preventDefault();
+    const volver = encodeURIComponent(form.querySelector('input[name="volver"]')?.value || window.location.pathname);
+    fetch("/tema", { method: "POST", headers: { "X-Requested-With": "fetch", "Content-Type": "application/x-www-form-urlencoded" }, body: "volver=" + volver })
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data || !data.ok) { toast((data && data.error) || "No se pudo guardar el tema.", "err"); return; }
+        const next = data.theme === "obsidiana" ? "obsidiana" : "papel";
+        rootHtml.dataset.theme = next;
+        body.dataset.theme = next;
+        const tc = document.querySelector('meta[name="theme-color"]');
+        if (tc) tc.setAttribute("content", next === "obsidiana" ? "#0e1012" : "#f5f4f0");
+        const cs = document.querySelector('meta[name="color-scheme"]');
+        if (cs) cs.setAttribute("content", next === "obsidiana" ? "dark" : "light");
+        const cfgTheme = document.getElementById("cfg-theme");
+        if (cfgTheme) cfgTheme.value = next;
+        const toggle = document.querySelector("[data-theme-toggle]");
+        if (toggle) {
+          const target = next === "obsidiana" ? "Papel" : "Obsidiana";
+          toggle.title = "Cambiar a " + target;
+          toggle.setAttribute("aria-label", "Cambiar a " + target);
+        }
+      })
+      .catch(() => toast("No se pudo guardar el tema.", "err"));
+  });
+
+  // Confirm dialog: MUST stopImmediatePropagation so bubble-phase AJAX listener never fires prematurely!
+  let pendingConfirmForm = null;
+  let pendingConfirmSubmitter = null;
+  const confirmDlg = document.getElementById("confirm-dialog");
+  if (confirmDlg) {
+    confirmDlg.addEventListener("close", () => {
+      pendingConfirmForm = null;
+      pendingConfirmSubmitter = null;
+    });
+  }
+  document.addEventListener("submit", (ev) => {
+    const form = ev.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const submitter = ev.submitter || null;
+    const confirmText = (submitter && submitter.dataset.confirm) || form.dataset.confirm;
+    if (confirmText && form.dataset.confirmed !== "1") {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      pendingConfirmForm = form;
+      pendingConfirmSubmitter = submitter;
+      const msgEl = document.getElementById("confirm-msg");
+      const titleEl = document.getElementById("confirm-title");
+      if (titleEl) titleEl.textContent = (submitter && submitter.dataset.confirmTitle) || form.dataset.confirmTitle || "Confirmar acción";
+      if (msgEl) msgEl.textContent = confirmText;
+      openDialog("confirm-dialog", '.modal-foot [data-close-dialog="confirm-dialog"]');
+      return;
+    }
+    delete form.dataset.confirmed;
+  }, true);
+
+  const confirmOk = document.getElementById("confirm-ok");
+  if (confirmOk) {
+    confirmOk.addEventListener("click", () => {
+      const f = pendingConfirmForm;
+      const sub = pendingConfirmSubmitter;
+      closeDialog("confirm-dialog");
+      if (f) {
+        f.dataset.confirmed = "1";
+        if (sub && sub.form === f) f.requestSubmit(sub);
+        else f.requestSubmit();
+      }
+    });
+  }
+
+  // === Validación en vivo de formularios data-validate="1" ===
+  const VALIDATE_EXEMPT_ACTIONS = new Set(["/tema", "/config/vendedor", "/config/restaurar-json"]);
+  const RULE_MESSAGES = {
+    money: "Ingresá un importe válido (ej. 1250 o 1250,50).",
+    qty: "Ingresá una cantidad numérica mayor a cero (ej. 2 o 1,5).",
+    int: "Ingresá un número entero válido.",
+    phone: "Ingresá un teléfono válido (6 a 20 dígitos).",
+    email: "Ingresá un correo electrónico válido.",
+    date: "Ingresá una fecha válida (AAAA-MM-DD o DD/MM/AAAA).",
+    csv: "Ingresá valores separados por coma, sin entradas vacías.",
+    sku: "SKU inválido (hasta 40 caracteres: letras, números, punto, guion o barra)."
+  };
+
+  function ruleError(el, rule) {
+    const raw = String(el.value || "").trim();
+    if (!raw) return ""; // Los vacíos los resuelve checkValidity() / required
+    switch (rule) {
+      case "money": {
+        const cents = parseMoneyCents(raw);
+        if (cents === null || (cents < 0 && el.dataset.allowNegative !== "1")) return RULE_MESSAGES.money;
+        return "";
+      }
+      case "qty": {
+        const m = /^(\d{1,3}(?:\.\d{3})*|\d+)(?:,(\d{1,3}))?$/.exec(raw);
+        if (!m) return RULE_MESSAGES.qty;
+        const n = Number(m[1].replace(/\./g, "") + (m[2] ? "." + m[2] : ""));
+        const allowZero = el.dataset.allowZero === "1";
+        if (!Number.isFinite(n) || (allowZero ? n < 0 : n <= 0)) return RULE_MESSAGES.qty;
+        return "";
+      }
+      case "int":
+        return /^[+-]?\d+$/.test(raw) ? "" : RULE_MESSAGES.int;
+      case "phone": {
+        const digits = raw.replace(/\D/g, "");
+        return (/^\+?[\d\s().-]+$/.test(raw) && digits.length >= 6 && digits.length <= 20) ? "" : RULE_MESSAGES.phone;
+      }
+      case "email":
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) ? "" : RULE_MESSAGES.email;
+      case "date": {
+        let y, m, d;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+          const p = raw.split("-").map(Number);
+          y = p[0]; m = p[1]; d = p[2];
+        } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(raw)) {
+          const p = raw.split("/").map(Number);
+          d = p[0]; m = p[1]; y = p[2];
+        } else return RULE_MESSAGES.date;
+        const dt = new Date(y, m - 1, d);
+        return (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) ? "" : RULE_MESSAGES.date;
+      }
+      case "csv":
+        return raw.split(",").every((p) => p.trim() !== "") ? "" : RULE_MESSAGES.csv;
+      case "sku":
+        return /^[A-Za-z0-9._\/-]{1,40}$/.test(raw) ? "" : RULE_MESSAGES.sku;
+      default:
+        return "";
+    }
+  }
+
+  function findFieldError(form, el) {
+    const key = el.name || el.id;
+    if (key) {
+      const scoped = (form || document).querySelectorAll("[data-error-for]");
+      for (const node of scoped) {
+        if (node.dataset.errorFor === key) return node;
+      }
+    }
+    const field = el.closest(".field");
+    if (field) {
+      const own = field.querySelector(".field-error");
+      if (own) return own;
+    }
+    if (el.nextElementSibling && el.nextElementSibling.classList.contains("field-error")) return el.nextElementSibling;
+    return null;
+  }
+
+  function setFieldError(form, el, msg) {
+    let target = findFieldError(form, el);
+    if (msg && !target) {
+      target = document.createElement("span");
+      target.className = "field-error";
+      target.setAttribute("role", "alert");
+      if (el.name || el.id) target.dataset.generatedFor = el.name || el.id;
+      el.insertAdjacentElement("afterend", target);
+    }
+    if (target) target.textContent = msg || "";
+    el.classList.toggle("input-invalid", !!msg);
+    if (msg) el.setAttribute("aria-invalid", "true");
+    else el.removeAttribute("aria-invalid");
+    return !msg;
+  }
+
+  function validateControl(form, el, live) {
+    if (!el || el.disabled || el.type === "hidden") return true;
+    const tag = el.tagName;
+    if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") return true;
+    if (el.type === "button" || el.type === "submit" || el.type === "reset" || el.type === "file") return true;
+    const nativeOk = typeof el.checkValidity === "function" ? el.checkValidity() : true;
+    let msg = "";
+    if (!live && !nativeOk) msg = el.validationMessage || "Completá este campo.";
+    const rule = el.dataset.validateRule || "";
+    if (!msg && rule) msg = ruleError(el, rule);
+    if (live && el.dataset.pristine === "1" && !String(el.value || "").trim()) msg = "";
+    return setFieldError(form, el, msg);
+  }
+
+  function isValidateControl(el) {
+    if (!el || !el.form) return false;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+  }
+
+  // Estado prístino: evita marcar en rojo los campos obligatorios antes de tocarlos
+  document.querySelectorAll("form input, form select, form textarea").forEach((el) => {
+    el.dataset.pristine = "1";
+  });
+
+  function onFieldEdit(ev) {
+    const el = ev.target;
+    if (!isValidateControl(el)) return;
+    delete el.dataset.pristine;
+    if (el.form.dataset.validate === "1") validateControl(el.form, el, true);
+  }
+  document.addEventListener("input", onFieldEdit, true);
+  document.addEventListener("change", onFieldEdit, true);
+  document.addEventListener("blur", onFieldEdit, true);
+
+  document.addEventListener("submit", (ev) => {
+    const form = ev.target;
+    if (!(form instanceof HTMLFormElement) || form.dataset.validate !== "1") return;
+    let firstBad = null;
+    Array.from(form.elements).forEach((el) => {
+      delete el.dataset.pristine;
+      if (!validateControl(form, el, false) && !firstBad) firstBad = el;
+    });
+    if (!firstBad) return;
+    const action = form.getAttribute("action") || "";
+    // POS maneja su propio AJAX; estas acciones técnicas no se bloquean
+    if (form.dataset.posAjax === "1" || form.id === "line-edit-form" || VALIDATE_EXEMPT_ACTIONS.has(action)) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    try { firstBad.focus(); } catch (_) {}
+  }, true);
+
+  function setBadge(id, count, cls) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = "";
+    if (count > 0) {
+      const sp = document.createElement("span");
+      sp.className = "sb-badge" + (cls ? " " + cls : "");
+      sp.textContent = String(count);
+      el.appendChild(sp);
+    }
+  }
+
+  const SSR_SINGLE_SUBMIT_ACTIONS = new Set([
+    "/clientes/pagar",
+    "/clientes/guardar",
+    "/clientes/guardar-rapido",
+    "/clientes/actualizar",
+    "/clientes/borrar",
+    "/compras/recibir",
+    "/compras/recibir-lote",
+    "/proveedores/guardar",
+    "/proveedores/actualizar",
+    "/proveedores/borrar",
+    "/presupuestos/convertir",
+    "/presupuestos/borrar",
+    "/productos/guardar",
+    "/productos/duplicar",
+    "/productos/borrar",
+    "/productos/fav",
+    "/productos/ajustar",
+    "/productos/ajuste-masivo",
+    "/productos/importar",
+    "/venta/anular",
+    "/caja/abrir",
+    "/caja/cerrar",
+    "/caja/movimiento",
+    "/config/guardar",
+    "/config/preset",
+    "/config/backup",
+    "/config/backup/borrar",
+    "/config/restaurar",
+    "/config/restaurar-json",
+    "/config/vendedor"
+  ]);
+  document.addEventListener("submit", (ev) => {
+    if (ev.defaultPrevented) return;
+    const form = ev.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.dataset.posAjax === "1" || form.id === "line-edit-form") return;
+    const sub = ev.submitter || null;
+    const action = (sub && sub.getAttribute("formaction")) || form.getAttribute("action") || "";
+    if (!SSR_SINGLE_SUBMIT_ACTIONS.has(action)) return;
+    const btn = sub || form.querySelector('button[type="submit"], button:not([type])');
+    if (btn) {
+      if (btn.disabled) { ev.preventDefault(); return; }
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+    }
+  });
+
+  function focusScan(clear, expectedRaw) {
+    const input = document.getElementById("pos-scan-input");
+    if (!input) return;
+    if (clear) {
+      if (expectedRaw !== undefined && input.value.trim() !== expectedRaw) return;
+      input.value = "";
+      filterCatalogLocal("");
+    }
+    try { input.focus(); input.select(); } catch (_) {}
+  }
+
+  // Hoisted meta debounce timer + FIFO queue so rapid clicks (+ + +) are never silently dropped
+  let metaTimer = null;
+  let posQueue = Promise.resolve();
+
+  function flushCartMetaSync() {
+    if (!metaTimer) return Promise.resolve();
+    clearTimeout(metaTimer);
+    metaTimer = null;
+    const custSel = document.getElementById("c-id");
+    const noteInp = document.getElementById("c-note");
+    if (!custSel && !noteInp) return Promise.resolve();
+    const fd = new URLSearchParams();
+    if (custSel) fd.set("customer_id", custSel.value || "0");
+    if (noteInp) fd.set("note", noteInp.value || "");
+    return fetch("/carrito/meta", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Requested-With": "fetch" },
+      body: fd.toString()
+    }).then((r) => {
+      if (!r.ok) toast("No se pudieron guardar los datos del ticket.", "err");
+    }).catch(() => {
+      toast("No se pudieron guardar los datos del ticket.", "err");
+    });
+  }
+
+  function bindPosLiveCalculators() {
+    const tend = document.getElementById("pos-tendered-input");
+    const box = document.getElementById("live-change-box");
+    const grandEl = document.getElementById("pos-grand-cents");
+    const grand = grandEl ? parseInt(grandEl.value || "0", 10) : 0;
+    if (tend && box) {
+      const updateChange = () => {
+        const raw = tend.value.trim();
+        if (!raw) { box.className = "change-banner hidden"; box.textContent = ""; return; }
+        const cents = parseMoneyCents(raw);
+        if (cents === null) { setBanner(box, "Monto inválido", "revisá formato", true); return; }
+        if (cents === 0) { box.className = "change-banner hidden"; box.textContent = ""; return; }
+        if (cents >= grand) setBanner(box, "Vuelto", fmtMoney(cents - grand), false);
+        else setBanner(box, "Falta", fmtMoney(grand - cents), true);
+      };
+      tend.addEventListener("input", updateChange);
+      if (tend.value.trim()) updateChange();
+    }
+
+    const sp1 = document.getElementById("split-amt1");
+    const sp2 = document.getElementById("split-amt2-display");
+    if (sp1 && sp2) {
+      const updateSplit = () => {
+        const c1 = parseMoneyCents(sp1.value);
+        if (c1 === null) {
+          sp2.textContent = "Ingresá un monto numérico válido";
+          sp2.className = "field-hint err";
+          return;
+        }
+        const rem = grand - c1;
+        if (c1 <= 0 || rem <= 0) {
+          sp2.textContent = "Ingresá un monto entre " + fmtMoney(100) + " y " + fmtMoney(Math.max(0, grand - 100));
+          sp2.className = "field-hint err";
+        } else {
+          sp2.textContent = "Resto en 2º medio: " + fmtMoney(rem);
+          sp2.className = "field-hint ok";
+        }
+      };
+      sp1.addEventListener("input", updateSplit);
+    }
+
+    const custSel = document.getElementById("c-id");
+    const noteInp = document.getElementById("c-note");
+    const credHint = document.getElementById("live-credit-hint");
+    function updateCreditHint() {
+      if (!custSel || !credHint) return;
+      const opt = custSel.options[custSel.selectedIndex];
+      if (!opt || opt.value === "0") { credHint.textContent = ""; credHint.className = "field-hint hidden"; return; }
+      const bal = parseInt(opt.dataset.balance || "0", 10) || 0;
+      const lim = parseInt(opt.dataset.limit || "0", 10) || 0;
+      const payEl = document.querySelector('.pay-grid button.active');
+      const isFiado = payEl && norm(payEl.textContent).includes("cta");
+      if (lim <= 0) {
+        credHint.className = "field-hint";
+        credHint.textContent = "Saldo actual: " + fmtMoney(bal) + " · Límite ilimitado";
+      } else if (isFiado && bal + grand > lim) {
+        credHint.className = "field-hint err";
+        credHint.textContent = "Supera límite (" + fmtMoney(lim) + ") · Saldo: " + fmtMoney(bal);
+      } else {
+        credHint.className = "field-hint ok";
+        credHint.textContent = "Disponible: " + fmtMoney(Math.max(0, lim - bal)) + " de " + fmtMoney(lim);
+      }
+    }
+    if (custSel) {
+      custSel.addEventListener("change", () => {
+        updateCreditHint();
+        clearTimeout(metaTimer);
+        metaTimer = setTimeout(flushCartMetaSync, 80);
+      });
+      updateCreditHint();
+    }
+    if (noteInp) {
+      noteInp.addEventListener("input", () => {
+        clearTimeout(metaTimer);
+        metaTimer = setTimeout(flushCartMetaSync, 220);
+      });
+    }
+  }
+
+  function runPosAjax(actionUrl, formData, submitBtn, clearScanOnOk, pulseProdId, submittedRaw) {
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.setAttribute("aria-busy", "true"); }
+    const task = async () => {
+      await flushCartMetaSync();
+      const preCust = (document.getElementById("c-id") || {}).value;
+      const preNote = (document.getElementById("c-note") || {}).value;
+      const t0 = performance.now();
+      try {
+        const params = new URLSearchParams();
+        for (const [k, v] of formData.entries()) params.append(k, String(v));
+        const catPanel = document.getElementById("catalog-panel");
+        if (catPanel) {
+          if (!params.has("pos_cat") && catPanel.dataset.cat) params.set("pos_cat", catPanel.dataset.cat);
+          if (!params.has("pos_fav") && catPanel.dataset.fav) params.set("pos_fav", catPanel.dataset.fav);
+        }
+        const resp = await fetch(actionUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Requested-With": "fetch",
+            "Accept": "application/json"
+          },
+          body: params.toString()
+        });
+        const ct = resp.headers.get("content-type") || "";
+        if (!resp.ok || !ct.includes("application/json")) {
+          toast("Error HTTP " + resp.status + " al procesar la acción.", "err");
+          return false;
+        }
+        const dt = Math.max(1, Math.round(performance.now() - t0));
+        const data = await resp.json();
+        const ht = document.getElementById("health-text");
+        if (ht) ht.textContent = "Local · " + (data.render_us ? (data.render_us + "µs") : (dt + "ms"));
+        if (data.redirect) {
+          window.location.href = data.redirect;
+          return true;
+        }
+        const savedTend = (document.getElementById("pos-tendered-input") || {}).value || "";
+        const curCustEl = document.getElementById("c-id");
+        const curNoteEl = document.getElementById("c-note");
+        const custDirty = curCustEl && curCustEl.value !== preCust;
+        const noteDirty = curNoteEl && curNoteEl.value !== preNote;
+        const curCust = curCustEl ? curCustEl.value : undefined;
+        const curNote = curNoteEl ? curNoteEl.value : undefined;
+        const sp1Old = document.getElementById("split-amt1");
+        const sp2Old = document.getElementById("split-pay2");
+        const savedSplitAmt = sp1Old ? sp1Old.value : null;
+        const savedSplitPay2 = sp2Old ? sp2Old.value : null;
+        const resetsSplit = actionUrl === "/carrito/vaciar" || actionUrl === "/carrito/aparcar" || actionUrl === "/carrito/pago" || actionUrl === "/carrito/mixto" || actionUrl === "/carrito/retomar" || actionUrl === "/venta/confirmar" || actionUrl === "/presupuestos/guardar" || actionUrl === "/carrito/pago-con";
+        let restoredSplit = false;
+        if (data.ticket_html) {
+          const panel = document.getElementById("ticket-panel");
+          if (panel) {
+            const oldScroll = panel.querySelector(".ticket-scroll");
+            const savedScrollTop = oldScroll ? oldScroll.scrollTop : 0;
+            const activeEl = document.activeElement;
+            const savedFocusId = (activeEl && panel.contains(activeEl) && activeEl.id) ? activeEl.id : null;
+            const savedSelStart = (savedFocusId && typeof activeEl.selectionStart === "number") ? activeEl.selectionStart : null;
+            const savedSelEnd = (savedFocusId && typeof activeEl.selectionEnd === "number") ? activeEl.selectionEnd : null;
+            panel.innerHTML = data.ticket_html;
+            const newScroll = panel.querySelector(".ticket-scroll");
+            if (newScroll) newScroll.scrollTop = savedScrollTop;
+            const items = panel.querySelectorAll(".cart-item");
+            if (data.ok && typeof data.changed_idx === "number" && data.changed_idx >= 0 && items[data.changed_idx]) {
+              items[data.changed_idx].classList.add("row-flash");
+            }
+            const newTend = document.getElementById("pos-tendered-input");
+            if (newTend && savedTend && actionUrl !== "/carrito/vaciar" && actionUrl !== "/carrito/aparcar" && actionUrl !== "/carrito/pago" && actionUrl !== "/carrito/pago-con" && actionUrl !== "/carrito/retomar" && actionUrl !== "/venta/confirmar" && actionUrl !== "/presupuestos/guardar") {
+              newTend.value = savedTend;
+            }
+            if (!resetsSplit) {
+              if (savedSplitAmt !== null) {
+                const newSp1 = document.getElementById("split-amt1");
+                if (newSp1) { newSp1.value = savedSplitAmt; restoredSplit = true; }
+              }
+              if (savedSplitPay2 !== null) {
+                const newSp2 = document.getElementById("split-pay2");
+                if (newSp2) newSp2.value = savedSplitPay2;
+              }
+            }
+            if (custDirty) {
+              const newCust = document.getElementById("c-id");
+              if (newCust) newCust.value = curCust;
+            }
+            if (noteDirty) {
+              const newNote = document.getElementById("c-note");
+              if (newNote) newNote.value = curNote;
+            }
+            if (custDirty || noteDirty) {
+              clearTimeout(metaTimer);
+              metaTimer = setTimeout(flushCartMetaSync, 60);
+            }
+            if (savedFocusId) {
+              const restoreEl = document.getElementById(savedFocusId);
+              if (restoreEl) {
+                try {
+                  restoreEl.focus();
+                  if (savedSelStart !== null && savedSelEnd !== null && restoreEl.setSelectionRange) {
+                    restoreEl.setSelectionRange(savedSelStart, savedSelEnd);
+                  }
+                } catch (_) {}
+              }
+            }
+          }
+        }
+        if (data.catalog_html) {
+          const cat = document.getElementById("catalog-panel");
+          if (cat) {
+            if (cat.innerHTML !== data.catalog_html) cat.innerHTML = data.catalog_html;
+            const s = document.getElementById("pos-scan-input");
+            if (s && s.value && !(clearScanOnOk && data.ok)) filterCatalogLocal(s.value);
+            if (pulseProdId && pulseProdId !== "0") {
+              const card = cat.querySelector('.prod-card[data-id="' + String(pulseProdId).replace(/"/g, "") + '"]');
+              if (card) card.classList.add("card-pulse");
+            }
+          }
+        }
+        setBadge("nav-cart-badge", data.cart_count || 0, "");
+        setBadge("nav-low-badge", data.low_stock_count || 0, "warn");
+        setBadge("nav-buy-badge", data.low_stock_count || 0, "warn");
+        setBadge("nav-quotes-badge", data.open_quotes_count || 0, "neutral");
+        if (data.sale_id) {
+          const prev = parseInt(body.dataset.lastSale || "0", 10) || 0;
+          body.dataset.lastSale = String(Math.max(prev, data.sale_id));
+        }
+        if (data.error) toast(data.error, "err");
+        else if (data.message) toast(data.message, "ok");
+        bindPosLiveCalculators();
+        if (restoredSplit) {
+          const spEl = document.getElementById("split-amt1");
+          if (spEl) spEl.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        if (clearScanOnOk) focusScan(true, submittedRaw);
+        return !!data.ok;
+      } catch (_) {
+        toast("Error de conexión con el servidor local.", "err");
+        return false;
+      } finally {
+        if (submitBtn && document.body.contains(submitBtn)) {
+          submitBtn.disabled = false;
+          submitBtn.removeAttribute("aria-busy");
+        }
+      }
+    };
+    const next = posQueue.then(task, task);
+    posQueue = next.catch(() => {});
+    return next;
+  }
+
+  // Click anywhere on a non-measured product card body to add +1 instantly
+  document.addEventListener("click", (ev) => {
+    const card = ev.target.closest("#catalog-panel .prod-card.clickable");
+    if (!card || ev.target.closest("button, a, input, select, form")) return;
+    const pid = card.dataset.id;
+    if (!pid) return;
+    ev.preventDefault();
+    if (card.classList.contains("is-busy")) return;
+    card.classList.add("is-busy");
+    card.setAttribute("aria-busy", "true");
+    const fd = new FormData();
+    fd.set("product_id", pid);
+    fd.set("qty", "1");
+    runPosAjax("/carrito/agregar", fd, null, false, pid).finally(() => {
+      if (document.body.contains(card)) {
+        card.classList.remove("is-busy");
+        card.removeAttribute("aria-busy");
+      }
+    });
+  });
+
+  // Bubble-phase POS AJAX handler (skips prevented events from confirm-dialog!)
+  document.addEventListener("submit", (ev) => {
+    if (ev.defaultPrevented) return;
+    const form = ev.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.dataset.posAjax !== "1" && form.id !== "line-edit-form") return;
+    if (!document.getElementById("ticket-panel")) return;
+    ev.preventDefault();
+    const sub = ev.submitter || null;
+    if (sub && sub.disabled) return;
+    const action = (sub && sub.getAttribute("formaction")) || form.getAttribute("action") || "/";
+    const fd = new FormData(form);
+    if (sub && sub.name) fd.set(sub.name, sub.value);
+    if (action === "/venta/confirmar") {
+      const sp1 = document.getElementById("split-amt1");
+      const sp2 = document.getElementById("split-pay2");
+      if (sp1) fd.set("split_amount1", sp1.value || "");
+      if (sp2) fd.set("split_payment2", sp2.value || "");
+    }
+    const pulseId = form.dataset.prodId || fd.get("product_id") || "";
+    const parentDlg = form.closest("dialog");
+    runPosAjax(action, fd, sub, false, pulseId).then((ok) => {
+      if (ok) {
+        if (parentDlg && parentDlg.open) parentDlg.close();
+        if (form.id === "free-item-form" || form.id === "park-form" || form.id === "quick-cust-form") form.reset();
+      }
+    });
+  });
+
+  function filterCatalogLocal(raw) {
+    const q = norm(raw).trim();
+    const cards = document.querySelectorAll("#catalog-panel .prod-card");
+    let visible = 0;
+    cards.forEach((c) => {
+      let hay = c.dataset.searchNorm;
+      if (hay === undefined) {
+        hay = norm(c.dataset.search || "");
+        c.dataset.searchNorm = hay;
+      }
+      const show = !q || hay.includes(q);
+      c.classList.toggle("hidden", !show);
+      if (show) visible++;
+    });
+    const emptyEl = document.getElementById("pos-filter-empty");
+    if (emptyEl) emptyEl.classList.toggle("hidden", visible > 0 || cards.length === 0);
+  }
+
+  const scanInput = document.getElementById("pos-scan-input");
+  const scanForm = document.getElementById("pos-scan-form");
+  if (scanInput) {
+    scanInput.addEventListener("input", () => filterCatalogLocal(scanInput.value));
+    if (scanForm) {
+      scanForm.addEventListener("submit", (ev) => {
+        if (!document.getElementById("ticket-panel")) return;
+        const raw = scanInput.value.trim();
+        if (!raw) { ev.preventDefault(); return; }
+        ev.preventDefault();
+        if (scanForm.classList.contains("is-busy")) return;
+        scanForm.classList.add("is-busy");
+        scanForm.setAttribute("aria-busy", "true");
+        scanInput.setAttribute("aria-busy", "true");
+        const busyOff = () => {
+          scanForm.classList.remove("is-busy");
+          scanForm.removeAttribute("aria-busy");
+          scanInput.removeAttribute("aria-busy");
+        };
+        const cards = Array.from(document.querySelectorAll("#catalog-panel .prod-card"));
+        const rawLow = raw.toLowerCase();
+        const exact = cards.find((c) => (c.dataset.sku || "").toLowerCase() === rawLow || (c.dataset.barcode || "").toLowerCase() === rawLow);
+        const pick = exact || null;
+        if (pick && pick.dataset.id) {
+          const fd = new FormData();
+          fd.set("product_id", pick.dataset.id);
+          fd.set("qty", "1");
+          runPosAjax("/carrito/agregar", fd, null, true, pick.dataset.id, raw).finally(busyOff);
+        } else {
+          const fd = new FormData();
+          fd.set("q", raw);
+          runPosAjax("/carrito/scan", fd, null, true, "", raw).finally(busyOff);
+        }
+      });
+    }
+  }
+
+  bindPosLiveCalculators();
+
+  // Instant table filtering
+  document.querySelectorAll("input[data-filter-table]").forEach((inp) => {
+    const sel = inp.dataset.filterTable;
+    const countEl = inp.dataset.filterCount ? document.querySelector(inp.dataset.filterCount) : null;
+    inp.addEventListener("input", () => {
+      const q = norm(inp.value).trim();
+      const rows = document.querySelectorAll(sel + " tbody tr");
+      let shown = 0;
+      rows.forEach((tr) => {
+        if (tr.dataset.keep === "1") return;
+        let hay = tr.dataset.searchNorm;
+        if (hay === undefined) {
+          hay = norm(tr.textContent);
+          tr.dataset.searchNorm = hay;
+        }
+        const show = !q || hay.includes(q);
+        tr.classList.toggle("hidden", !show);
+        if (show) shown++;
+      });
+      if (countEl) countEl.textContent = shown === 1 ? "1 visible" : (shown + " visibles");
+    });
+  });
+
+  // Live markup & margin calculator (zero innerHTML with CURRENCY)
+  const pCost = document.getElementById("p-cost");
+  const pPrice = document.getElementById("p-price");
+  const pHint = document.getElementById("p-margin-hint");
+  function updateMarginCalc() {
+    if (!pCost || !pPrice || !pHint) return;
+    const costRaw = pCost.value.trim();
+    const priceRaw = pPrice.value.trim();
+    const cost = costRaw ? parseMoneyCents(costRaw) : 0;
+    const price = priceRaw ? parseMoneyCents(priceRaw) : 0;
+    pHint.textContent = "";
+    if ((costRaw && cost === null) || (priceRaw && price === null)) {
+      pHint.className = "field-hint err";
+      pHint.textContent = "Formato de importe inválido (ej. 1250,50).";
+      return;
+    }
+    const rawSug = cost + Math.floor((cost * MARKUP) / 100);
+    const sug0 = roundCents(rawSug, ROUNDING);
+    const suggested = rawSug > 0 && sug0 === 0 ? rawSug : sug0;
+    const sugPlain = (suggested / 100).toFixed(2).replace(".", ",");
+    const makeApplyBtn = () => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn-xs";
+      b.style.marginLeft = "6px";
+      b.dataset.applySuggested = "1";
+      b.dataset.value = sugPlain;
+      b.textContent = "Aplicar";
+      return b;
+    };
+    if (price === 0 && cost > 0) {
+      pHint.className = "field-hint";
+      pHint.appendChild(document.createTextNode("Sugerido (+" + MARKUP + "%): "));
+      const st = document.createElement("strong");
+      st.textContent = fmtMoney(suggested);
+      pHint.appendChild(st);
+      pHint.appendChild(makeApplyBtn());
+    } else if (price > 0) {
+      const diff = price - cost;
+      const pct = Math.trunc((diff * 100) / price);
+      pHint.className = "field-hint " + (diff < 0 ? "err" : (pct < 15 ? "warn" : "ok"));
+      pHint.appendChild(document.createTextNode("Margen: "));
+      const st = document.createElement("strong");
+      st.textContent = pct + "%";
+      pHint.appendChild(st);
+      pHint.appendChild(document.createTextNode(" (" + (diff >= 0 ? "+" : "") + fmtMoney(diff) + "/u.) · Sug. +" + MARKUP + "%: " + fmtMoney(suggested)));
+      pHint.appendChild(makeApplyBtn());
+    } else {
+      pHint.className = "field-hint";
+      pHint.textContent = "Ingresá el costo para ver precio sugerido y margen.";
+    }
+  }
+  if (pCost && pPrice) {
+    pCost.addEventListener("input", updateMarginCalc);
+    pPrice.addEventListener("input", updateMarginCalc);
+    updateMarginCalc();
+  }
+
+  // Live bulk adjustment preview (strict integer check + DOM API)
+  const bmCat = document.getElementById("bm-cat");
+  const bmPct = document.getElementById("bm-pct");
+  const bmPrev = document.getElementById("bulk-preview");
+  function updateBulkPreview() {
+    if (!bmCat || !bmPct || !bmPrev) return;
+    const raw = bmPct.value.trim();
+    if (!raw) {
+      bmPrev.textContent = "Elegí categoría y variación % para previsualizar el impacto antes de aplicar.";
+      return;
+    }
+    if (!/^[+-]?\d+$/.test(raw)) {
+      bmPrev.textContent = "Ingresá un porcentaje entero (ej. 15 o -5).";
+      return;
+    }
+    const pct = parseInt(raw, 10);
+    if (pct < -90 || pct > 500) {
+      bmPrev.textContent = "El porcentaje debe estar entre -90% y +500%.";
+      return;
+    }
+    const cat = bmCat.value;
+    const filteredView = window.location.search.includes("filtro=");
+    const rows = Array.from(document.querySelectorAll("#products-table tbody tr[data-price-cents]"));
+    const affected = rows.filter((r) => !cat || r.dataset.cat === cat);
+    const samples = affected.slice(0, 2).map((r) => {
+      const oldC = parseInt(r.dataset.priceCents || "0", 10);
+      const adj = Math.max(0, oldC + Math.trunc((oldC * pct) / 100));
+      const newC = roundCents(adj, ROUNDING);
+      return (r.dataset.name || "Item") + ": " + fmtMoney(oldC) + " → " + fmtMoney(newC);
+    });
+    bmPrev.textContent = "";
+    bmPrev.appendChild(document.createTextNode(filteredView ? "Vista filtrada (" : "Se actualizarán "));
+    const cntStrong = document.createElement("strong");
+    cntStrong.textContent = String(affected.length);
+    bmPrev.appendChild(cntStrong);
+    const note = filteredView ? " visibles; al aplicar afectará todo el rubro)" : "";
+    const suf = (affected.length === 1 ? " producto" : " productos") + note + (samples.length ? " · Ej: " + samples.join(" | ") : "") + " · respaldo automático previo.";
+    bmPrev.appendChild(document.createTextNode(suf));
+  }
+  if (bmCat && bmPct) {
+    bmCat.addEventListener("change", updateBulkPreview);
+    bmPct.addEventListener("input", updateBulkPreview);
+  }
+
+  // Live shift arqueo difference
+  const cCount = document.getElementById("c-c");
+  const cDiff = document.getElementById("live-shift-diff");
+  if (cCount && cDiff) {
+    const exp = parseInt(cDiff.dataset.expected || "0", 10);
+    cCount.addEventListener("input", () => {
+      const raw = cCount.value.trim();
+      if (!raw) { cDiff.className = "field-hint"; cDiff.textContent = ""; return; }
+      const val = parseMoneyCents(raw);
+      if (val === null) { cDiff.className = "field-hint err"; cDiff.textContent = "Formato inválido."; return; }
+      const d = val - exp;
+      if (d === 0) {
+        cDiff.className = "field-hint ok";
+        cDiff.textContent = "Caja exacta (diferencia " + fmtMoney(0) + ")";
+      } else if (d > 0) {
+        cDiff.className = "field-hint ok";
+        cDiff.textContent = "Sobrante estimado: +" + fmtMoney(d);
+      } else {
+        cDiff.className = "field-hint err";
+        cDiff.textContent = "Faltante estimado: " + fmtMoney(d);
+      }
+    });
+  }
+
+  // Backup file picker with size & JSON validation
+  const bkFile = document.getElementById("backup-file-input");
+  const bkArea = document.getElementById("restore-json-textarea");
+  if (bkFile && bkArea) {
+    bkFile.addEventListener("change", () => {
+      const f = bkFile.files && bkFile.files[0];
+      if (!f) return;
+      if (f.size > 420000) {
+        bkFile.value = "";
+        bkArea.value = "";
+        toast("El archivo supera ~420 KB (límite de subida 1 MB codificado).", "err");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => { bkFile.value = ""; bkArea.value = ""; toast("No se pudo leer el archivo.", "err"); };
+      reader.onload = () => {
+        const text = String(reader.result || "");
+        try {
+          const parsed = JSON.parse(text);
+          if (!parsed || typeof parsed !== "object" || !parsed.config) throw new Error("invalid");
+          bkArea.value = text;
+          toast("Respaldo válido cargado: " + f.name + ". Confirmá para restaurar.", "ok");
+        } catch (_) {
+          bkFile.value = "";
+          bkArea.value = "";
+          toast("El archivo no es un respaldo JSON válido de Mostrador.", "err");
+        }
+      };
+      reader.readAsText(f, "utf-8");
+    });
+  }
+
+  // Settings dirty guard: show unsaved pill + warn on unload
+  const dirtyForm = document.querySelector('form[data-dirty-guard="1"]');
+  if (dirtyForm) {
+    const dirtyPill = document.getElementById("cfg-dirty-pill");
+    const saveHint = document.getElementById("cfg-save-hint");
+    const sigControls = Array.from(dirtyForm.elements);
+    const sigOf = () => {
+      const parts = [];
+      for (const el of sigControls) {
+        const tag = el.tagName;
+        if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") continue;
+        if (!el.name || el.disabled) continue;
+        const type = (el.type || "").toLowerCase();
+        if (type === "button" || type === "submit" || type === "reset" || type === "file") continue;
+        if (type === "checkbox" || type === "radio") {
+          if (!el.checked) continue;
+          parts.push(el.name + "=" + String(el.value));
+        } else if (tag === "SELECT" && el.multiple) {
+          for (const opt of el.options) {
+            if (opt.selected) parts.push(el.name + "=" + String(opt.value));
+          }
+        } else {
+          parts.push(el.name + "=" + String(el.value));
+        }
+      }
+      return parts.join("\u0001");
+    };
+    const baseSig = sigOf();
+    let submitting = false;
+    const isDirty = () => !submitting && sigOf() !== baseSig;
+    const syncDirty = () => {
+      const d = isDirty();
+      if (dirtyPill) dirtyPill.hidden = !d;
+      if (saveHint) {
+        saveHint.textContent = d ? "Tenés cambios sin guardar en el formulario." : "Los cambios se aplican al guardar.";
+        saveHint.classList.toggle("warn", d);
+      }
+    };
+    dirtyForm.addEventListener("input", syncDirty);
+    dirtyForm.addEventListener("change", syncDirty);
+    dirtyForm.addEventListener("submit", () => { submitting = true; syncDirty(); });
+    window.addEventListener("beforeunload", (ev) => {
+      if (isDirty()) { ev.preventDefault(); ev.returnValue = ""; }
+    });
+  }
+
+  // Command palette (Ctrl+K): comandos leídos del DOM, sin rutas duplicadas en el JS
+  function collectBaseCommands() {
+    const cmds = [];
+    const seen = new Set();
+    function add(a, kind) {
+      if (!a || !(a instanceof HTMLAnchorElement)) return;
+      const href = a.getAttribute("href") || "";
+      if (!href || seen.has(href)) return;
+      seen.add(href);
+      cmds.push({
+        kind: kind,
+        title: a.dataset.cmdTitle || a.textContent.trim(),
+        subtitle: a.dataset.cmdSub || "",
+        href: href
+      });
+    }
+    document.querySelectorAll(".sb-link[data-cmd-title]").forEach((a) => add(a, "ir"));
+    const expRoot = document.getElementById("cmd-exports");
+    if (expRoot) {
+      const scope = expRoot.content || expRoot;
+      scope.querySelectorAll("a").forEach((a) => add(a, a.dataset.cmdKind || "exportar"));
+    }
+    // Las vistas pueden marcar sus links de exportación directamente en la barra de herramientas
+    document.querySelectorAll("a[data-cmd-export][data-cmd-title]").forEach((a) => add(a, "exportar"));
+    return cmds;
+  }
+  const BASE_CMDS = collectBaseCommands();
+
+  const cmdDialog = document.getElementById("cmd-dialog");
+  const cmdInput = document.getElementById("cmd-input");
+  const cmdList = document.getElementById("cmd-list");
+  const cmdOpenBtn = document.getElementById("cmd-open");
+  let cmdItems = [];
+  let cmdIdx = 0;
+  let cmdTimer = null;
+  let cmdAbort = null;
+  let cmdSeq = 0;
+
+  function activateCmdItem(it) {
+    if (!it) return;
+    closeDialog("cmd-dialog");
+    if (it.href && it.href.startsWith("/?add=") && document.getElementById("ticket-panel")) {
+      const pid = it.href.slice(6);
+      const fd = new FormData();
+      fd.set("product_id", pid);
+      fd.set("qty", "1");
+      runPosAjax("/carrito/agregar", fd, null, false, pid);
+      return;
+    }
+    window.location.href = it.href;
+  }
+
+  function renderCmdList() {
+    if (!cmdList) return;
+    cmdList.textContent = "";
+    if (cmdInput) cmdInput.setAttribute("aria-expanded", cmdItems.length ? "true" : "false");
+    if (!cmdItems.length) {
+      const li = document.createElement("li");
+      li.className = "empty";
+      li.style.padding = "18px";
+      li.textContent = "Sin coincidencias.";
+      cmdList.appendChild(li);
+      if (cmdInput) cmdInput.removeAttribute("aria-activedescendant");
+      return;
+    }
+    cmdItems.forEach((it, i) => {
+      const li = document.createElement("li");
+      li.setAttribute("role", "presentation");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = "cmd-opt-" + i;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", i === cmdIdx ? "true" : "false");
+      btn.className = "cmd-item" + (i === cmdIdx ? " selected" : "");
+      const left = document.createElement("div");
+      const t = document.createElement("div");
+      t.style.fontWeight = "600";
+      t.textContent = it.title;
+      const sub = document.createElement("div");
+      sub.className = "cmd-item-sub";
+      sub.textContent = it.subtitle || it.kind;
+      left.appendChild(t);
+      left.appendChild(sub);
+      const badge = document.createElement("span");
+      badge.className = "pill";
+      badge.textContent = it.kind;
+      btn.appendChild(left);
+      btn.appendChild(badge);
+      btn.addEventListener("click", () => activateCmdItem(it));
+      li.appendChild(btn);
+      cmdList.appendChild(li);
+      if (i === cmdIdx) {
+        if (cmdInput) cmdInput.setAttribute("aria-activedescendant", btn.id);
+        try { btn.scrollIntoView({ block: "nearest" }); } catch (_) {}
+      }
+    });
+  }
+
+  function updateCmdResults(raw) {
+    clearTimeout(cmdTimer);
+    if (cmdAbort) { cmdAbort.abort(); cmdAbort = null; }
+    const seq = ++cmdSeq;
+    const q = norm(raw).trim();
+    const base = BASE_CMDS.filter((c) => !q || norm(c.title + " " + c.subtitle).includes(q));
+    if (body.dataset.lastSale && body.dataset.lastSale !== "0" && (!q || "ultimo ticket".includes(q) || "reimprimir".includes(q))) {
+      base.unshift({ kind: "ticket", title: "Abrir último ticket (#" + body.dataset.lastSale + ")", subtitle: "Reimprimir comprobante", href: "/ticket/" + body.dataset.lastSale });
+    }
+    cmdItems = base;
+    cmdIdx = 0;
+    renderCmdList();
+    if (q.length >= 2) {
+      cmdTimer = setTimeout(async () => {
+        const ac = new AbortController();
+        cmdAbort = ac;
+        try {
+          const r = await fetch("/api/lookup?q=" + encodeURIComponent(raw.trim()), { signal: ac.signal });
+          if (!r.ok) return;
+          const extra = await r.json();
+          if (seq === cmdSeq && cmdDialog && cmdDialog.open && Array.isArray(extra)) {
+            const prevHref = (cmdIdx > 0 && cmdItems[cmdIdx] && cmdItems[cmdIdx].href) || null;
+            cmdItems = extra.concat(base);
+            const keepIdx = prevHref ? cmdItems.findIndex((it) => it && it.href === prevHref) : -1;
+            cmdIdx = keepIdx >= 0 ? keepIdx : 0;
+            renderCmdList();
+          }
+        } catch (_) {}
+      }, 120);
+    }
+  }
+
+  if (cmdDialog) {
+    cmdDialog.addEventListener("close", () => {
+      clearTimeout(cmdTimer);
+      if (cmdAbort) { cmdAbort.abort(); cmdAbort = null; }
+      if (cmdInput) {
+        cmdInput.setAttribute("aria-expanded", "false");
+        cmdInput.removeAttribute("aria-activedescendant");
+      }
+    });
+  }
+  function openCmdPalette() {
+    openDialog("cmd-dialog", "#cmd-input");
+    if (cmdInput) { cmdInput.value = ""; updateCmdResults(""); }
+  }
+  if (cmdOpenBtn) cmdOpenBtn.addEventListener("click", openCmdPalette);
+  if (cmdInput) {
+    cmdInput.addEventListener("input", () => updateCmdResults(cmdInput.value));
+    cmdInput.addEventListener("keydown", (ev) => {
+      if (!cmdItems.length) return;
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        cmdIdx = Math.min(cmdItems.length - 1, cmdIdx + 1);
+        renderCmdList();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        cmdIdx = Math.max(0, cmdIdx - 1);
+        renderCmdList();
+      } else if (ev.key === "Enter" && cmdItems[cmdIdx]) {
+        ev.preventDefault();
+        activateCmdItem(cmdItems[cmdIdx]);
+      }
+    });
+  }
+
+  // Global keyboard shortcuts (blocked when any modal <dialog> is open; guarded for modifiers!)
+  document.addEventListener("keydown", (ev) => {
+    const anyModal = !!document.querySelector("dialog[open]");
+    const noMod = !ev.altKey && !ev.ctrlKey && !ev.metaKey;
+    const tag = (ev.target && ev.target.tagName) || "";
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (ev.target && ev.target.isContentEditable);
+    if (ev.key === "Escape") {
+      if (!anyModal) {
+        setSidebar(false);
+        if (document.activeElement === scanInput && scanInput.value) {
+          scanInput.value = "";
+          filterCatalogLocal("");
+        }
+      }
+      return;
+    }
+    if (anyModal) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      openCmdPalette();
+      return;
+    }
+    if (!noMod) return;
+    if (ev.key === "F2") { ev.preventDefault(); if (scanInput) focusScan(false); else openCmdPalette(); return; }
+    if (ev.key === "F3" && document.getElementById("free-item-dialog")) { ev.preventDefault(); openDialog("free-item-dialog"); return; }
+    if (ev.key === "F4") {
+      const t = document.getElementById("pos-tendered-input") || document.getElementById("split-amt1");
+      if (t) { ev.preventDefault(); t.focus(); if (t.select) t.select(); }
+      return;
+    }
+    if (ev.key === "F8" && document.getElementById("ticket-panel") && document.querySelector(".cart-item")) {
+      ev.preventDefault(); openDialog("park-dialog"); return;
+    }
+    if (ev.key === "F9") {
+      const payBtn = document.getElementById("pos-checkout-btn");
+      if (payBtn && !payBtn.disabled) { ev.preventDefault(); payBtn.click(); }
+      return;
+    }
+    if (ev.key === "F10") {
+      const sid = body.dataset.lastSale;
+      if (sid && sid !== "0") { ev.preventDefault(); window.location.href = "/ticket/" + sid; }
+      return;
+    }
+    if (!typing && ev.key === "/") { ev.preventDefault(); if (scanInput) focusScan(false); else openCmdPalette(); return; }
+    if (!typing && ev.key === "?") { ev.preventDefault(); openDialog("shortcuts-dialog"); }
+  });
+
+  // Live clock & health check (pauses when tab is hidden)
+  function updateClock() {
+    if (document.hidden) return;
+    const el = document.getElementById("clock-text");
+    if (!el) return;
+    el.textContent = new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" });
+  }
+  async function pingHealth() {
+    if (document.hidden) return;
+    const dot = document.getElementById("health-dot");
+    const txt = document.getElementById("health-text");
+    if (!dot || !txt) return;
+    const t0 = performance.now();
+    try {
+      const r = await fetch("/api/health", { cache: "no-store" });
+      if (!r.ok) throw new Error("bad");
+      const h = await r.json();
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      dot.className = "dot dot-ok";
+      txt.textContent = "Local · " + (h.last_render_us ? h.last_render_us + "µs" : ms + "ms");
+      if (h.last_sale_id) {
+        const prev = parseInt(body.dataset.lastSale || "0", 10) || 0;
+        body.dataset.lastSale = String(Math.max(prev, h.last_sale_id));
+      }
+    } catch (_) {
+      dot.className = "dot dot-err";
+      txt.textContent = "Sin conexión";
+    }
+  }
+  updateClock();
+  setInterval(updateClock, 15000);
+  pingHealth();
+  setInterval(pingHealth, 25000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { updateClock(); pingHealth(); } });
+
+  // One-shot auto-print via query param (cleans URL so reload never re-prints!)
+  const sp = new URLSearchParams(window.location.search);
+  if (sp.get("autoprint") === "1") {
+    sp.delete("autoprint");
+    const clean = window.location.pathname + (sp.toString() ? "?" + sp.toString() : "");
+    try { window.history.replaceState(null, "", clean); } catch (_) {}
+    setTimeout(() => { try { window.print(); } catch (_) {} }, 180);
+  }
+})();
+"##
+}

@@ -1,0 +1,18 @@
+name: Solicitud de funcionalidad
+description: Proponer una mejora o nuevo módulo para Mostrador.
+title: "[Mejora] "
+labels: ["mejora"]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Necesidad comercial
+      description: ¿Qué problema del día a día en el mostrador resuelve esta idea?
+    validations:
+      required: true
+  - type: textarea
+    id: propuesta
+    attributes:
+      label: Propuesta
+    validations:
+      required: true

@@ -1,0 +1,6 @@
+Package {
+    name: "mostrador"
+    version: "0.1.0"
+    entry: "mostrador.main"
+    caps: [.Net, .Fs, .Stdio, .Env, .Clock, .Process]
+}

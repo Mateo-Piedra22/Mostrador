@@ -1,0 +1,62 @@
+//! Ejecución idempotente y versionada de migraciones de esquema SQLite.
+
+use rusqlite::Connection;
+
+use crate::core::fecha::ahora_local_iso;
+use crate::error::ErrorMostrador;
+
+/// Definición de una migración embebida en el binario.
+struct Migracion {
+    version: i64,
+    nombre: &'static str,
+    sql: &'static str,
+}
+
+const MIGRACIONES: &[Migracion] = &[Migracion {
+    version: 1,
+    nombre: "esquema_inicial_multirubro_arca",
+    sql: include_str!("sql/001_esquema_inicial.sql"),
+}];
+
+/// Aplica todas las migraciones pendientes en orden dentro de transacciones atómicas.
+pub fn ejecutar_migraciones(conn: &mut Connection) -> Result<usize, ErrorMostrador> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            nombre TEXT NOT NULL,
+            aplicada_en TEXT NOT NULL
+        );",
+    )?;
+
+    let mut aplicadas = 0_usize;
+    for mig in MIGRACIONES {
+        let ya_existe: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1",
+            [mig.version],
+            |row| row.get(0),
+        )?;
+        if ya_existe > 0 {
+            continue;
+        }
+        let tx = conn.transaction()?;
+        tx.execute_batch(mig.sql)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, nombre, aplicada_en) VALUES (?1, ?2, ?3)",
+            rusqlite::params![mig.version, mig.nombre, ahora_local_iso()],
+        )?;
+        tx.commit()?;
+        aplicadas += 1;
+    }
+
+    Ok(aplicadas)
+}
+
+/// Versión actual del esquema registrada en la base de datos.
+pub fn version_actual(conn: &Connection) -> Result<i64, ErrorMostrador> {
+    let ver: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(ver)
+}

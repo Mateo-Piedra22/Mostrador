@@ -1,0 +1,101 @@
+name: CI — Verificación Integral
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (Typecheck, Lint, Tests y Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obtener código fuente
+        uses: actions/checkout@v4
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Verificar tipos TypeScript
+        run: pnpm typecheck
+
+      - name: Ejecutar ESLint
+        run: pnpm lint
+
+      - name: Ejecutar pruebas unitarias (Vitest)
+        run: pnpm test
+
+      - name: Compilar frontend de producción
+        run: pnpm build
+
+      - name: Verificar documentación y versiones sincronizadas
+        run: pnpm docs:verificar
+
+  rust:
+    name: Backend Rust (Fmt, Clippy y Tests)
+    runs-on: windows-latest
+    steps:
+      - name: Obtener código fuente
+        uses: actions/checkout@v4
+
+      - name: Configurar toolchain Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cachear dependencias Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Verificar formato (cargo fmt)
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Ejecutar Clippy estricto
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Ejecutar pruebas Rust
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  seguridad:
+    name: Auditoría de Seguridad de Dependencias
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obtener código fuente
+        uses: actions/checkout@v4
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Auditar dependencias npm/pnpm
+        run: pnpm audit --audit-level=high || true
+
+      - name: Auditar dependencias Cargo
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          CARGO_AUDIT_PATH: src-tauri/Cargo.lock
+        continue-on-error: true

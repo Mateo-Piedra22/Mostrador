@@ -1,0 +1,972 @@
+namespace mostrador
+
+priv struct LedgerRow {
+    created_at: str
+    concept: str
+    charge_cents: u64
+    pay_cents: u64
+}
+
+/// Vista `/presupuestos` — cotizaciones guardadas convertibles en venta en 1 clic, con filtros por estado.
+pub fn render_quotes(mut state: AppState, query: Map<str, str>) -> str needs { std.sys.Clock } {
+    let cur = state.data.config.currency
+    let estado_raw = get_param(query, "estado")
+    let estado = if estado_raw == "abiertos" || estado_raw == "vencidos" || estado_raw == "convertidos" { estado_raw } else { "" }
+    let today = today_date()
+    let open_cnt: u64 = 0
+    let open_sum: u64 = 0
+    let expired_cnt: u64 = 0
+    let expired_sum: u64 = 0
+    let conv_cnt: u64 = 0
+    let conv_sum: u64 = 0
+    let n = state.data.quotes.len()
+    for i in 0..n {
+        let q = state.data.quotes[i]
+        if q.status == "abierto" {
+            if is_quote_expired(q.created_at, q.valid_days, today) {
+                expired_cnt += 1
+                expired_sum = sat_add_u64(expired_sum, q.total_cents)
+            } else {
+                open_cnt += 1
+                open_sum = sat_add_u64(open_sum, q.total_cents)
+            }
+        } else {
+            conv_cnt += 1
+            conv_sum = sat_add_u64(conv_sum, q.total_cents)
+        }
+    }
+    let rows = ""
+    let shown: u64 = 0
+    for off in 0..n {
+        let q = state.data.quotes[n - 1 - off]
+        let is_open = q.status == "abierto"
+        let expired = is_open && is_quote_expired(q.created_at, q.valid_days, today)
+        let bucket = if !is_open { "convertidos" } else if expired { "vencidos" } else { "abiertos" }
+        if !estado.is_empty() && estado != bucket { continue }
+        shown += 1
+        let pill = if !is_open {
+            "<span class=\"pill pill-ok\">Vendido</span>"
+        } else if expired {
+            "<span class=\"pill pill-err\">Vencido</span>"
+        } else {
+            "<span class=\"pill pill-warn\">Abierto</span>"
+        }
+        let expiry_note = ""
+        if is_open {
+            let exp_day = date_add_days(q.created_at, q.valid_days.to_i64())
+            let left = date_diff_days(exp_day, today) ?? 0
+            if expired {
+                let overdue = if left < 0 { (0 - left).to_u64() } else { 0 }
+                expiry_note = " · venció hace ${plural(overdue, "día", "días")}"
+            } else if left <= 0 {
+                expiry_note = " · vence hoy"
+            } else {
+                expiry_note = " · vence en ${plural(left.to_u64(), "día", "días")}"
+            }
+        }
+        let actions = if is_open {
+            """
+            <div class="row-actions">
+              <form method="post" action="/presupuestos/convertir">
+                <input type="hidden" name="id" value="${q.id}">
+                <button type="submit" class="btn-sm btn-primary">Cargar a caja</button>
+              </form>
+              <a class="btn btn-sm" href="/presupuesto/${q.id}">${icon_printer()}<span>Imprimir</span></a>
+              <form method="post" action="/presupuestos/borrar" data-confirm-title="Eliminar presupuesto" data-confirm="¿Eliminar el presupuesto #${q.id} de ${escape_html(q.customer_name)}?">
+                <input type="hidden" name="id" value="${q.id}">
+                <button type="submit" class="btn-icon xs btn-danger" aria-label="Eliminar presupuesto #${q.id}">${icon_trash()}</button>
+              </form>
+            </div>
+            """
+        } else {
+            "<div class=\"row-actions\"><a class=\"btn btn-sm\" href=\"/presupuesto/${q.id}\">Ver</a><form method=\"post\" action=\"/presupuestos/reabrir\" data-confirm-title=\"Reabrir presupuesto\" data-confirm=\"¿Reabrir el presupuesto #${q.id} para volver a cargarlo a caja?\"><input type=\"hidden\" name=\"id\" value=\"${q.id}\"><button type=\"submit\" class=\"btn btn-xs\">Reabrir</button></form></div>"
+        }
+        rows.push("<tr><td class=\"mono\">#${q.id}</td><td class=\"mono\">${escape_html(q.created_at)}</td><td><strong>${escape_html(q.customer_name)}</strong><div class=\"cell-sub\">${plural(q.items.len(), "ítem", "ítems")} · válido ${plural(q.valid_days, "día", "días")}${escape_html(expiry_note)}${if q.note.is_empty() { "" } else { " · ${escape_html(q.note)}" }}</div></td><td>${escape_html(q.seller)}</td><td>$pill</td><td class=\"right num\"><strong>${fmt_money_html(q.total_cents, cur)}</strong></td><td>$actions</td></tr>")
+    }
+    let table = if n == 0 {
+        "<div class=\"empty\">Todavía no guardaste presupuestos. Armá un carrito en <a href=\"/\">Vender</a> y tocá <strong>Guardar como presupuesto</strong>.</div>"
+    } else if shown == 0 {
+        "<div class=\"empty\">No hay presupuestos en este estado. <a href=\"/presupuestos\">Ver todos</a>.</div>"
+    } else {
+        "<div class=\"table-wrap\"><table class=\"data\" id=\"quotes-table\"><thead><tr><th>#</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th>Estado</th><th class=\"right\">Total</th><th>Acciones</th></tr></thead><tbody>$rows</tbody></table></div>"
+    }
+    let chip_all = "<a class=\"chip${if estado.is_empty() { " active" } else { "" }}\" href=\"/presupuestos\"${if estado.is_empty() { " aria-current=\"true\"" } else { "" }}>Todos ($n)</a>"
+    let chip_open = "<a class=\"chip${if estado == "abiertos" { " active" } else { "" }}\" href=\"/presupuestos?estado=abiertos\"${if estado == "abiertos" { " aria-current=\"true\"" } else { "" }}>Abiertos ($open_cnt)</a>"
+    let chip_exp = "<a class=\"chip${if estado == "vencidos" { " active" } else { "" }}\" href=\"/presupuestos?estado=vencidos\"${if estado == "vencidos" { " aria-current=\"true\"" } else { "" }}>Vencidos ($expired_cnt)</a>"
+    let chip_conv = "<a class=\"chip${if estado == "convertidos" { " active" } else { "" }}\" href=\"/presupuestos?estado=convertidos\"${if estado == "convertidos" { " aria-current=\"true\"" } else { "" }}>Convertidos ($conv_cnt)</a>"
+    let body = """
+    <div class="page-head">
+      <div><h1>Presupuestos</h1><p>Cotizá sin descontar stock ni caja. Convertí cualquier presupuesto abierto en venta en un clic.</p></div>
+      <div class="head-actions"><a href="/" class="btn btn-primary">${icon_plus()}<span>Nuevo en caja</span></a><a href="/exportar/presupuestos.csv" class="btn btn-sm">${icon_download()}<span>Exportar CSV</span></a></div>
+    </div>
+    <div class="metric-strip">
+      <div class="metric-cell"><div class="metric-lbl">Abiertos vigentes</div><div class="metric-val">$open_cnt</div><div class="metric-sub">${fmt_money_html(open_sum, cur)} cotizados</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Vencidos sin convertir</div><div class="metric-val">$expired_cnt</div><div class="metric-sub">${fmt_money_html(expired_sum, cur)} a revisar</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Convertidos en venta</div><div class="metric-val">$conv_cnt</div><div class="metric-sub">${fmt_money_html(conv_sum, cur)} vendidos</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Validez por defecto</div><div class="metric-val">${state.data.config.quote_valid_days}d</div><div class="metric-sub">Editable en Configuración</div></div>
+    </div>
+    <section class="card">
+      <div class="card-head">
+        <h2>Listado</h2>
+        <input type="search" aria-label="Filtrar presupuestos" placeholder="Filtrar cliente, nota o vendedor…" data-filter-table="#quotes-table" data-filter-count="#quotes-cnt" style="width:240px;min-height:32px">
+      </div>
+      <div class="chips">$chip_all$chip_open$chip_exp$chip_conv</div>
+      $table
+    </section>
+    """
+    page_shell(mut state, "Presupuestos", "/presupuestos", body)
+}
+
+/// Comprobante imprimible `/presupuesto/{id}`.
+pub fn render_quote_print(mut state: AppState, qid: u64) -> HttpResponse {
+    let cur = state.data.config.currency
+    let .Some(idx) = find_quote_idx(state.data.quotes, qid) else {
+        return html_response(404, "Not Found", render_error_page(mut state, 404, "Presupuesto no encontrado", "No existe un presupuesto con ese número."))
+    }
+    let q = state.data.quotes[idx]
+    let cfg = state.data.config
+    let lines = ""
+    for i in 0..q.items.len() {
+        let it = q.items[i]
+        let vt = if it.variant.is_empty() { "" } else { " (${escape_html(it.variant)})" }
+        lines.push("<div><div>${escape_html(it.name)}$vt</div><div class=\"receipt-row\"><span>${fmt_qty(it.qty_milli)} ${escape_html(it.unit)} × ${fmt_money(it.unit_price_cents, cur)}</span><span>${fmt_money(it.line_total_cents, cur)}</span></div></div>")
+    }
+    let body = """
+    <div class="receipt-box wa4">
+      <div class="receipt-center">
+        <div style="font-size: 20px; font-weight: 800">${escape_html(cfg.shop_name)}</div>
+        <div class="muted">${escape_html(cfg.tax_id)} · ${escape_html(cfg.address)} · ${escape_html(cfg.phone)}</div>
+        <div style="margin-top: 8px; font-weight: 700; letter-spacing: 0.08em">PRESUPUESTO #${q.id}</div>
+      </div>
+      <hr class="receipt-rule">
+      <div class="receipt-row"><span>Fecha: ${escape_html(q.created_at)}</span><span>Válido por ${plural(q.valid_days, "día", "días")}</span></div>
+      <div>Cliente: <strong>${escape_html(q.customer_name)}</strong> · Atendió: ${escape_html(q.seller)}</div>
+      <hr class="receipt-rule">$lines<hr class="receipt-rule">
+      ${if q.subtotal_cents > 0 { "<div class=\"receipt-row\"><span>Subtotal</span><span>${fmt_money_html(q.subtotal_cents, cur)}</span></div>" } else { "" }}
+      ${if q.discount_pct > 0 { "<div class=\"receipt-row\"><span>Descuento (${q.discount_pct}%)</span><span>−${fmt_money_html(q.discount_cents, cur)}</span></div>" } else { "" }}
+      ${if q.pay_adj_cents != 0 { "<div class=\"receipt-row\"><span>${escape_html(q.pay_adj_label)}</span><span>${escape_html(fmt_signed_money(q.pay_adj_cents, cur))}</span></div>" } else { "" }}
+      ${if q.rounding_cents != 0 { "<div class=\"receipt-row\"><span>Redondeo</span><span>${escape_html(fmt_signed_money(q.rounding_cents, cur))}</span></div>" } else { "" }}
+      <div class="receipt-row receipt-total"><span>TOTAL ESTIMADO</span><span>${fmt_money_html(q.total_cents, cur)}</span></div>
+      ${if q.note.is_empty() { "" } else { "<hr class=\"receipt-rule\"><div>Nota: ${escape_html(q.note)}</div>" }}
+      <hr class="receipt-rule">
+      <div class="receipt-center muted">Precios sujetos a modificación vencido el plazo. Documento interno no fiscal.</div>
+    </div>
+    <div class="head-actions no-print" style="justify-content:center">
+      <a href="/presupuestos" class="btn">Volver</a>
+      <button type="button" class="btn-primary" data-print="1">${icon_printer()}<span>Imprimir / PDF</span><kbd>Ctrl+P</kbd></button>
+      ${if q.status == "abierto" { "<form method=\"post\" action=\"/presupuestos/convertir\" class=\"inline-form\"><input type=\"hidden\" name=\"id\" value=\"${q.id}\"><button type=\"submit\">Cargar a caja</button></form>" } else { "<span class=\"pill pill-ok\">Ya vendido</span>" }}
+    </div>
+    """
+    html_response(200, "OK", page_shell(mut state, "Presupuesto #${q.id}", "/presupuestos", body))
+}
+
+/// Orden de compra imprimible `/compras/orden?proveedor=` con el pedido sugerido (stock en o bajo mínimo).
+pub fn render_purchase_order(mut state: AppState, query: Map<str, str>) -> HttpResponse needs { std.sys.Clock } {
+    let sup_filter = get_param(query, "proveedor")
+    let cur = state.data.config.currency
+    let cfg = state.data.config
+    let today = today_date()
+    let rows = ""
+    let count: u64 = 0
+    let total: u64 = 0
+    for i in 0..state.data.products.len() {
+        let p = state.data.products[i]
+        if !p.active || p.stock_milli > p.min_stock_milli { continue }
+        if !sup_filter.is_empty() && p.supplier != sup_filter { continue }
+        let target = if p.target_stock_milli > p.min_stock_milli { p.target_stock_milli } else { p.min_stock_milli * 2 }
+        let need = if target > p.stock_milli { target - p.stock_milli } else { 1000 }
+        let est = line_total_cents(p.cost_cents, need)
+        count += 1
+        total = sat_add_u64(total, est)
+        rows.push("<tr><td class=\"mono\">${escape_html(p.sku)}</td><td><strong>${escape_html(p.name)}</strong>${if p.variant.is_empty() { "" } else { " · ${escape_html(p.variant)}" }}</td><td class=\"right num\">${fmt_qty(p.stock_milli)}</td><td class=\"right num\" style=\"white-space:nowrap\"><strong>${fmt_qty(need)}</strong> ${escape_html(p.unit)}</td><td class=\"right num\">${fmt_money_html(p.cost_cents, cur)}</td><td class=\"right num\">${fmt_money_html(est, cur)}</td></tr>")
+    }
+    let sup_lbl = if sup_filter.is_empty() { "Todos los proveedores" } else { sup_filter }
+    let doc = ""
+    if count == 0 {
+        doc.push("<div class=\"card empty\">No hay artículos pendientes de reposición para este filtro.</div>")
+    } else {
+        doc.push("<div class=\"receipt-box wa4 order-sheet\">")
+        doc.push("<div class=\"receipt-center\"><div style=\"font-size:20px;font-weight:800\">${escape_html(cfg.shop_name)}</div><div class=\"muted\">${escape_html(cfg.tax_id)} · ${escape_html(cfg.address)} · ${escape_html(cfg.phone)}</div><div style=\"margin-top:8px;font-weight:700;letter-spacing:0.08em\">ORDEN DE COMPRA</div></div>")
+        doc.push("<hr class=\"receipt-rule\">")
+        doc.push("<div class=\"receipt-row\"><span>Fecha: ${escape_html(pretty_date_es(today))}</span><span>Proveedor: <strong>${escape_html(sup_lbl)}</strong></span></div>")
+        doc.push("<div class=\"receipt-row\"><span>Artículos: ${plural(count, "ítem", "ítems")}</span><span>Total estimado: <strong>${fmt_money_html(total, cur)}</strong></span></div>")
+        doc.push("<hr class=\"receipt-rule\">")
+        doc.push("<table class=\"data\"><thead><tr><th>SKU</th><th>Producto</th><th class=\"right\">Stock</th><th class=\"right\">Pedir</th><th class=\"right\">Costo unit.</th><th class=\"right\">Subtotal</th></tr></thead><tbody>$rows</tbody></table>")
+        doc.push("<hr class=\"receipt-rule\">")
+        doc.push("<div class=\"receipt-row receipt-total\"><span>TOTAL ESTIMADO</span><span>${fmt_money_html(total, cur)}</span></div>")
+        doc.push("<div class=\"receipt-center muted\" style=\"margin-top:8px\">Pedido sugerido según stock mínimo y objetivo. Precios de costo vigentes al ${escape_html(today)}. Documento interno no fiscal.</div>")
+        doc.push("</div>")
+    }
+    let body = """
+    <div class="page-head no-print">
+      <div><h1>Orden de compra</h1><p>Pedido sugerido para reponer stock: ${plural(count, "artículo", "artículos")} · ${escape_html(sup_lbl)}.</p></div>
+      <div class="head-actions">
+        <a href="/compras" class="btn">Volver a Compras</a>
+        <a href="/exportar/compras.csv" class="btn">${icon_download()}<span>CSV</span></a>
+        <button type="button" class="btn-primary" data-print="1">${icon_printer()}<span>Imprimir</span><kbd>Ctrl+P</kbd></button>
+      </div>
+    </div>
+    $doc
+    """
+    html_response(200, "OK", page_shell(mut state, "Orden de compra", "/compras", body))
+}
+
+/// Vista `/compras` — reposición sugerida, recepción con costo/egreso de caja, historial y CRUD proveedores.
+pub fn render_purchases(mut state: AppState, query: Map<str, str>) -> str {
+    let sup_filter = match query.get_view("proveedor") {
+        .Some(v) => v.to_owned().trim(),
+        .None => "",
+    }
+    let edit_sup_id = match query.get_view("editar_prov") {
+        .Some(v) => try_parse_u64(v.to_owned()) ?? 0,
+        .None => 0,
+    }
+    let cur = state.data.config.currency
+    let chips = "<a class=\"chip${if sup_filter.is_empty() { " active" } else { "" }}\" href=\"/compras\">Todos</a>"
+    for i in 0..state.data.suppliers.len() {
+        let s = state.data.suppliers[i]
+        let act = if s.name == sup_filter { " active" } else { "" }
+        chips.push("<a class=\"chip$act\" href=\"/compras?proveedor=${url_encode(s.name)}\">${escape_html(s.name)}</a>")
+    }
+    let shift_open = active_shift_id(state.data) > 0
+    let rows = ""
+    let total_est: u64 = 0
+    let count_need: u64 = 0
+    for i in 0..state.data.products.len() {
+        let p = state.data.products[i]
+        if !p.active || p.stock_milli > p.min_stock_milli { continue }
+        if !sup_filter.is_empty() && p.supplier != sup_filter { continue }
+        let target = if p.target_stock_milli > p.min_stock_milli { p.target_stock_milli } else { p.min_stock_milli * 2 }
+        let need = if target > p.stock_milli { target - p.stock_milli } else { 1000 }
+        let est = line_total_cents(p.cost_cents, need)
+        total_est += est
+        count_need += 1
+        rows.push("""
+        <tr>
+          <td class="mono">${escape_html(p.sku)}</td>
+          <td><strong>${escape_html(p.name)}</strong><div class="muted" style="font-size:0.75rem">${escape_html(p.variant)}</div></td>
+          <td>${escape_html(p.supplier)}</td>
+          <td><span class="pill ${if p.stock_milli == 0 { "pill-err" } else { "pill-warn" }}">${fmt_qty(p.stock_milli)} ${escape_html(p.unit)}</span></td>
+          <td class="num"><strong>+${fmt_qty(need)}</strong></td>
+          <td class="right num">${fmt_money(est, cur)}</td>
+          <td>
+            <form method="post" action="/compras/recibir" class="inline-form">
+              <input type="hidden" name="id" value="${p.id}">
+              <input type="hidden" name="qty" value="${fmt_qty(need).replace(",", ".")}">
+              <input type="hidden" name="unit_cost" value="${fmt_money_plain(p.cost_cents)}">
+              <button type="submit" class="btn-sm btn-primary">Recibir</button>
+            </form>
+          </td>
+        </tr>
+        """)
+    }
+    let reorder_table = if count_need == 0 {
+        "<div class=\"empty\">Todo el stock está por encima del mínimo.</div>"
+    } else {
+        "<div class=\"table-wrap\"><table class=\"data\"><thead><tr><th>SKU</th><th>Producto</th><th>Proveedor</th><th>Actual</th><th>Sugerido</th><th class=\"right\">Costo est.</th><th></th></tr></thead><tbody>$rows</tbody></table></div>"
+    }
+    let order_href = if sup_filter.is_empty() { "/compras/orden" } else { "/compras/orden?proveedor=${url_encode(sup_filter)}" }
+    let prod_opts = ""
+    for i in 0..state.data.products.len() {
+        let p = state.data.products[i]
+        if !p.active { continue }
+        prod_opts.push("<option value=\"${p.id}\">${escape_html(p.name)} (${escape_html(p.sku)} · costo ${fmt_money(p.cost_cents, cur)})</option>")
+    }
+    let hist_rows = ""
+    let pn = state.data.purchases.len()
+    let plim = if pn > 15 { 15 } else { pn }
+    for off in 0..plim {
+        let pr = state.data.purchases[pn - 1 - off]
+        let cash_pill = if pr.paid_from_cash { "<span class=\"pill pill-warn\">Caja</span>" } else { "<span class=\"pill\">Externo</span>" }
+        hist_rows.push("<tr><td class=\"mono\">${escape_html(pr.created_at)}</td><td><strong>${escape_html(pr.product_name)}</strong><div class=\"muted\" style=\"font-size:0.76rem\">${escape_html(pr.supplier)}${if pr.note.is_empty() { "" } else { " · ${escape_html(pr.note)}" }}</div></td><td class=\"num\">+${fmt_qty(pr.qty_milli)} ${escape_html(pr.unit)}</td><td>$cash_pill</td><td class=\"right num\">${fmt_money(pr.total_cents, cur)}</td></tr>")
+    }
+    let sup_rows = ""
+    for i in 0..state.data.suppliers.len() {
+        let s = state.data.suppliers[i]
+        sup_rows.push("""
+        <tr>
+          <td><strong>${escape_html(s.name)}</strong><div class="muted" style="font-size:0.76rem">${escape_html(s.note)}</div></td>
+          <td class="mono">${escape_html(s.phone)}<div class="muted">${escape_html(s.email)}</div></td>
+          <td>
+            <div class="row-actions">
+              <a href="/compras?editar_prov=${s.id}" class="btn btn-icon xs" aria-label="Editar ${escape_html(s.name)}">${icon_edit()}</a>
+              <form method="post" action="/proveedores/borrar" data-confirm-title="Quitar proveedor" data-confirm="¿Quitar a ${escape_html(s.name)} de la lista de proveedores?">
+                <input type="hidden" name="id" value="${s.id}">
+                <button type="submit" class="btn-icon xs btn-danger" aria-label="Quitar ${escape_html(s.name)}">${icon_trash()}</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        """)
+    }
+    let edit_sup_idx: Option<u64> = if edit_sup_id > 0 { find_supplier_idx(state.data.suppliers, edit_sup_id) } else { .None }
+    let (sf_title, sf_action, sf_id, sf_name, sf_phone, sf_email, sf_note) = match edit_sup_idx {
+        .Some(idx) => {
+            let s = state.data.suppliers[idx]
+            ("Editar proveedor", "/proveedores/actualizar", "${s.id}", escape_html(s.name), escape_html(s.phone), escape_html(s.email), escape_html(s.note))
+        },
+        .None => ("Agregar proveedor", "/proveedores/guardar", "0", "", "", "", ""),
+    }
+    let body = """
+    <div class="page-head">
+      <div><h1>Compras y proveedores</h1><p>Reposición sugerida, orden de compra imprimible, recepción con actualización de costo y registro opcional de egreso en caja abierta.</p></div>
+      <div class="head-actions">
+        ${if count_need > 0 { "<form method=\"post\" action=\"/compras/recibir-lote\" class=\"inline-form\" data-confirm-title=\"Recibir todo el pedido\" data-confirm=\"¿Ingresar al stock ${plural(count_need, "artículo sugerido", "artículos sugeridos")} (${escape_html(fmt_money(total_est, cur))})?\"><input type=\"hidden\" name=\"proveedor\" value=\"${escape_html(sup_filter)}\">${if shift_open { "<label class=\"check-row\" style=\"margin-right:6px;font-size:0.78rem\"><input type=\"checkbox\" name=\"pay_from_cash\" value=\"1\">Egreso caja</label>" } else { "" }}<button type=\"submit\" class=\"btn-primary btn-sm\">Recibir todo ($count_need)</button></form>" } else { "" }}
+        <a href="$order_href" class="btn btn-sm">${icon_printer()}<span>Orden de compra</span></a>
+        <a href="/exportar/compras.csv" class="btn btn-sm">${icon_download()}<span>Orden CSV</span></a>
+      </div>
+    </div>
+    <div class="metric-strip">
+      <div class="metric-cell"><div class="metric-lbl">Artículos a reponer</div><div class="metric-val">$count_need</div><div class="metric-sub">En o bajo mínimo</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Inversión estimada</div><div class="metric-val">${fmt_money(total_est, cur)}</div><div class="metric-sub">Hasta stock objetivo</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Recepciones registradas</div><div class="metric-val">$pn</div><div class="metric-sub">Con kardex automático</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Proveedores activos</div><div class="metric-val">${state.data.suppliers.len()}</div><div class="metric-sub">${if shift_open { "Egreso en caja disponible" } else { "Caja cerrada" }}</div></div>
+    </div>
+    <div class="two-col" style="margin-bottom:18px">
+      <section class="card">
+        <div class="card-head"><h2>Pedido sugerido</h2></div>
+        <div class="chips">$chips</div>
+        $reorder_table
+      </section>
+      <aside class="card">
+        <div class="card-head"><h2>Recepción manual</h2></div>
+        <form method="post" action="/compras/recibir" class="form-stack">
+          <div class="field"><label for="rc-prod">Producto</label><select id="rc-prod" name="id">$prod_opts</select></div>
+          <div class="field-row">
+            <div class="field"><label for="rc-qty">Cantidad recibida</label><input id="rc-qty" name="qty" type="text" value="10" required></div>
+            <div class="field"><label for="rc-cost">Costo unit. (opcional)</label><input id="rc-cost" name="unit_cost" type="text" placeholder="Mantener actual"></div>
+          </div>
+          <div class="field"><label for="rc-note">Remito / Factura</label><input id="rc-note" name="note" type="text" placeholder="Ej. Remito 0004-1290"></div>
+          <label class="check-row"><input type="checkbox" name="pay_from_cash" value="1"${if shift_open { "" } else { " disabled" }}>Registrar egreso en caja abierta</label>${if shift_open { "" } else { "<span class=\"field-hint\">Caja cerrada: abrí un turno en Caja para registrar egresos.</span>" }}
+          <button type="submit" class="btn-primary"${if prod_opts.is_empty() { " disabled aria-disabled=\"true\"" } else { "" }}>Confirmar ingreso</button>
+        </form>
+      </aside>
+    </div>
+    <div class="two-col">
+      <section class="card">
+        <div class="card-head"><h2>Historial de compras (últimas $plim de $pn)</h2><a href="/exportar/compras-historial.csv" class="btn btn-xs">${icon_download()}<span>CSV</span></a></div>
+        <div class="table-wrap"><table class="data"><thead><tr><th>Fecha</th><th>Producto / Proveedor</th><th>Ingreso</th><th>Pago</th><th class="right">Total</th></tr></thead><tbody>${if hist_rows.is_empty() { "<tr><td colspan=\"5\" class=\"muted\">Sin recepciones registradas todavía.</td></tr>" } else { hist_rows }}</tbody></table></div>
+      </section>
+      <aside class="card">
+        <div class="card-head"><h2>Proveedores</h2><div class="head-actions">${if edit_sup_id > 0 { "<a href=\"/compras\" class=\"btn btn-xs\">Nuevo</a>" } else { "" }}<a href="/exportar/proveedores.csv" class="btn btn-xs">CSV</a></div></div>
+        <div class="table-wrap" style="margin-bottom: 14px"><table class="data"><thead><tr><th>Proveedor</th><th>Contacto</th><th></th></tr></thead><tbody>${if sup_rows.is_empty() { "<tr><td colspan=\"3\" class=\"muted\">Sin proveedores cargados.</td></tr>" } else { sup_rows }}</tbody></table></div>
+        <form method="post" action="$sf_action" class="form-stack" data-validate="1" novalidate>
+          <h3>$sf_title</h3>
+          <input type="hidden" name="id" value="$sf_id">
+          <div class="field"><label for="s-name">Nombre ${req_star()}</label><input id="s-name" name="name" type="text" value="$sf_name" required maxlength="60">${err_span("name")}</div>
+          <div class="field-row">
+            <div class="field"><label for="s-ph">Teléfono</label><input id="s-ph" name="phone" type="tel" value="$sf_phone" maxlength="30" inputmode="tel" autocomplete="tel" data-validate-rule="phone">${err_span("phone")}</div>
+            <div class="field"><label for="s-em">Email</label><input id="s-em" name="email" type="email" value="$sf_email" maxlength="120" autocomplete="email" data-validate-rule="email">${err_span("email")}</div>
+          </div>
+          <div class="field"><label for="s-nt">Nota</label><input id="s-nt" name="note" type="text" value="$sf_note" maxlength="120" placeholder="Días de entrega, mínimo…">${err_span("note")}</div>
+          <button type="submit" class="btn-primary">Guardar proveedor</button>
+        </form>
+      </aside>
+    </div>
+    """
+    page_shell(mut state, "Compras", "/compras", body)
+}
+
+/// Vista imprimible `/productos/etiquetas` — cartelitos / etiquetas de góndola A4.
+pub fn render_labels(mut state: AppState) -> str {
+    let cur = state.data.config.currency
+    let shop = escape_html(state.data.config.shop_name)
+    let cards = ""
+    for i in 0..state.data.products.len() {
+        let p = state.data.products[i]
+        if !p.active { continue }
+        let code = if p.barcode.is_empty() { p.sku.clone() } else { p.barcode.clone() }
+        let bc = code39_svg(code, 40)
+        let bc_html = if bc.is_empty() { "<div class=\"muted\" style=\"font-size:0.72rem\">(SKU no compatible con Code 39)</div>" } else { bc }
+        cards.push("""
+        <div class="price-tag">
+          <div style="font-size:0.76rem;text-transform:uppercase;letter-spacing:0.05em;color:#444">$shop · ${escape_html(p.category)}</div>
+          <div style="font-weight:700;font-size:0.98rem;line-height:1.2">${escape_html(p.name)}</div>
+          <div style="font-size:0.8rem;color:#444">${escape_html(p.variant)}</div>
+          <div class="price-tag-val">${fmt_money_html(p.price_cents, cur)}</div>
+          $bc_html
+          <div class="price-tag-sku">SKU ${escape_html(p.sku)} · x ${escape_html(p.unit)}</div>
+        </div>
+        """)
+    }
+    let body = """
+    <div class="page-head">
+      <div><h1>Etiquetas de góndola</h1><p>Listas para imprimir en hoja A4 (3 columnas) y recortar. Usan el código de barras si está cargado.</p></div>
+      <div class="head-actions">
+        <a href="/productos" class="btn">Volver a Productos</a>
+        <button type="button" class="btn-primary" data-print="1">${icon_printer()}<span>Imprimir A4</span><kbd>Ctrl+P</kbd></button>
+      </div>
+    </div>
+    <div class="label-grid">$cards</div>
+    """
+    page_shell(mut state, "Etiquetas", "/productos", body)
+}
+
+/// Vista `/clientes/{id}` — estado de cuenta imprimible, libro de cuenta corriente, edición y pagos.
+pub fn render_customer_detail(mut state: AppState, cid: u64) -> HttpResponse needs { std.sys.Clock } {
+    let cur = state.data.config.currency
+    let .Some(idx) = find_customer_idx(state.data.customers, cid) else {
+        return html_response(404, "Not Found", render_error_page(mut state, 404, "Cliente no encontrado", "No existe ese cliente."))
+    }
+    let c = state.data.customers[idx]
+    let sales_rows = ""
+    let sn = state.data.sales.len()
+    for off in 0..sn {
+        let s = state.data.sales[sn - 1 - off]
+        if s.customer_id == cid {
+            let is_split = !s.payment2.is_empty() && s.payment2_cents > 0
+            let pay_lbl = sale_payment_label(s)
+            let fiado_note = if !s.voided && is_split && (s.payment == "fiado" || s.payment2 == "fiado") {
+                let fl = if s.payment == "fiado" { s.payment1_cents } else { s.payment2_cents }
+                "<div class=\"cell-sub\">En cuenta: ${fmt_money_html(fl, cur)}</div>"
+            } else {
+                ""
+            }
+            let st = if s.voided { "<span class=\"pill pill-err\">Anulada</span>" } else { "<span class=\"pill\">$pay_lbl</span>" }
+            sales_rows.push("<tr><td class=\"mono\"><a href=\"/ticket/${s.id}\">#${s.id}</a></td><td class=\"mono\">${escape_html(s.created_at)}</td><td>$st$fiado_note</td><td class=\"right num\">${fmt_money_html(s.total_cents, cur)}</td></tr>")
+        }
+    }
+    let pay_rows = ""
+    let pn = state.data.customer_payments.len()
+    for off in 0..pn {
+        let p = state.data.customer_payments[pn - 1 - off]
+        if p.customer_id == cid {
+            let pay_today = p.created_at.starts_with(today_date())
+            let cancel_btn = if pay_today {
+                "<form method=\"post\" action=\"/clientes/pago/anular\" class=\"inline-form\" data-confirm-title=\"Anular cobro\" data-confirm=\"¿Anular este cobro y volver a cargar el saldo del cliente?\"><input type=\"hidden\" name=\"id\" value=\"${p.id}\"><button type=\"submit\" class=\"btn-icon xs btn-danger\" aria-label=\"Anular cobro #${p.id}\">${icon_undo()}</button></form>"
+            } else {
+                ""
+            }
+            pay_rows.push("<tr><td class=\"mono\">${escape_html(p.created_at)}</td><td>${escape_html(PaymentMethod.from_slug(p.method).label())}</td><td>${escape_html(p.note)}</td><td class=\"right num\">${fmt_money_html(p.amount_cents, cur)}</td><td>$cancel_btn</td></tr>")
+        }
+    }
+
+    // Libro de cuenta corriente: cargos por fiado y cobros con saldo corrido
+    let ledger: Vec<LedgerRow> = []
+    for i in 0..state.data.sales.len() {
+        let s = state.data.sales[i]
+        if s.voided || s.customer_id != cid { continue }
+        let fiado_leg: u64 = 0
+        if !s.payment2.is_empty() && s.payment2_cents > 0 {
+            if s.payment == "fiado" { fiado_leg += s.payment1_cents }
+            if s.payment2 == "fiado" { fiado_leg += s.payment2_cents }
+        } else if s.payment == "fiado" {
+            fiado_leg = s.total_cents
+        }
+        if fiado_leg > 0 {
+            ledger.push(LedgerRow { created_at: s.created_at.clone(), concept: "Venta #${s.id} en cuenta corriente", charge_cents: fiado_leg, pay_cents: 0 })
+        }
+    }
+    for i in 0..state.data.customer_payments.len() {
+        let p = state.data.customer_payments[i]
+        if p.customer_id != cid { continue }
+        let note_suffix = if p.note.is_empty() { "" } else { " · ${p.note}" }
+        ledger.push(LedgerRow { created_at: p.created_at.clone(), concept: "Cobro · ${PaymentMethod.from_slug(p.method).label()}$note_suffix", charge_cents: 0, pay_cents: p.amount_cents })
+    }
+    for i in 0..ledger.len() {
+        let best = i
+        for j in i + 1..ledger.len() {
+            if ledger[j].created_at < ledger[best].created_at { best = j }
+        }
+        if best != i {
+            let tmp = LedgerRow { created_at: ledger[i].created_at.clone(), concept: ledger[i].concept.clone(), charge_cents: ledger[i].charge_cents, pay_cents: ledger[i].pay_cents }
+            ledger[i] = LedgerRow { created_at: ledger[best].created_at.clone(), concept: ledger[best].concept.clone(), charge_cents: ledger[best].charge_cents, pay_cents: ledger[best].pay_cents }
+            ledger[best] = tmp
+        }
+    }
+    let ledger_rows = ""
+    let running: i64 = 0
+    for i in 0..ledger.len() {
+        let r = ledger[i]
+        running += r.charge_cents.to_i64() - r.pay_cents.to_i64()
+        let bal_txt = if running < 0 { fmt_signed_money(running, cur) } else { fmt_money(running.to_u64(), cur) }
+        ledger_rows.push("<tr><td class=\"mono\">${escape_html(r.created_at)}</td><td>${escape_html(r.concept)}</td><td class=\"right num\">${if r.charge_cents > 0 { fmt_money_html(r.charge_cents, cur) } else { "—" }}</td><td class=\"right num\">${if r.pay_cents > 0 { fmt_money_html(r.pay_cents, cur) } else { "—" }}</td><td class=\"right num\"><strong>$bal_txt</strong></td></tr>")
+    }
+    let ledger_html = if ledger.is_empty() {
+        "<div class=\"empty\">Sin movimientos de cuenta corriente.</div>"
+    } else {
+        "<div class=\"table-wrap\"><table class=\"data\"><thead><tr><th>Fecha</th><th>Concepto</th><th class=\"right\">Cargo</th><th class=\"right\">Abono</th><th class=\"right\">Saldo</th></tr></thead><tbody>$ledger_rows</tbody></table></div>"
+    }
+
+    let collect_card = if c.balance_cents > 0 {
+        """
+        <section class="card no-print" style="margin-bottom:18px">
+          <div class="card-head"><h2>Registrar cobro de cuenta corriente</h2><form method="post" action="/clientes/pagar" class="inline-form"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="amount" value="${fmt_money_plain(c.balance_cents)}"><input type="hidden" name="method" value="efectivo"><button type="submit" class="btn-sm btn-primary">Cobrar saldo total (${fmt_money_html(c.balance_cents, cur)})</button></form></div>
+          <form method="post" action="/clientes/pagar" class="form-inline" data-validate="1" novalidate>
+            <input type="hidden" name="id" value="${c.id}">
+            <div class="field"><label for="cd-amt">Monto recibido ${req_star()}</label><input id="cd-amt" name="amount" type="text" required inputmode="decimal" data-validate-rule="money" placeholder="Máx. ${escape_html(fmt_money(c.balance_cents, cur))}">${err_span("amount")}</div>
+            <div class="field"><label for="cd-m">Medio</label><select id="cd-m" name="method"><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="debito">Débito</option><option value="credito">Crédito</option><option value="qr">QR / MP</option></select></div>
+            <button type="submit" class="btn-primary">Cobrar</button>
+          </form>
+        </section>
+        """
+    } else {
+        ""
+    }
+    let body = """
+    <div class="page-head">
+      <div><h1>${escape_html(c.name)}</h1><p>${escape_html(c.doc_id)} · ${escape_html(c.phone)} · ${escape_html(c.address)}</p></div>
+      <div class="head-actions no-print">
+        <span class="pill ${if c.balance_cents > 0 { "pill-warn" } else { "pill-ok" }}" style="font-size:0.86rem;padding:5px 11px">Saldo: ${fmt_money_html(c.balance_cents, cur)}</span>
+        <button type="button" class="btn-primary" data-print="1">${icon_printer()}<span>Imprimir estado</span></button>
+        <a href="/clientes" class="btn">Volver</a>
+      </div>
+    </div>
+    $collect_card
+    <section class="card" aria-label="Cuenta corriente" style="margin-bottom:18px">
+      <div class="card-head"><h2>Cuenta corriente · movimientos</h2><span class="pill">${plural(ledger.len(), "movimiento", "movimientos")}</span></div>
+      $ledger_html
+    </section>
+    <div class="two-col even" style="margin-bottom:18px">
+      <section class="card">
+        <div class="card-head"><h2>Compras registradas</h2></div>
+        <div class="table-wrap"><table class="data"><thead><tr><th>Ticket</th><th>Fecha</th><th>Tipo</th><th class="right">Total</th></tr></thead><tbody>${if sales_rows.is_empty() { "<tr><td colspan=\"4\" class=\"muted\">Sin compras todavía.</td></tr>" } else { sales_rows }}</tbody></table></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Pagos recibidos</h2></div>
+        <div class="table-wrap"><table class="data"><thead><tr><th>Fecha</th><th>Medio</th><th>Nota</th><th class="right">Monto</th><th></th></tr></thead><tbody>${if pay_rows.is_empty() { "<tr><td colspan=\"5\" class=\"muted\">Sin pagos registrados.</td></tr>" } else { pay_rows }}</tbody></table></div>
+      </section>
+    </div>
+    <section class="card no-print">
+      <div class="card-head"><h2>Editar datos del cliente</h2></div>
+      <form method="post" action="/clientes/actualizar" class="form-stack" data-validate="1" novalidate>
+        <input type="hidden" name="id" value="${c.id}">
+        <div class="field-row-3">
+          <div class="field"><label for="ec-n">Nombre ${req_star()}</label><input id="ec-n" name="name" type="text" value="${escape_html(c.name)}" required maxlength="80">${err_span("name")}</div>
+          <div class="field"><label for="ec-d">DNI / CUIT</label><input id="ec-d" name="doc_id" type="text" value="${escape_html(c.doc_id)}" maxlength="30">${err_span("doc_id")}</div>
+          <div class="field"><label for="ec-p">Teléfono</label><input id="ec-p" name="phone" type="tel" value="${escape_html(c.phone)}" maxlength="30" inputmode="tel" autocomplete="tel" data-validate-rule="phone">${err_span("phone")}</div>
+        </div>
+        <div class="field-row-3">
+          <div class="field"><label for="ec-a">Dirección</label><input id="ec-a" name="address" type="text" value="${escape_html(c.address)}" maxlength="120">${err_span("address")}</div>
+          <div class="field"><label for="ec-l">Límite de crédito (0 = sin límite)</label><input id="ec-l" name="limit" type="text" value="${fmt_money_plain(c.limit_cents)}" inputmode="decimal" data-validate-rule="money" data-allow-zero="1">${err_span("limit")}</div>
+          <div class="field"><label for="ec-t">Nota</label><input id="ec-t" name="note" type="text" value="${escape_html(c.note)}" maxlength="120">${err_span("note")}</div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap">
+          <button type="submit" class="btn-primary">Guardar cambios</button>
+          ${if c.balance_cents == 0 { "<button type=\"submit\" formaction=\"/clientes/borrar\" formnovalidate class=\"btn-danger\" data-confirm-title=\"Eliminar cliente\" data-confirm=\"¿Eliminar a ${escape_html(c.name)}? Esta acción no se puede deshacer.\">${icon_trash()}<span>Eliminar cliente</span></button>" } else { "<span class=\"muted\" style=\"font-size:0.78rem\">Saldá la deuda antes de eliminar el cliente.</span>" }}
+        </div>
+      </form>
+    </section>
+    """
+    html_response(200, "OK", page_shell(mut state, c.name, "/clientes", body))
+}
+
+/// Vista imprimible `/caja/turno/{id}` — Reporte X (turno abierto) o Reporte Z (cierre definitivo).
+pub fn render_shift_report(mut state: AppState, shift_id: u64) -> HttpResponse {
+    let cur = state.data.config.currency
+    let .Some(idx) = find_shift_idx(state.data.shifts, shift_id) else {
+        return html_response(404, "Not Found", render_error_page(mut state, 404, "Turno no encontrado", "No existe un turno de caja con ese número."))
+    }
+    let sh = copy_shift_record(state.data.shifts[idx])
+    let t = compute_shift_totals(state.data, sh.clone())
+    let sales_cnt = t.sales_count
+    let void_cnt = t.void_count
+    let cfg = state.data.config
+    let title_tag = if sh.open { "REPORTE X — TURNO #${sh.id} (ABIERTO)" } else { "REPORTE Z — CIERRE TURNO #${sh.id}" }
+    let total_sales = t.cash_sales_cents + t.transfer_sales_cents + t.card_sales_cents + t.qr_sales_cents + t.fiado_sales_cents
+    let body = """
+    <div class="receipt-box">
+      <div class="receipt-center">
+        <div style="font-size:16px;font-weight:800">${escape_html(cfg.shop_name)}</div>
+        <div style="font-weight:700;margin-top:4px">$title_tag</div>
+      </div>
+      <hr class="receipt-rule">
+      <div class="receipt-row"><span>Apertura</span><span>${escape_html(sh.opened_at)}</span></div>
+      ${if sh.open { "" } else { "<div class=\"receipt-row\"><span>Cierre</span><span>${escape_html(sh.closed_at)}</span></div>" }}
+      <div class="receipt-row"><span>Ventas válidas</span><span>$sales_cnt</span></div>
+      <div class="receipt-row"><span>Ventas anuladas</span><span>$void_cnt</span></div>
+      <hr class="receipt-rule">
+      <div class="receipt-row"><span>Efectivo ventas</span><span>${fmt_money_html(t.cash_sales_cents, cur)}</span></div>
+      <div class="receipt-row"><span>Transferencias</span><span>${fmt_money_html(t.transfer_sales_cents, cur)}</span></div>
+      <div class="receipt-row"><span>Tarjetas</span><span>${fmt_money_html(t.card_sales_cents, cur)}</span></div>
+      <div class="receipt-row"><span>QR / MP</span><span>${fmt_money_html(t.qr_sales_cents, cur)}</span></div>
+      <div class="receipt-row"><span>Cta. Cte. (Fiado)</span><span>${fmt_money_html(t.fiado_sales_cents, cur)}</span></div>
+      <div class="receipt-row receipt-total"><span>TOTAL VENDIDO</span><span>${fmt_money_html(total_sales, cur)}</span></div>
+      <hr class="receipt-rule">
+      <div class="receipt-row"><span>Fondo inicial</span><span>${fmt_money_html(sh.opening_cents, cur)}</span></div>
+      <div class="receipt-row"><span>Cobros fiado</span><span>+${fmt_money_html(t.debt_collected_cents, cur)}</span></div>
+      <div class="receipt-row"><span>Ingresos manuales</span><span>+${fmt_money_html(t.manual_in_cents, cur)}</span></div>
+      <div class="receipt-row"><span>Egresos / retiros / compras</span><span>−${fmt_money_html(t.manual_out_cents, cur)}</span></div>
+      <div class="receipt-row receipt-total"><span>ESPERADO EN CAJÓN</span><span>${fmt_money_html(t.expected_cash_cents, cur)}</span></div>
+      ${if sh.open { "" } else { "<hr class=\"receipt-rule\"><div class=\"receipt-row\"><span>Efectivo contado</span><span>${fmt_money_html(sh.counted_cents, cur)}</span></div><div class=\"receipt-row receipt-total\"><span>DIFERENCIA</span><span>${escape_html(fmt_signed_money(sh.diff_cents, cur))}</span></div>" }}
+      ${if sh.note.is_empty() { "" } else { "<hr class=\"receipt-rule\"><div>Apertura: ${escape_html(sh.note)}</div>" }}
+      ${if sh.close_note.is_empty() { "" } else { "<div>Cierre: ${escape_html(sh.close_note)}</div>" }}
+      <hr class="receipt-rule">
+      <div class="receipt-center" style="font-size:12.5px">Documento interno de control de caja</div>
+    </div>
+    <div class="head-actions no-print" style="justify-content:center">
+      <a href="/caja" class="btn">Volver a Caja</a>
+      <button type="button" class="btn-primary" data-print="1">${icon_printer()}<span>Imprimir</span><kbd>Ctrl+P</kbd></button>
+    </div>
+    """
+    html_response(200, "OK", page_shell(mut state, "Turno #${sh.id}", "/caja", body))
+}
+
+/// Vista `/config` — configuración del comercio, rubros, respaldos y auditoría en pestañas.
+pub fn render_config(mut state: AppState, query: Map<str, str>) -> str needs { std.sys.Fs } {
+    let cfg = state.data.config
+    let cur = cfg.currency.clone()
+    let tab_raw = get_param(query, "tab")
+    let tab = if tab_raw == "maestros" || tab_raw == "respaldos" || tab_raw == "auditoria" { tab_raw } else { "general" }
+    let edit_cat_id = try_parse_u64(get_param(query, "editar_cat")) ?? 0
+    let edit_sel_id = try_parse_u64(get_param(query, "editar_sel")) ?? 0
+
+    let width_opts = "<option value=\"58mm\"${if cfg.receipt_width == "58mm" { " selected" } else { "" }}>Térmica 58 mm</option><option value=\"80mm\"${if cfg.receipt_width == "80mm" { " selected" } else { "" }}>Térmica 80 mm</option><option value=\"a4\"${if cfg.receipt_width == "a4" { " selected" } else { "" }}>Hoja A4</option>"
+    let round_opts = "<option value=\"0\"${if cfg.rounding_step_pesos == 0 { " selected" } else { "" }}>Sin redondeo</option><option value=\"10\"${if cfg.rounding_step_pesos == 10 { " selected" } else { "" }}>Múltiplo de $10</option><option value=\"50\"${if cfg.rounding_step_pesos == 50 { " selected" } else { "" }}>Múltiplo de $50</option><option value=\"100\"${if cfg.rounding_step_pesos == 100 { " selected" } else { "" }}>Múltiplo de $100</option><option value=\"500\"${if cfg.rounding_step_pesos == 500 { " selected" } else { "" }}>Múltiplo de $500</option><option value=\"1000\"${if cfg.rounding_step_pesos == 1000 { " selected" } else { "" }}>Múltiplo de $1000</option>"
+    let cur_opts = selected_opts(split_csv_trim(cfg.currencies_csv), cfg.currency.clone())
+    let iva_opts = selected_opts(split_csv_trim(cfg.iva_options_csv), "${cfg.tax_rate_pct}")
+    let quote_opts = selected_opts(["7", "15", "30", "60", "90"], "${cfg.quote_valid_days}")
+    let seller_opts = selected_opts(active_sellers(state.data.sellers), cfg.active_seller.clone())
+    let enabled_list = split_csv_trim(cfg.enabled_payments)
+    let def_pay_opts = ""
+    let methods: Vec<PaymentMethod> = [.Efectivo, .Transferencia, .Debito, .Credito, .Qr]
+    for i in 0..methods.len() {
+        let m = methods[i]
+        let sl = m.slug()
+        if enabled_list.contains(sl) {
+            def_pay_opts.push("<option value=\"$sl\"${if cfg.default_payment == sl { " selected" } else { "" }}>${m.label()}</option>")
+        }
+    }
+    let theme_opts = "<option value=\"papel\"${if cfg.theme == "papel" { " selected" } else { "" }}>Papel (claro)</option><option value=\"obsidiana\"${if cfg.theme == "obsidiana" { " selected" } else { "" }}>Obsidiana (oscuro)</option>"
+    let pay_checkboxes = payment_checkboxes(cfg.enabled_payments.clone())
+
+    let tabs: Vec<TabLink> = [
+        TabLink { key: "general", label: "General y rubros", href: "/config" },
+        TabLink { key: "maestros", label: "Datos maestros", href: "/config?tab=maestros" },
+        TabLink { key: "respaldos", label: "Respaldos y datos", href: "/config?tab=respaldos" },
+        TabLink { key: "auditoria", label: "Auditoría", href: "/config?tab=auditoria", badge: "${state.data.audit.len()}" },
+    ]
+    let tabs_html = render_tabs(tabs, tab.clone(), "Secciones de configuración")
+
+    let security_card_html = security_card(state)
+    let tab_content = ""
+    if tab == "respaldos" {
+        let backups = list_backups(state.data_dir)
+        let bk_rows = ""
+        for i in 0..backups.len() {
+            let name = backups[i]
+            let esc_n = escape_html(name)
+            let enc_n = url_encode(name)
+            bk_rows.push("""
+            <tr>
+              <td class="mono">$esc_n</td>
+              <td class="right">
+                <div class="row-actions" style="justify-content:flex-end">
+                  <a href="/config/backup/descargar?file=$enc_n" class="btn btn-icon xs" title="Descargar" aria-label="Descargar $esc_n">${icon_download()}</a>
+                  <form method="post" action="/config/restaurar" class="inline-form" data-confirm-title="Restaurar respaldo" data-confirm="¿Reemplazar la base actual con $esc_n? Se guardará una copia previa automática.">
+                    <input type="hidden" name="file" value="$esc_n">
+                    <button type="submit" class="btn-xs">Restaurar</button>
+                  </form>
+                  <form method="post" action="/config/backup/borrar" class="inline-form" data-confirm-title="Eliminar respaldo" data-confirm="¿Eliminar permanentemente $esc_n?">
+                    <input type="hidden" name="file" value="$esc_n">
+                    <button type="submit" class="btn-icon xs btn-danger" title="Eliminar" aria-label="Eliminar $esc_n">${icon_trash()}</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+            """)
+        }
+        let bk_table = if bk_rows.is_empty() {
+            "<div class=\"empty\" style=\"padding:14px\">Todavía no hay respaldos fechados en <span class=\"mono\">data/backups/</span>.</div>"
+        } else {
+            "<div class=\"table-wrap\"><table class=\"data\"><tbody>$bk_rows</tbody></table></div>"
+        }
+        tab_content = """
+        <div class="two-col even">
+          <section class="card">
+            <div class="card-head"><h2>Respaldos y exportación</h2></div>
+            <p class="muted" style="margin:0 0 12px;font-size:0.84rem">Guardado atómico en <span class="mono">${escape_html(state.data_dir)}/mostrador.json</span> (schema v${state.data.schema_version}). Si el JSON se daña al iniciar se preserva como <span class="mono">mostrador.corrupt-*.json</span>.</p>
+            <div class="form-stack" style="margin-bottom: 16px">
+              <form method="post" action="/config/backup"><button type="submit" class="btn-primary btn-block">${icon_download()}<span>Crear respaldo ahora</span></button></form>
+              <div class="field-row">
+                <a href="/exportar/backup.json" class="btn">Backup JSON</a>
+                <a href="/exportar/ventas.csv" class="btn">Ventas CSV</a>
+              </div>
+              <div class="field-row">
+                <a href="/exportar/stock.csv" class="btn">Stock CSV</a>
+                <a href="/exportar/kardex.csv" class="btn">Kardex CSV</a>
+              </div>
+              <div class="field-row">
+                <a href="/exportar/clientes.csv" class="btn">Clientes CSV</a>
+                <a href="/exportar/proveedores.csv" class="btn">Proveedores CSV</a>
+              </div>
+              <div class="field-row">
+                <a href="/exportar/presupuestos.csv" class="btn">Presupuestos CSV</a>
+                <a href="/exportar/compras-historial.csv" class="btn">Compras CSV</a>
+              </div>
+              <div class="field-row">
+                <a href="/exportar/caja.csv" class="btn">Movimientos de caja CSV</a>
+                <a href="/exportar/auditoria.csv" class="btn">Auditoría CSV</a>
+              </div>
+            </div>
+            <details style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+              <summary style="cursor:pointer;font-weight:600;font-size:0.84rem;display:inline-flex;align-items:center;gap:6px">${icon_upload()}<span>Restaurar desde archivo JSON externo</span></summary>
+              <form method="post" action="/config/restaurar-json" class="form-stack" style="margin-top:10px" data-confirm-title="Restaurar JSON externo" data-confirm="¿Reemplazar la base actual con este JSON? Se guardará un respaldo automático previo.">
+                <input type="file" id="backup-file-input" aria-label="Seleccionar archivo JSON de respaldo" accept=".json,application/json">
+                <textarea id="restore-json-textarea" name="raw_json" required aria-label="Contenido JSON de respaldo" placeholder="O pegá el contenido del respaldo JSON aquí…"></textarea>
+                <button type="submit" class="btn-primary">Validar y restaurar</button>
+              </form>
+            </details>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2>Copias guardadas en disco (${backups.len()})</h2><span class="pill">Rotación máx. 30</span></div>
+            $bk_table
+          </section>
+        </div>
+        """
+    } else if tab == "maestros" {
+        let cat_idxs: Vec<u64> = []
+        for i in 0..state.data.categories.len() { cat_idxs.push(i) }
+        for i in 0..cat_idxs.len() {
+            let best = i
+            for j in i + 1..cat_idxs.len() {
+                let a = state.data.categories[cat_idxs[j]]
+                let b = state.data.categories[cat_idxs[best]]
+                if a.sort_order < b.sort_order || (a.sort_order == b.sort_order && ascii_lower(a.name) < ascii_lower(b.name)) { best = j }
+            }
+            if best != i {
+                let tmp = cat_idxs[i]
+                cat_idxs[i] = cat_idxs[best]
+                cat_idxs[best] = tmp
+            }
+        }
+        let cat_rows = ""
+        for i in 0..cat_idxs.len() {
+            let c = state.data.categories[cat_idxs[i]]
+            let sw = color_swatch_idx(c.color, c.name)
+            let color_lbl = if c.color.is_empty() { "auto" } else { c.color.clone() }
+            let st = if c.active { "<span class=\"pill pill-ok\">Activa</span>" } else { "<span class=\"pill pill-err\">Baja</span>" }
+            let del = if c.active {
+                "<form method=\"post\" action=\"/categorias/borrar\" class=\"inline-form\" data-confirm-title=\"Dar de baja categoría\" data-confirm=\"¿Dar de baja la categoría ${escape_html(c.name)}?\"><input type=\"hidden\" name=\"id\" value=\"${c.id}\"><button type=\"submit\" class=\"btn-icon xs btn-danger\" title=\"Dar de baja\" aria-label=\"Dar de baja ${escape_html(c.name)}\">${icon_trash()}</button></form>"
+            } else {
+                ""
+            }
+            cat_rows.push("<tr><td><span class=\"pill sw-$sw\">$color_lbl</span></td><td><strong>${escape_html(c.name)}</strong></td><td class=\"num\">${c.sort_order}</td><td>$st</td><td class=\"right\"><div class=\"row-actions\" style=\"justify-content:flex-end\"><a href=\"/config?tab=maestros&amp;editar_cat=${c.id}\" class=\"btn btn-icon xs\" title=\"Editar\" aria-label=\"Editar ${escape_html(c.name)}\">${icon_edit()}</a>$del</div></td></tr>")
+        }
+        let ce: Option<Category> = .None
+        if edit_cat_id > 0 {
+            match find_category_idx(state.data.categories, edit_cat_id) {
+                .Some(idx) => {
+                    let c = state.data.categories[idx]
+                    ce = .Some(Category { id: c.id, name: c.name.clone(), color: c.color.clone(), sort_order: c.sort_order, active: c.active })
+                },
+                .None => (),
+            }
+        }
+        let (cat_title, cf_id, cf_name, cf_color, cf_order) = match ce {
+            .Some(c) => ("Editar categoría #${c.id}", "${c.id}", escape_html(c.name), c.color.clone(), "${c.sort_order}"),
+            .None => ("Nueva categoría", "0", "", "", "0"),
+        }
+        let cat_color_opts = color_opts(cf_color)
+
+        let sel_rows = ""
+        for i in 0..state.data.sellers.len() {
+            let s = state.data.sellers[i]
+            let st = if s.active { "<span class=\"pill pill-ok\">Activo</span>" } else { "<span class=\"pill pill-err\">Baja</span>" }
+            let del = if s.active {
+                "<form method=\"post\" action=\"/vendedores/borrar\" class=\"inline-form\" data-confirm-title=\"Dar de baja vendedor\" data-confirm=\"¿Dar de baja al vendedor ${escape_html(s.name)}?\"><input type=\"hidden\" name=\"id\" value=\"${s.id}\"><button type=\"submit\" class=\"btn-icon xs btn-danger\" title=\"Dar de baja\" aria-label=\"Dar de baja ${escape_html(s.name)}\">${icon_trash()}</button></form>"
+            } else {
+                ""
+            }
+            sel_rows.push("<tr><td><strong>${escape_html(s.name)}</strong></td><td>$st</td><td class=\"right\"><div class=\"row-actions\" style=\"justify-content:flex-end\"><a href=\"/config?tab=maestros&amp;editar_sel=${s.id}\" class=\"btn btn-icon xs\" title=\"Editar\" aria-label=\"Editar ${escape_html(s.name)}\">${icon_edit()}</a>$del</div></td></tr>")
+        }
+        let se: Option<Seller> = .None
+        if edit_sel_id > 0 {
+            match find_seller_idx(state.data.sellers, edit_sel_id) {
+                .Some(idx) => {
+                    let s = state.data.sellers[idx]
+                    se = .Some(Seller { id: s.id, name: s.name.clone(), active: s.active })
+                },
+                .None => (),
+            }
+        }
+        let (sel_title, sf_id, sf_name) = match se {
+            .Some(s) => ("Editar vendedor #${s.id}", "${s.id}", escape_html(s.name)),
+            .None => ("Nuevo vendedor", "0", ""),
+        }
+
+        tab_content = """
+        <section class="card form-section">
+          <h2>Categorías</h2>
+          <p class="form-section-desc">Ordená y colorizá las categorías del catálogo. La baja es lógica: no elimina productos ni el historial.</p>
+          <div class="two-col even">
+            <div class="table-wrap"><table class="data"><thead><tr><th>Color</th><th>Nombre</th><th class="right">Orden</th><th>Estado</th><th></th></tr></thead><tbody>${if cat_rows.is_empty() { "<tr><td colspan=\"5\" class=\"muted\">Sin categorías cargadas.</td></tr>" } else { cat_rows }}</tbody></table></div>
+            <form method="post" action="/categorias/guardar" class="form-stack" data-validate="1" novalidate>
+              <h3>$cat_title</h3>
+              <input type="hidden" name="id" value="$cf_id">
+              <div class="form-grid">
+                <div class="field"><label for="ma-cat-name">Nombre ${req_star()}</label><input id="ma-cat-name" name="name" type="text" value="$cf_name" required maxlength="60">${err_span("name")}</div>
+                <div class="field"><label for="ma-cat-color">Color swatch</label><select id="ma-cat-color" name="color">$cat_color_opts</select>${err_span("color")}</div>
+              </div>
+              <div class="field"><label for="ma-cat-order">Orden de muestra</label><input id="ma-cat-order" name="sort_order" type="number" min="0" max="9999" step="1" value="$cf_order" data-validate-rule="int">${err_span("sort_order")}</div>
+              <button type="submit" class="btn-primary">Guardar categoría</button>
+            </form>
+          </div>
+        </section>
+        <section class="card form-section">
+          <h2>Vendedores</h2>
+          <p class="form-section-desc">Se reflejan en el selector global del sidebar y en <span class="mono">config.sellers_csv</span>. La baja es lógica.</p>
+          <div class="two-col even">
+            <div class="table-wrap"><table class="data"><thead><tr><th>Nombre</th><th>Estado</th><th></th></tr></thead><tbody>${if sel_rows.is_empty() { "<tr><td colspan=\"3\" class=\"muted\">Sin vendedores cargados.</td></tr>" } else { sel_rows }}</tbody></table></div>
+            <form method="post" action="/vendedores/guardar" class="form-stack" data-validate="1" novalidate>
+              <h3>$sel_title</h3>
+              <input type="hidden" name="id" value="$sf_id">
+              <div class="field"><label for="ma-sel-name">Nombre ${req_star()}</label><input id="ma-sel-name" name="name" type="text" value="$sf_name" required maxlength="60">${err_span("name")}</div>
+              <button type="submit" class="btn-primary">Guardar vendedor</button>
+            </form>
+          </div>
+        </section>
+        <section class="card form-section">
+          <h2>Listas del sistema</h2>
+          <p class="form-section-desc">Opciones cerradas para unidades, monedas, IVA, descuentos rápidos, montos y conceptos de caja, y medios de pago habilitados.</p>
+          <form method="post" action="/config/listas" class="form-stack" data-validate="1" novalidate>
+            <div class="form-grid">
+              <div class="field"><label for="ma-units">Unidades (CSV) ${req_star()}</label><input id="ma-units" name="units_csv" type="text" value="${escape_html(cfg.units_csv)}" required maxlength="300" data-validate-rule="csv">${err_span("units_csv")}</div>
+              <div class="field"><label for="ma-curr">Monedas (CSV) ${req_star()}</label><input id="ma-curr" name="currencies_csv" type="text" value="${escape_html(cfg.currencies_csv)}" required maxlength="120" data-validate-rule="csv">${err_span("currencies_csv")}</div>
+              <div class="field"><label for="ma-iva">Opciones de IVA (CSV) ${req_star()}</label><input id="ma-iva" name="iva_options_csv" type="text" value="${escape_html(cfg.iva_options_csv)}" required maxlength="120" data-validate-rule="csv">${err_span("iva_options_csv")}</div>
+              <div class="field"><label for="ma-dto">Descuentos rápidos (CSV) ${req_star()}</label><input id="ma-dto" name="discount_presets_csv" type="text" value="${escape_html(cfg.discount_presets_csv)}" required maxlength="160" data-validate-rule="csv">${err_span("discount_presets_csv")}</div>
+              <div class="field"><label for="ma-quick">Montos rápidos de caja (CSV) ${req_star()}</label><input id="ma-quick" name="cash_quick_csv" type="text" value="${escape_html(cfg.cash_quick_csv)}" required maxlength="320" data-validate-rule="csv">${err_span("cash_quick_csv")}</div>
+              <div class="field"><label for="ma-concepts">Conceptos de caja (CSV) ${req_star()}</label><input id="ma-concepts" name="cash_concepts_csv" type="text" value="${escape_html(cfg.cash_concepts_csv)}" required maxlength="400" data-validate-rule="csv">${err_span("cash_concepts_csv")}</div>
+            </div>
+            <div class="field"><label>Medios de pago habilitados ${req_star()}</label><div class="form-grid">$pay_checkboxes</div><span class="field-hint">Seleccioná al menos un medio. El medio por defecto debe estar habilitado.</span>${err_span("enabled_payments")}</div>
+            <button type="submit" class="btn-primary">Guardar listas del sistema</button>
+          </form>
+        </section>
+        $security_card_html
+        """
+    } else if tab == "auditoria" {
+        let audit_rows = ""
+        let an = state.data.audit.len()
+        let lim = if an > 200 { 200 } else { an }
+        for off in 0..lim {
+            let a = state.data.audit[an - 1 - off]
+            audit_rows.push("<tr><td class=\"mono\">${escape_html(a.created_at)}</td><td><span class=\"pill\">${escape_html(a.action)}</span></td><td>${escape_html(a.detail)}</td></tr>")
+        }
+        tab_content = """
+        <section class="card">
+          <div class="card-head">
+            <h2>Registro de auditoría</h2>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <input type="search" aria-label="Filtrar eventos de auditoría" placeholder="Filtrar eventos…" data-filter-table="#audit-table" data-filter-count="#audit-cnt" style="width:220px;min-height:32px">
+              <span class="muted mono" id="audit-cnt" style="font-size:0.76rem">${plural(lim, "evento", "eventos")}</span>
+              <a href="/exportar/auditoria.csv" class="btn btn-xs">${icon_download()}<span>CSV</span></a>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="data" id="audit-table"><thead><tr><th>Fecha</th><th>Acción</th><th>Detalle</th></tr></thead><tbody>${if audit_rows.is_empty() { "<tr><td colspan=\"3\" class=\"muted\">Sin eventos registrados.</td></tr>" } else { audit_rows }}</tbody></table></div>
+        </section>
+        """
+    } else {
+        let low = low_stock_count(state.data)
+        let debt = total_customer_debt(state.data.customers)
+        tab_content = """
+        <section class="preset-section">
+          <div class="preset-section-head"><h2>Plantillas rápidas por rubro</h2><span class="pill">Respalda antes de reemplazar el catálogo</span></div>
+          <div class="preset-grid">
+            <div class="preset-card"><strong>Kiosco / Almacén</strong><span>Bebidas, golosinas, yerba y café con códigos de barras.</span><form method="post" action="/config/preset" data-confirm-title="Cargar rubro Kiosco" data-confirm="Se reemplazará el catálogo actual (se creará backup previo)."><input type="hidden" name="preset" value="kiosco"><button type="submit" class="btn-sm">Cargar rubro</button></form></div>
+            <div class="preset-card"><strong>Indumentaria</strong><span>Remeras, jeans, buzos y accesorios con talles y colores.</span><form method="post" action="/config/preset" data-confirm-title="Cargar rubro Indumentaria" data-confirm="Se reemplazará el catálogo actual (se creará backup previo)."><input type="hidden" name="preset" value="indumentaria"><button type="submit" class="btn-sm">Cargar rubro</button></form></div>
+            <div class="preset-card"><strong>Ferretería</strong><span>Tornillos, cable por metro, pintura y herramientas.</span><form method="post" action="/config/preset" data-confirm-title="Cargar rubro Ferretería" data-confirm="Se reemplazará el catálogo actual (se creará backup previo)."><input type="hidden" name="preset" value="ferreteria"><button type="submit" class="btn-sm">Cargar rubro</button></form></div>
+            <div class="preset-card"><strong>Multi-rubro</strong><span>Combinación variada para operar o probar funciones.</span><form method="post" action="/config/preset" data-confirm-title="Cargar Multi-rubro" data-confirm="Se reemplazará el catálogo actual (se creará backup previo)."><input type="hidden" name="preset" value="mixto"><button type="submit" class="btn-sm">Cargar rubro</button></form></div>
+          </div>
+        </section>
+        <div class="two-col even" style="margin-bottom: 18px">
+          <section class="card">
+            <div class="card-head"><h2>Configuración del comercio</h2><span class="pill pill-warn" id="cfg-dirty-pill" hidden>Cambios sin guardar</span></div>
+            <form method="post" action="/config/guardar" class="form-stack" data-validate="1" novalidate data-dirty-guard="1">
+              <fieldset class="settings-group">
+                <legend>Identidad y contacto</legend>
+                <div class="field-row">
+                  <div class="field"><label for="cfg-name">Nombre del comercio ${req_star()}</label><input id="cfg-name" name="shop_name" type="text" value="${escape_html(cfg.shop_name)}" required maxlength="80" autocomplete="organization">${err_span("shop_name")}</div>
+                  <div class="field"><label for="cfg-tag">Rubro o subtítulo</label><input id="cfg-tag" name="tagline" type="text" value="${escape_html(cfg.tagline)}" maxlength="80" placeholder="Ej. Kiosco, Ferretería…">${err_span("tagline")}</div>
+                </div>
+                <div class="field-row-3">
+                  <div class="field"><label for="cfg-tax">CUIT / ID fiscal</label><input id="cfg-tax" name="tax_id" type="text" value="${escape_html(cfg.tax_id)}" maxlength="40" placeholder="Opcional">${err_span("tax_id")}</div>
+                  <div class="field"><label for="cfg-ph">Teléfono</label><input id="cfg-ph" name="phone" type="tel" inputmode="tel" autocomplete="tel" value="${escape_html(cfg.phone)}" maxlength="30" placeholder="Opcional" data-validate-rule="phone">${err_span("phone")}</div>
+                  <div class="field"><label for="cfg-cur">Símbolo de moneda</label><select id="cfg-cur" name="currency" aria-describedby="cfg-cur-hint">$cur_opts</select><span id="cfg-cur-hint" class="field-hint">Opciones de <a href="/config?tab=maestros">Listas del sistema</a>.</span>${err_span("currency")}</div>
+                </div>
+                <div class="field-row">
+                  <div class="field"><label for="cfg-addr">Dirección</label><input id="cfg-addr" name="address" type="text" value="${escape_html(cfg.address)}" maxlength="120" placeholder="Opcional">${err_span("address")}</div>
+                  <div class="field"><label for="cfg-ci">Instagram / Web / Email</label><input id="cfg-ci" name="contact_info" type="text" value="${escape_html(cfg.contact_info)}" maxlength="120" placeholder="Opcional">${err_span("contact_info")}</div>
+                </div>
+              </fieldset>
+              <fieldset class="settings-group">
+                <legend>Ticket y comprobantes</legend>
+                <div class="field-row-3">
+                  <div class="field"><label for="cfg-w">Formato de ticket</label><select id="cfg-w" name="receipt_width">$width_opts</select>${err_span("receipt_width")}</div>
+                  <div class="field"><label for="cfg-rh">Encabezado del ticket</label><input id="cfg-rh" name="receipt_header" type="text" value="${escape_html(cfg.receipt_header)}" maxlength="120">${err_span("receipt_header")}</div>
+                  <div class="field"><label for="cfg-rf">Pie del ticket</label><input id="cfg-rf" name="receipt_footer" type="text" value="${escape_html(cfg.receipt_footer)}" maxlength="120">${err_span("receipt_footer")}</div>
+                </div>
+                <label class="check-row"><input type="checkbox" name="show_tax_on_ticket" value="1"${if cfg.show_tax_on_ticket { " checked" } else { "" }}>Discriminar el IVA incluido en el ticket</label>
+                <label class="check-row"><input type="checkbox" name="auto_print_ticket" value="1"${if cfg.auto_print_ticket { " checked" } else { "" }}>Abrir la impresión automáticamente al confirmar la venta</label>
+              </fieldset>
+              <fieldset class="settings-group">
+                <legend>Precios, impuestos y redondeo</legend>
+                <div class="field-row-3">
+                  <div class="field"><label for="cfg-mk">Margen sugerido (%)</label><input id="cfg-mk" name="default_markup_pct" type="number" min="0" max="500" step="1" value="${cfg.default_markup_pct}" data-validate-rule="int" aria-describedby="cfg-mk-hint"><span id="cfg-mk-hint" class="field-hint">Para sugerir precio al cargar costo.</span>${err_span("default_markup_pct")}</div>
+                  <div class="field"><label for="cfg-iva">IVA incluido (%)</label><select id="cfg-iva" name="tax_rate_pct" aria-describedby="cfg-iva-hint">$iva_opts</select><span id="cfg-iva-hint" class="field-hint">Opciones de <a href="/config?tab=maestros">Listas del sistema</a>.</span>${err_span("tax_rate_pct")}</div>
+                  <div class="field"><label for="cfg-rnd">Redondeo automático</label><select id="cfg-rnd" name="rounding_step_pesos">$round_opts</select>${err_span("rounding_step_pesos")}</div>
+                </div>
+                <p class="field-hint" style="margin:0">Ajustes automáticos por medio de pago: usar 0 para desactivar.</p>
+                <div class="field-row-3">
+                  <div class="field"><label for="cfg-cd">Descuento en efectivo (%)</label><input id="cfg-cd" name="cash_discount_pct" type="number" min="0" max="100" step="1" value="${cfg.cash_discount_pct}" data-validate-rule="int">${err_span("cash_discount_pct")}</div>
+                  <div class="field"><label for="cfg-td">Descuento transferencia (%)</label><input id="cfg-td" name="transfer_discount_pct" type="number" min="0" max="100" step="1" value="${cfg.transfer_discount_pct}" data-validate-rule="int">${err_span("transfer_discount_pct")}</div>
+                  <div class="field"><label for="cfg-cr">Recargo crédito (%)</label><input id="cfg-cr" name="credit_surcharge_pct" type="number" min="0" max="100" step="1" value="${cfg.credit_surcharge_pct}" data-validate-rule="int">${err_span("credit_surcharge_pct")}</div>
+                </div>
+                <div class="field-row">
+                  <div class="field"><label for="cfg-md">Tope de descuento manual (%)</label><input id="cfg-md" name="max_discount_pct" type="number" min="0" max="100" step="1" value="${cfg.max_discount_pct}" data-validate-rule="int" aria-describedby="cfg-md-hint"><span id="cfg-md-hint" class="field-hint">0–100. Límite permitido en el ticket.</span>${err_span("max_discount_pct")}</div>
+                  <div class="field"><label for="cfg-qd">Validez de presupuestos (días)</label><select id="cfg-qd" name="quote_valid_days" aria-describedby="cfg-qd-hint">$quote_opts</select><span id="cfg-qd-hint" class="field-hint">Días hasta marcar un presupuesto como vencido.</span>${err_span("quote_valid_days")}</div>
+                </div>
+              </fieldset>
+              <fieldset class="settings-group">
+                <legend>Operación de mostrador</legend>
+                <div class="field-row">
+                  <div class="field"><label for="cfg-dp">Medio de pago por defecto</label><select id="cfg-dp" name="default_payment" aria-describedby="cfg-dp-hint">$def_pay_opts</select><span id="cfg-dp-hint" class="field-hint">Cta. Cte. no se ofrece como medio por defecto.</span>${err_span("default_payment")}</div>
+                  <div class="field"><label for="cfg-as">Vendedor activo</label><select id="cfg-as" name="active_seller" aria-describedby="cfg-as-hint">$seller_opts</select><span id="cfg-as-hint" class="field-hint">Gestioná vendedores en <a href="/config?tab=maestros">Datos maestros</a>; el selector del sidebar usa <span class="mono">/config/vendedor</span>.</span>${err_span("active_seller")}</div>
+                </div>
+                <div class="field"><label>Medios de pago habilitados ${req_star()}</label><div class="form-grid">$pay_checkboxes</div><span class="field-hint">Al menos un medio habilitado; editable también en <a href="/config?tab=maestros">Listas del sistema</a>.</span>${err_span("enabled_payments")}</div>
+                <label class="check-row"><input type="checkbox" name="allow_negative_stock" value="1"${if cfg.allow_negative_stock { " checked" } else { "" }}>Permitir vender aunque el stock figure en 0 (stock negativo)</label>
+                <label class="check-row"><input type="checkbox" name="allow_price_override" value="1"${if cfg.allow_price_override { " checked" } else { "" }}>Permitir editar el precio unitario dentro del ticket</label>
+              </fieldset>
+              <fieldset class="settings-group">
+                <legend>Apariencia</legend>
+                <div class="field-row">
+                  <div class="field"><label for="cfg-theme">Tema de la interfaz</label><select id="cfg-theme" name="theme" aria-describedby="cfg-theme-hint">$theme_opts</select><span id="cfg-theme-hint" class="field-hint">También podés cambiarlo desde la barra lateral; se guarda en disco.</span>${err_span("theme")}</div>
+                </div>
+              </fieldset>
+              <div class="form-save-bar">
+                <span class="field-hint" id="cfg-save-hint">Los cambios se aplican al guardar.</span>
+                <button type="submit" class="btn-primary">Guardar configuración</button>
+              </div>
+            </form>
+          </section>
+          <aside class="stack-col">
+            <section class="card">
+              <div class="card-head"><h2>Estado del sistema</h2><span class="pill pill-ok">Local</span></div>
+              <ul class="list-plain">
+                <li class="list-row"><div class="list-main"><strong>Base de datos</strong><span class="muted mono">${escape_html(state.data_dir)}/mostrador.json</span></div><span class="pill">schema v${state.data.schema_version}</span></li>
+                <li class="list-row"><div class="list-main"><strong>Catálogo</strong><span class="muted">Productos activos y stock crítico</span></div><span class="num">${active_products_count(state.data.products)} · $low</span></li>
+                <li class="list-row"><div class="list-main"><strong>Movimientos</strong><span class="muted">Ventas, presupuestos y clientes</span></div><span class="num">${state.data.sales.len()} · ${state.data.quotes.len()} · ${state.data.customers.len()}</span></li>
+                <li class="list-row"><div class="list-main"><strong>Cuentas por cobrar</strong><span class="muted">Saldo total de clientes</span></div><span class="num">${fmt_money_html(debt, cur)}</span></li>
+              </ul>
+            </section>
+            <section class="card">
+              <div class="card-head"><h2>Datos y seguridad</h2></div>
+              <div class="form-stack">
+                <a href="/config?tab=respaldos" class="btn btn-block">${icon_download()}<span>Gestionar respaldos</span></a>
+                <a href="/config?tab=auditoria" class="btn btn-block">${icon_list()}<span>Ver auditoría</span></a>
+                <p class="field-hint" style="margin:0">Cada cierre de caja, cambio de rubro y ajuste masivo de precios guarda un respaldo automático antes de escribir.</p>
+              </div>
+            </section>
+          </aside>
+        </div>
+        """
+    }
+
+    let body = """
+    <div class="page-head">
+      <div><h1>Configuración</h1><p>Reglas automáticas de precios, permisos de mostrador, formato de ticket, rubros, respaldos y auditoría.</p></div>
+    </div>
+    $tabs_html
+    $tab_content
+    """
+    page_shell(mut state, "Configuración", "/config", body)
+}

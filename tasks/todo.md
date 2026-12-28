@@ -1,0 +1,46 @@
+# Lista de Tareas — Mostrador (ArgenPOS Lite Local)
+
+## Fase 0 — Fundación (COMPLETADA)
+- [x] Resguardar prototipo Blood en `legacy/blood-prototype/` y copiar fixture `fixtures/legacy_mostrador_v7.json`
+- [x] Inicializar Git (`main`), `.gitignore`, `AGENTS.md`, `tasks/plan.md` y reglas permanentes
+- [x] Crear logo SVG (`assets/logo-mostrador.svg`) y script generador de iconos Tauri (`scripts/generar-iconos.py`)
+- [x] Configurar `package.json`, `tsconfig.json`, `vite.config.ts`, `vitest.config.ts`, `eslint.config.js` e `index.html`
+- [x] Implementar backend Rust (`src-tauri/`): `error.rs`, `core/{dinero,fecha,validacion}.rs`, `db/{sql/001_esquema_inicial.sql,mod.rs,migraciones.rs,semilla.rs,migracion_legacy.rs}`, `actualizador/mod.rs`, `comandos/mod.rs`, `lib.rs`
+- [x] Implementar frontend base (`src/`): tokens CSS Papel/Obsidiana WCAG 2.2, `lib/{dinero,validacion,tauri}.ts`, `LogoMostrador`, `BannerActualizacion`, `App.tsx`
+- [x] Configurar automatización de docs/changelogs (`cliff.toml`, `scripts/generar-docs.mjs`, docs `.md`) y CI/CD completo (`.github/`)
+- [x] Verificar `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`, `pnpm docs:verificar` y crear commit de Fase 0
+
+### Checkpoint: Fase 0
+- [x] Todos los tests Rust (16/16) y Vitest (10/10) pasan
+- [x] Documentación generada y verificada sin drift
+- [x] Commit limpio en rama `main`
+
+## Fase 1 — Seguridad Real y RBAC Dinámico (PENDIENTE)
+- [ ] Argon2id + sesiones CSPRNG revocables + rate limiting
+- [ ] CRUD de usuarios y roles con matriz granular de permisos
+- [ ] Autorización rápida por PIN de supervisor en caja
+- [ ] Hardening, auditoría con actor y tests negativos de seguridad
+
+## Fase 2 — Core Transaccional (PENDIENTE)
+- [ ] Ventas atómicas con carrito/esperas persistidos en SQLite
+- [ ] Devoluciones parciales prorrateadas sin doble descuento en caja
+- [ ] Pagos N-mixtos dinámicos con vuelto correcto
+- [ ] Caja con arqueo por billetes ARS y cierre ciego
+- [ ] Cuenta corriente bidireccional y presupuestos editables con vencimiento real
+
+## Fase 3 — Catálogo Dinámico, Precios, Promos, Balanzas y Compras (PENDIENTE)
+- [ ] Listas de precios, combos y promociones
+- [ ] Multi-código de barras, variantes y lotes/vencimientos por rubro
+- [ ] Parser EAN-13 balanzas (`20–29`) e interceptor USB HID global
+- [ ] Compras multi-ítem y cuenta corriente de proveedores
+
+## Fase 4 — UX *Operate*, Impresión Profesional y Reportes P&L (PENDIENTE)
+- [ ] Pantallas completas POS/Ventas/Productos/Compras/Clientes/Caja/Reportes/Config
+- [ ] ESC/POS completo (PC858/CP850, USB Spooler Windows + TCP 9100, cajón, QR)
+- [ ] Etiquetas EAN-13 / Code 128 selectivas
+- [ ] Reportes P&L unificados y respaldos programados comprimidos
+
+## Fase 5 — ARCA/AFIP y Cobros Digitales (PENDIENTE)
+- [ ] Certificados X.509, WSAA y WSFEv1 con cola outbox offline
+- [ ] Emisión Factura A/B/C, Notas de Crédito y QR obligatorio
+- [ ] Integración local QR / Mercado Pago

@@ -1,0 +1,56 @@
+# Dependencias y compilaciones
+node_modules/
+.pnpm-store/
+dist/
+dist-ssr/
+coverage/
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Artefactos binarios y paquetes
+*.exe
+*.msi
+*.dll
+*.so
+*.dylib
+*.app
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+*.sig
+
+# Datos locales y bases de datos reales
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.bak
+prints/
+
+# Secretos y llaves privadas (NUNCA versionar)
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+tauri.key*
+
+# Archivos del sistema y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+
+# Memoria local de agentes temporales
+.workbuddy-ai/

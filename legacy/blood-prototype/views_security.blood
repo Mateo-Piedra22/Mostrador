@@ -1,0 +1,197 @@
+namespace mostrador
+
+/// Pantalla de ingreso `/login` cuando la autenticación local está habilitada.
+pub fn render_login(mut state: AppState, query: Map<str, str>) -> str {
+    let (ok_msg, err_msg) = state.take_flashes()
+    let flash = if !err_msg.is_empty() {
+        "<div class=\"flash err\" role=\"alert\">${icon_alert()}<span>${escape_html(err_msg)}</span></div>"
+    } else if !ok_msg.is_empty() {
+        "<div class=\"flash ok\" role=\"status\">${icon_check()}<span>${escape_html(ok_msg)}</span></div>"
+    } else {
+        ""
+    }
+    let back = get_param(query, "volver")
+    let shop = escape_html(state.data.config.shop_name)
+    let tag = escape_html(state.data.config.tagline)
+    """
+    <!doctype html>
+    <html lang="es-AR" data-theme="${state.theme.slug()}">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta name="color-scheme" content="${if state.theme == .Obsidiana { "dark" } else { "light" }}">
+      <title>Ingresar — $shop</title>
+      <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+      <link rel="stylesheet" href="/styles.css">
+    </head>
+    <body data-theme="${state.theme.slug()}" data-currency="${escape_html(state.data.config.currency)}">
+      <main class="login-wrap">
+        <section class="card login-card" aria-label="Ingreso al mostrador">
+          <div class="login-brand"><span class="sb-logo">${icon_pos()}</span><div><strong>$shop</strong><span>$tag</span></div></div>
+          <h1>Ingresar al mostrador</h1>
+          <p class="muted">Ingresá el PIN asignado a tu rol para operar esta terminal local.</p>
+          $flash
+          <form method="post" action="/login" class="form-stack" novalidate data-validate="1">
+            <input type="hidden" name="volver" value="${escape_html(back)}">
+            <div class="field">
+              <label for="login-pin">PIN de acceso <span class="field-required" aria-hidden="true">*</span></label>
+              <input id="login-pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" required autocomplete="off" autofocus placeholder="••••">
+              <span class="field-error" data-error-for="pin"></span>
+            </div>
+            <button type="submit" class="btn-primary btn-block">Ingresar</button>
+          </form>
+        </section>
+      </main>
+    </body>
+    </html>
+    """
+}
+
+/// Formulario `/devolucion/{id}` para devolver una cantidad parcial de los ítems de una venta.
+pub fn render_return_form(mut state: AppState, sale_id: u64) -> HttpResponse {
+    let cur = state.data.config.currency
+    let .Some(idx) = find_sale_idx(state.data.sales, sale_id) else {
+        return html_response(404, "Not Found", render_error_page(mut state, 404, "Venta no encontrada", "No existe una venta con ese número."))
+    }
+    let s = state.data.sales[idx]
+    if s.voided {
+        return html_response(400, "Bad Request", render_error_page(mut state, 400, "Venta anulada", "Una venta anulada no admite devoluciones: ya se restauró el stock."))
+    }
+    let already = returned_total_for_sale(state.data.returns, sale_id)
+    let remaining_refund = if s.total_cents > already { s.total_cents - already } else { 0 }
+    let rows = ""
+    let any_available = false
+    for i in 0..s.items.len() {
+        let it = s.items[i]
+        let ret_qty = returned_qty_for_item(state.data.returns, sale_id, it.product_id, it.name.clone())
+        let max_qty = if it.qty_milli > ret_qty { it.qty_milli - ret_qty } else { 0 }
+        if max_qty > 0 { any_available = true }
+        let max_plain = fmt_qty(max_qty).replace(",", ".")
+        let dis = if max_qty == 0 { " disabled aria-disabled=\"true\"" } else { "" }
+        let chk = if max_qty == 0 { "" } else { " checked" }
+        rows.push("""
+        <tr>
+          <td><label class="check-row"><input type="checkbox" name="sel_$i" value="1"$chk$dis></label></td>
+          <td><strong>${escape_html(it.name)}</strong><div class="cell-sub">${escape_html(it.sku)}${if it.variant.is_empty() { "" } else { " · ${escape_html(it.variant)}" }}</div></td>
+          <td class="right num">${fmt_qty(it.qty_milli)} ${escape_html(it.unit)}</td>
+          <td class="right num">${fmt_qty(ret_qty)} ${escape_html(it.unit)}</td>
+          <td><input type="text" name="qty_$i" value="" placeholder="Máx. $max_plain" inputmode="decimal" data-validate-rule="qty" data-error-for="qty_$i"$dis></td>
+          <td class="right num">${fmt_money_html(it.unit_price_cents, cur)}</td>
+        </tr>
+        """)
+    }
+    let pay_opts = ""
+    let allowed: Vec<str> = split_csv_trim(state.data.config.enabled_payments)
+    let opts: Vec<str> = ["efectivo", "transferencia", "credito", "fiado"]
+    for i in 0..opts.len() {
+        if allowed.contains(opts[i]) {
+            let label = PaymentMethod.from_slug(opts[i]).label()
+            pay_opts.push("<option value=\"${opts[i]}\">${label}</option>")
+        }
+    }
+    let body = """
+    <div class="page-head">
+      <div><h1>Devolución parcial · Ticket #${s.id}</h1><p>Devolvé ítems concretos, con reposición opcional de stock y reembolso por el medio elegido.</p></div>
+      <div class="head-actions"><a href="/ticket/${s.id}" class="btn">Volver al ticket</a></div>
+    </div>
+    <div class="metric-strip">
+      <div class="metric-cell"><div class="metric-lbl">Total del ticket</div><div class="metric-val">${fmt_money_html(s.total_cents, cur)}</div><div class="metric-sub">${escape_html(s.created_at)}</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Ya devuelto</div><div class="metric-val">${fmt_money_html(already, cur)}</div><div class="metric-sub">Acumulado en devoluciones</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Disponible a devolver</div><div class="metric-val">${fmt_money_html(remaining_refund, cur)}</div><div class="metric-sub">Tope de reembolso</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Cliente</div><div class="metric-val" style="font-size:1rem">${escape_html(s.customer_name)}</div><div class="metric-sub">${escape_html(s.seller)}</div></div>
+    </div>
+    <section class="card">
+      <div class="card-head"><h2>Ítems del ticket</h2><span class="pill">${plural(s.items.len(), "ítem", "ítems")}</span></div>
+      ${if any_available { "" } else { "<div class=\"flash err\" role=\"alert\">${icon_alert()}<span>Ya se devolvieron todos los ítems de este ticket.</span></div>" }}
+      <form method="post" action="/ventas/devolucion" class="form-stack" novalidate data-validate="1">
+        <input type="hidden" name="sale_id" value="${s.id}">
+        <div class="table-wrap"><table class="data"><thead><tr><th>Dev.</th><th>Producto</th><th class="right">Vendido</th><th class="right">Devuelto</th><th>Cantidad a devolver</th><th class="right">Precio unit.</th></tr></thead><tbody>$rows</tbody></table></div>
+        <div class="form-grid">
+          <div class="field"><label for="ret-pay">Medio de reembolso <span class="field-required" aria-hidden="true">*</span></label><select id="ret-pay" name="payment">$pay_opts</select><span class="field-hint">En fiado se descuenta de la cuenta corriente del cliente.</span></div>
+          <div class="field"><label for="ret-reason">Motivo <span class="field-required" aria-hidden="true">*</span></label><input id="ret-reason" name="reason" type="text" maxlength="120" required placeholder="Ej. producto defectuoso, error de carga…"><span class="field-error" data-error-for="reason"></span></div>
+        </div>
+        <label class="check-row"><input type="checkbox" name="restock" value="1" checked>Reponer el stock de los productos devueltos (kardex automático)</label>
+        <div class="form-save-bar"><span class="field-hint">El reembolso se calcula automáticamente desde las cantidades y nunca supera el saldo pendiente del ticket.</span><button type="submit" class="btn-primary"${if any_available { "" } else { " disabled aria-disabled=\"true\"" }}>Confirmar devolución</button></div>
+      </form>
+    </section>
+    """
+    html_response(200, "OK", page_shell(mut state, "Devolución de ticket #${s.id}", "/devoluciones", body))
+}
+
+/// Listado `/devoluciones` con KPIs, tabla y exportación CSV.
+pub fn render_returns(mut state: AppState) -> str {
+    let cur = state.data.config.currency
+    let total_refund: u64 = 0
+    let total_cost: u64 = 0
+    let rows = ""
+    let n = state.data.returns.len()
+    for off in 0..n {
+        let r = state.data.returns[n - 1 - off]
+        total_refund = sat_add_u64(total_refund, r.refund_cents)
+        total_cost = sat_add_u64(total_cost, r.cost_cents)
+        let units: u64 = 0
+        for i in 0..r.items.len() { units += r.items[i].qty_milli / 1000 }
+        let kind = if r.restock { "<span class=\"pill pill-ok\">Con reposición</span>" } else { "<span class=\"pill\">Sin reposición</span>" }
+        rows.push("<tr><td class=\"mono\">#${r.id}</td><td class=\"mono\">${escape_html(r.created_at)}</td><td class=\"mono\"><a href=\"/ticket/${r.sale_id}\">#${r.sale_id}</a></td><td>${escape_html(r.customer_name)}</td><td>${escape_html(PaymentMethod.from_slug(r.payment).label())}</td><td>$kind</td><td class=\"right num\">${units}</td><td class=\"right num\"><strong>${fmt_money_html(r.refund_cents, cur)}</strong></td><td>${escape_html(r.reason)}</td></tr>")
+    }
+    let body = """
+    <div class="page-head">
+      <div><h1>Devoluciones</h1><p>Reembolsos parciales o totales con trazabilidad en kardex, caja y cuenta corriente.</p></div>
+      <div class="head-actions"><a href="/ventas" class="btn">Ir a Ventas</a><a href="/exportar/devoluciones.csv" class="btn btn-sm">${icon_download()}<span>Exportar CSV</span></a></div>
+    </div>
+    <div class="metric-strip">
+      <div class="metric-cell"><div class="metric-lbl">Devoluciones</div><div class="metric-val">$n</div><div class="metric-sub">Registradas en el sistema</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Total reembolsado</div><div class="metric-val">${fmt_money_html(total_refund, cur)}</div><div class="metric-sub">Descontado de ventas netas</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Costo devuelto</div><div class="metric-val">${fmt_money_html(total_cost, cur)}</div><div class="metric-sub">Impacto en ganancia bruta</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Margen de devoluciones</div><div class="metric-val">${if total_refund > 0 { "${margin_pct(total_cost, total_refund)}%" } else { "—" }}</div><div class="metric-sub">Sobre el monto reembolsado</div></div>
+    </div>
+    <section class="card">
+      <div class="card-head"><h2>Historial de devoluciones</h2><span class="pill">${plural(n, "registro", "registros")}</span></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>#</th><th>Fecha</th><th>Venta</th><th>Cliente</th><th>Reembolso</th><th>Stock</th><th class="right">Unid.</th><th class="right">Monto</th><th>Motivo</th></tr></thead><tbody>${if rows.is_empty() { "<tr><td colspan=\"9\" class=\"muted\">Todavía no se registraron devoluciones.</td></tr>" } else { rows }}</tbody></table></div>
+    </section>
+    """
+    page_shell(mut state, "Devoluciones", "/devoluciones", body)
+}
+
+/// Tarjeta de seguridad y equipo térmico para la pestaña Datos maestros.
+pub fn security_card(state: AppState) -> str {
+    let cfg = state.data.config
+    let checked = if cfg.auth_enabled { " checked" } else { "" }
+    let ttl_opts = ""
+    let ttls: Vec<u64> = [120, 240, 480, 960]
+    for i in 0..ttls.len() {
+        let sel = if cfg.session_ttl_min == ttls[i] { " selected" } else { "" }
+        ttl_opts.push("<option value=\"${ttls[i]}\"$sel>${ttls[i] / 60} horas</option>")
+    }
+    let admin_set = if cfg.admin_pin_hash.is_empty() { "Sin definir" } else { "Configurado (PBKDF2)" }
+    let cash_set = if cfg.cashier_pin_hash.is_empty() { "Sin definir" } else { "Configurado (PBKDF2)" }
+    """
+    <section class="card" style="margin-top:18px" aria-label="Seguridad y equipo térmico">
+      <div class="card-head"><h2>Seguridad local e impresora térmica</h2><span class="pill">Opcional</span></div>
+      <form method="post" action="/config/seguridad" class="form-stack" novalidate data-validate="1">
+        <fieldset class="settings-group">
+          <legend>Acceso por PIN</legend>
+          <label class="check-row"><input type="checkbox" name="auth_enabled" value="1"$checked>Exigir PIN al iniciar y proteger acciones sensibles (anular ventas, ajustes masivos, cerrar caja, restaurar respaldos, datos maestros)</label>
+          <div class="form-grid">
+            <div class="field"><label for="sec-admin">PIN de administrador (4–12 dígitos, vacío = conservar)</label><input id="sec-admin" name="admin_pin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="new-password" placeholder="Actual: $admin_set"><span class="field-error" data-error-for="admin_pin"></span></div>
+            <div class="field"><label for="sec-cash">PIN de cajero (opcional)</label><input id="sec-cash" name="cashier_pin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="new-password" placeholder="Actual: $cash_set"><span class="field-error" data-error-for="cashier_pin"></span></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="sec-ttl">Duración de la sesión</label><select id="sec-ttl" name="session_ttl_min">$ttl_opts</select></div>
+            <div class="field"><label for="sec-clear">Quitar PIN de cajero</label><label class="check-row" style="min-height:40px"><input type="checkbox" name="clear_cashier" value="1">Desactivar acceso de cajero</label></div>
+          </div>
+          <p class="field-hint" style="margin:0">Los PIN se guardan hasheados con PBKDF2-HMAC-SHA256 (60000 iteraciones) y las sesiones viven solo en memoria: se cierran al reiniciar el programa.</p>
+        </fieldset>
+        <fieldset class="settings-group">
+          <legend>Impresora térmica ESC/POS (TCP/RAW 9100)</legend>
+          <div class="field-row">
+            <div class="field"><label for="sec-host">Host o IP de la impresora (vacío = solo archivo .bin)</label><input id="sec-host" name="thermal_host" type="text" maxlength="60" value="${escape_html(cfg.thermal_host)}" placeholder="Ej. 192.168.1.50"></div>
+            <div class="field"><label for="sec-port">Puerto TCP</label><input id="sec-port" name="thermal_port" type="number" min="1" max="65535" value="${cfg.thermal_port}" data-validate-rule="int" data-error-for="thermal_port"></div>
+          </div>
+          <p class="field-hint" style="margin:0">Cada ticket enviado también se guarda en <span class="mono">data/prints/</span> como respaldo auditable. El botón está en la vista del ticket.</p>
+        </fieldset>
+        <div class="form-save-bar"><span class="field-hint">Los cambios se aplican al guardar.</span><button type="submit" class="btn-primary">Guardar seguridad y equipo</button></div>
+      </form>
+    </section>
+    """
+}

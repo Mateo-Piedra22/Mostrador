@@ -1,0 +1,30 @@
+name: Reporte de error
+description: Informar un fallo, bug o comportamiento inesperado en Mostrador.
+title: "[Error] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Versión de Mostrador
+      placeholder: "Ej.: 0.4.0"
+    validations:
+      required: true
+  - type: textarea
+    id: descripcion
+    attributes:
+      label: ¿Qué pasó?
+      description: Describí claramente el error y los pasos para reproducirlo.
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Comportamiento esperado
+    validations:
+      required: true
+  - type: input
+    id: rubro
+    attributes:
+      label: Rubro / módulo activo (opcional)
+      placeholder: "Ej.: Almacén / Balanzas EAN-13"

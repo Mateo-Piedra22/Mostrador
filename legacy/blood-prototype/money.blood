@@ -1,0 +1,679 @@
+namespace mostrador
+
+const U64_MAX: u64 = 18_446_744_073_709_551_615
+const I64_MAX_U64: u64 = 9_223_372_036_854_775_807
+const MAX_MONEY_WHOLE: u64 = 99_999_999_999
+
+pub fn sat_add_u64(a: u64, b: u64) -> u64 {
+    if U64_MAX - a < b { U64_MAX } else { a + b }
+}
+
+pub fn sat_mul_u64(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 { return 0 }
+    if a > U64_MAX / b { U64_MAX } else { a * b }
+}
+
+/// Aplica `pct` por ciento sobre `amount` redondeando al centavo más cercano (half-up).
+/// Descompone `amount = 100*q + r`: resultado = `q*pct + floor((r*pct + 50)/100)`.
+priv fn mul_pct_u64(amount: u64, pct: u64) -> u64 {
+    let whole = sat_mul_u64(amount / 100, pct)
+    let frac = sat_add_u64(sat_mul_u64(amount % 100, pct), 50) / 100
+    sat_add_u64(whole, frac)
+}
+
+priv fn all_ascii_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+pub fn plural(n: u64, sg: str, pl: str) -> str {
+    if n == 1 { "1 $sg" } else { "$n $pl" }
+}
+
+pub fn sanitize_currency(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(8)
+    let len = raw.len()
+    let written: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= len || written >= 6 { break }
+        let b = raw.byte(i)
+        let seq_len: u64 = if b < 0x80 {
+            1
+        } else if (b & 0xE0) == 0xC0 {
+            2
+        } else if (b & 0xF0) == 0xE0 {
+            3
+        } else if (b & 0xF8) == 0xF0 {
+            4
+        } else {
+            continue(i + 1)
+        }
+        if i + seq_len > len || written + seq_len > 6 { break }
+        if seq_len == 1 && (b < 0x20 || b == 0x7F || b == '<' || b == '>' || b == '"' || b == '\'' || b == '&') {
+            continue(i + 1)
+        }
+        let valid_cont = true
+        for k in 1..seq_len {
+            if (raw.byte(i + k) & 0xC0) != 0x80 { valid_cont = false }
+        }
+        if !valid_cont { continue(i + 1) }
+        for k in 0..seq_len {
+            out.push_byte(raw.byte(i + k))
+        }
+        written += seq_len
+        continue(i + seq_len)
+    }
+    let clean = std.text.from_utf8_lossy(out.view_of()).trim()
+    if clean.is_empty() { "$" } else { clean }
+}
+
+pub fn strip_utf8_bom(raw: str) -> str {
+    if raw.len() >= 3 && raw.byte(0) == 0xEF && raw.byte(1) == 0xBB && raw.byte(2) == 0xBF {
+        let rest: view str = raw[3..]
+        rest.to_owned()
+    } else {
+        raw.clone()
+    }
+}
+
+pub fn join_non_empty(parts: Vec<str>, sep: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        let t = parts[i].trim()
+        if t.is_empty() { continue }
+        if !out.is_empty() { out.push(sep) }
+        out.push(t)
+    }
+    out
+}
+
+pub fn validate_receipt_width(raw: str) -> str {
+    match raw {
+        "58mm" => "58mm",
+        "a4" => "a4",
+        _ => "80mm",
+    }
+}
+
+pub fn validate_rounding_step(step: u64) -> u64 {
+    match step {
+        10 => 10,
+        50 => 50,
+        100 => 100,
+        500 => 500,
+        1000 => 1000,
+        _ => 0,
+    }
+}
+
+/// Calcula el importe con descuento en centavos garantizando que nunca supere el subtotal ni desborde.
+pub fn apply_discount_cents(subtotal_cents: u64, pct: Percent) -> u64
+    ensures { r => r <= subtotal_cents }
+{
+    let disc = mul_pct_u64(subtotal_cents, pct)
+    if disc >= subtotal_cents { 0 } else { subtotal_cents - disc }
+}
+
+/// Redondea centavos al múltiplo comercial de `step_pesos` más cercano sin desbordar `u64`.
+pub fn round_cents(cents: u64, step_pesos: u64) -> u64 {
+    let clean_step = if step_pesos > U64_MAX / 100 { 0 } else { step_pesos }
+    if clean_step == 0 { return cents }
+    let step = clean_step * 100
+    let rem = cents % step
+    if rem >= step / 2 {
+        sat_add_u64(cents, step - rem)
+    } else {
+        cents - rem
+    }
+}
+
+/// Calcula precio sugerido aplicando markup % sobre costo y redondeo comercial.
+pub fn price_from_markup(cost_cents: u64, markup_pct: u64, rounding_pesos: u64) -> u64 {
+    let safe_mk = if markup_pct > 1000 { 1000 } else { markup_pct }
+    let raw = sat_add_u64(cost_cents, mul_pct_u64(cost_cents, safe_mk))
+    let rounded = round_cents(raw, rounding_pesos)
+    if raw > 0 && rounded == 0 { raw } else { rounded }
+}
+
+/// Aplica ajuste porcentual (+ o −) a un precio en forma segura (evita overflow y $0 accidental en subas).
+pub fn adjust_price_cents(price_cents: u64, delta_pct: i64, rounding_pesos: u64) -> u64 {
+    let clamped_pct = if delta_pct < -100 { -100 } else if delta_pct > 500 { 500 } else { delta_pct }
+    if clamped_pct == 0 { return round_cents(price_cents, rounding_pesos) }
+    if clamped_pct < 0 {
+        let abs_p = (-clamped_pct).to_u64()
+        let drop = mul_pct_u64(price_cents, abs_p)
+        let after = if drop >= price_cents { 0 } else { price_cents - drop }
+        round_cents(after, rounding_pesos)
+    } else {
+        let rise = mul_pct_u64(price_cents, clamped_pct.to_u64())
+        let after = sat_add_u64(price_cents, rise)
+        let rounded = round_cents(after, rounding_pesos)
+        if after > 0 && rounded == 0 { after } else { rounded }
+    }
+}
+
+/// Calcula el ajuste automático por medio de pago (descuento efectivo/transf. o recargo crédito).
+pub fn payment_adjustment(cfg: StoreConfig, pay: PaymentMethod, amount_cents: u64) -> (str, i64) {
+    match pay {
+        .Efectivo => {
+            let pct = if cfg.cash_discount_pct > 100 { 100 } else { cfg.cash_discount_pct }
+            if pct > 0 {
+                let d = mul_pct_u64(amount_cents, pct)
+                let clamped = if d > I64_MAX_U64 { I64_MAX_U64 } else { d }
+                ("Dto. Efectivo −$pct%", -(clamped.to_i64()))
+            } else {
+                ("", 0)
+            }
+        },
+        .Transferencia => {
+            let pct = if cfg.transfer_discount_pct > 100 { 100 } else { cfg.transfer_discount_pct }
+            if pct > 0 {
+                let d = mul_pct_u64(amount_cents, pct)
+                let clamped = if d > I64_MAX_U64 { I64_MAX_U64 } else { d }
+                ("Dto. Transf. −$pct%", -(clamped.to_i64()))
+            } else {
+                ("", 0)
+            }
+        },
+        .Credito => {
+            let pct = if cfg.credit_surcharge_pct > 100 { 100 } else { cfg.credit_surcharge_pct }
+            if pct > 0 {
+                let s = mul_pct_u64(amount_cents, pct)
+                let clamped = if s > I64_MAX_U64 { I64_MAX_U64 } else { s }
+                ("Recargo Crédito +$pct%", clamped.to_i64())
+            } else {
+                ("", 0)
+            }
+        },
+        _ => ("", 0),
+    }
+}
+
+/// Calcula el total de línea usando cantidad en milésimas (1000 = 1 u. / 1 kg / 1 m) sin desbordar `u64`.
+pub fn line_total_cents(unit_price_cents: u64, qty_milli: u64) -> u64 {
+    let q = qty_milli / 1000
+    let r = qty_milli % 1000
+    let whole_part = sat_mul_u64(unit_price_cents, q)
+    let frac_whole = sat_mul_u64(unit_price_cents / 1000, r)
+    let frac_rem = (sat_mul_u64(unit_price_cents % 1000, r) + 500) / 1000
+    sat_add_u64(whole_part, sat_add_u64(frac_whole, frac_rem))
+}
+
+/// Calcula el margen comercial sobre el precio de venta evitando overflow en importes grandes.
+pub fn margin_pct(cost_cents: u64, price_cents: u64) -> i64 {
+    if price_cents == 0 { return 0 }
+    if price_cents >= cost_cents {
+        let diff = price_cents - cost_cents
+        let pct_u = if diff > U64_MAX / 100 {
+            sat_mul_u64(diff / price_cents, 100)
+        } else {
+            (diff * 100) / price_cents
+        }
+        let c = if pct_u > 100 { 100 } else { pct_u }
+        c.to_i64()
+    } else {
+        let diff = cost_cents - price_cents
+        let pct_u = if diff > U64_MAX / 100 {
+            sat_mul_u64(diff / price_cents, 100)
+        } else {
+            (diff * 100) / price_cents
+        }
+        let c = if pct_u > 9999 { 9999 } else { pct_u }
+        -(c.to_i64())
+    }
+}
+
+/// Calcula el IVA contenido en un precio final (`total * rate / (100 + rate)`) con guardas de overflow.
+pub fn included_tax_cents(total_cents: u64, rate_pct: u64) -> u64 {
+    let safe_r = if rate_pct > 100 { 100 } else { rate_pct }
+    if safe_r == 0 { return 0 }
+    let denom = 100 + safe_r
+    sat_add_u64(sat_mul_u64(total_cents / denom, safe_r), sat_mul_u64(total_cents % denom, safe_r) / denom)
+}
+
+/// Formatea centavos en estilo rioplatense/español (`$1.250,50`). Usar `fmt_money_html` en HTML/SVG.
+pub fn fmt_money(cents: u64, currency: str) -> str {
+    let whole = cents / 100
+    let frac = cents % 100
+    let digits = "$whole"
+    let n = digits.len()
+    let out = std.bytes.Bytes.with_capacity(n + 8 + currency.len())
+    out.push_str(currency)
+    for i in 0..n {
+        if i > 0 && (n - i) % 3 == 0 {
+            out.push_byte('.')
+        }
+        out.push_byte(digits.byte(i))
+    }
+    out.push_byte(',')
+    if frac < 10 { out.push_byte('0') }
+    out.push_str("$frac")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn fmt_money_html(cents: u64, currency: str) -> str {
+    escape_html(fmt_money(cents, currency))
+}
+
+pub fn fmt_money_plain(cents: u64) -> str {
+    let whole = cents / 100
+    let frac = cents % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    "$whole.$pad$frac"
+}
+
+pub fn fmt_signed_money(cents: i64, currency: str) -> str {
+    if cents < 0 {
+        let mag = (-(cents + 1)).to_u64() + 1
+        "-${fmt_money(mag, currency)}"
+    } else if cents > 0 {
+        "+${fmt_money(cents.to_u64(), currency)}"
+    } else {
+        fmt_money(0, currency)
+    }
+}
+
+pub fn fmt_qty(milli: u64) -> str {
+    let whole = milli / 1000
+    let frac = milli % 1000
+    if frac == 0 { return "$whole" }
+    let frac_str = if frac < 10 {
+        "00$frac"
+    } else if frac < 100 {
+        "0$frac"
+    } else {
+        "$frac"
+    }
+    let end: u64 = 3
+    loop {
+        if end <= 1 { break }
+        if frac_str.byte(end - 1) == '0' {
+            end -= 1
+            continue
+        }
+        break
+    }
+    let trimmed: view str = frac_str[..end]
+    "$whole,${trimmed.to_owned()}"
+}
+
+priv fn valid_thousands_dots(s: str) -> bool {
+    if s.is_empty() || s.starts_with(".") || s.ends_with(".") { return false }
+    let parts = s.split(".")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if !all_ascii_digits(p) { return false }
+        if i == 0 {
+            if p.len() == 0 || p.len() > 3 { return false }
+        } else if p.len() != 3 {
+            return false
+        }
+    }
+    true
+}
+
+/// Parsea dinero estrictamente (evita truncamientos 1000x, basura final y slices UTF-8 inválidos).
+/// Regla para un único punto sin coma (convención es-AR): un punto con exactamente 3 dígitos a la
+/// derecha y 1..3 dígitos a la izquierda es separador de miles (`"1.234"` = $1.234,00 = 123400
+/// centavos), nunca decimales de 3 cifras. Con 1 o 2 dígitos a la derecha el punto es decimal
+/// (`"12.5"` = $12,50). Más de un punto exige agrupación de miles válida (`"1.234.567"`).
+pub fn parse_money_cents(raw: str) -> Option<u64> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let start: u64 = 0
+    loop {
+        if start >= s.len() { return .None }
+        let b = s.byte(start)
+        if b == '$' || b == ' ' {
+            start += 1
+            continue
+        }
+        break
+    }
+    let text_v: view str = s[start..]
+    let text = text_v.to_owned().trim()
+    if text.is_empty() { return .None }
+    let int_part = ""
+    let frac_raw = ""
+    let has_comma = text.contains(",")
+    let has_dot = text.contains(".")
+    if has_comma {
+        match try text.find(",") {
+            .Ok(pos) => {
+                let text_copy = text.clone()
+                let left_v: view str = text[..pos]
+                let right_v: view str = text_copy[pos + 1..]
+                let left = left_v.to_owned()
+                let right = right_v.to_owned()
+                if right.contains(",") || right.contains(".") { return .None }
+                if left.contains(".") {
+                    if !valid_thousands_dots(left) { return .None }
+                    int_part = left.replace(".", "")
+                } else {
+                    int_part = left
+                }
+                frac_raw = right
+            },
+            .Err(_) => return .None,
+        }
+    } else if has_dot {
+        match try text.find(".") {
+            .Ok(pos) => {
+                let text_copy = text.clone()
+                let left_v: view str = text[..pos]
+                let right_v: view str = text_copy[pos + 1..]
+                let left = left_v.to_owned()
+                let right = right_v.to_owned()
+                if right.contains(".") {
+                    if !valid_thousands_dots(text) { return .None }
+                    int_part = text.replace(".", "")
+                } else if right.len() <= 2 {
+                    int_part = left
+                    frac_raw = right
+                } else if right.len() == 3 && !left.is_empty() && left.len() <= 3 && all_ascii_digits(left) && all_ascii_digits(right) {
+                    int_part = "$left$right"
+                } else {
+                    return .None
+                }
+            },
+            .Err(_) => return .None,
+        }
+    } else {
+        int_part = text
+    }
+    if int_part.is_empty() && frac_raw.is_empty() { return .None }
+    if int_part.is_empty() { int_part = "0" }
+    if !all_ascii_digits(int_part) { return .None }
+    if !frac_raw.is_empty() {
+        if frac_raw.len() > 2 || !all_ascii_digits(frac_raw) { return .None }
+    }
+    let whole = try_parse_u64(int_part) ?? return .None
+    if whole > MAX_MONEY_WHOLE { return .None }
+    let frac: u64 = 0
+    if frac_raw.len() == 1 {
+        frac = (try_parse_u64(frac_raw) ?? return .None) * 10
+    } else if frac_raw.len() == 2 {
+        frac = try_parse_u64(frac_raw) ?? return .None
+    }
+    .Some(whole * 100 + frac)
+}
+
+pub fn parse_signed_i64(raw: str) -> Option<i64> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    if s.starts_with("-") {
+        let rest_v: view str = s[1..]
+        let rest = rest_v.to_owned()
+        if !all_ascii_digits(rest) { return .None }
+        let v = try_parse_u64(rest) ?? return .None
+        if v > I64_MAX_U64 { return .None }
+        .Some(-(v.to_i64()))
+    } else if s.starts_with("+") {
+        let rest_v: view str = s[1..]
+        let rest = rest_v.to_owned()
+        if !all_ascii_digits(rest) { return .None }
+        let v = try_parse_u64(rest) ?? return .None
+        if v > I64_MAX_U64 { return .None }
+        .Some(v.to_i64())
+    } else {
+        if !all_ascii_digits(s) { return .None }
+        let v = try_parse_u64(s) ?? return .None
+        if v > I64_MAX_U64 { return .None }
+        .Some(v.to_i64())
+    }
+}
+
+pub fn parse_qty_milli(raw: str) -> Option<u64> {
+    let s = raw.trim().replace(",", ".")
+    if s.is_empty() { return .None }
+    match try s.find(".") {
+        .Ok(pos) => {
+            let s_copy = s.clone()
+            let left_v: view str = s[..pos]
+            let left = left_v.to_owned()
+            let right_v: view str = s_copy[pos + 1..]
+            let right = right_v.to_owned()
+            if right.contains(".") { return .None }
+            if left.is_empty() && right.is_empty() { return .None }
+            if !left.is_empty() && !all_ascii_digits(left) { return .None }
+            if !right.is_empty() && (right.len() > 3 || !all_ascii_digits(right)) { return .None }
+            let whole = if left.is_empty() { 0 } else { try_parse_u64(left) ?? return .None }
+            if whole > 1_000_000 { return .None }
+            let frac: u64 = 0
+            if right.len() == 1 {
+                frac = (try_parse_u64(right) ?? return .None) * 100
+            } else if right.len() == 2 {
+                frac = (try_parse_u64(right) ?? return .None) * 10
+            } else if right.len() == 3 {
+                frac = try_parse_u64(right) ?? return .None
+            }
+            .Some(whole * 1000 + frac)
+        },
+        .Err(_) => {
+            if !all_ascii_digits(s) { return .None }
+            let whole = try_parse_u64(s) ?? return .None
+            if whole > 1_000_000 { return .None }
+            .Some(whole * 1000)
+        },
+    }
+}
+
+/// Escapa CSV y neutraliza inyección de fórmulas (`=`, `+`, `-`, `@`, tab, CR) en Excel/Sheets.
+pub fn csv_escape(raw: str) -> str {
+    let formula_risk = if raw.is_empty() {
+        false
+    } else {
+        let b = raw.byte(0)
+        b == '=' || b == '+' || b == '-' || b == '@' || b == '\t' || b == '\r'
+    }
+    let safe = if formula_risk { "'$raw" } else { raw.clone() }
+    let needs_quote = formula_risk || safe.contains(",") || safe.contains(";") || safe.contains("\"") || safe.contains("\n") || safe.contains("\r")
+    if !needs_quote { return safe }
+    let doubled = safe.replace("\"", "\"\"")
+    "\"$doubled\""
+}
+
+pub fn current_timestamp() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let dt = match try std.time.local(now) {
+        .Ok(d) => d,
+        .Err(_) => std.time.at_offset(now, 0),
+    }
+    let date_s = std.time.format_date(dt.date)
+    let time_s = std.time.format_time(dt.time)
+    let hhmm: view str = if time_s.len() >= 5 { time_s[..5] } else { time_s[..] }
+    "$date_s ${hhmm.to_owned()}"
+}
+
+pub fn backup_stamp() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let dt = std.time.at_offset(now, 0)
+    let date_s = std.time.format_date(dt.date).replace("-", "")
+    let time_raw = std.time.format_time(dt.time).replace(":", "")
+    let t_cut: view str = if time_raw.len() >= 6 { time_raw[..6] } else { time_raw[..] }
+    "$date_s-${t_cut.to_owned()}Z"
+}
+
+pub fn today_date() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let dt = match try std.time.local(now) {
+        .Ok(d) => d,
+        .Err(_) => std.time.at_offset(now, 0),
+    }
+    std.time.format_date(dt.date)
+}
+
+priv fn parse_ymd_days(raw: str) -> Option<u64> {
+    if raw.len() < 10 { return .None }
+    if raw.byte(4) != '-' || raw.byte(7) != '-' { return .None }
+    let y_v: view str = raw[0..4]
+    let m_v: view str = raw[5..7]
+    let d_v: view str = raw[8..10]
+    let ys = y_v.to_owned()
+    let ms = m_v.to_owned()
+    let ds = d_v.to_owned()
+    if !all_ascii_digits(ys) || !all_ascii_digits(ms) || !all_ascii_digits(ds) { return .None }
+    let y = try_parse_u64(ys) ?? return .None
+    let m = try_parse_u64(ms) ?? return .None
+    let d = try_parse_u64(ds) ?? return .None
+    if y < 1 || m < 1 || m > 12 || d < 1 { return .None }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    let max_day = if m == 2 {
+        if leap { 29 } else { 28 }
+    } else if m == 4 || m == 6 || m == 9 || m == 11 {
+        30
+    } else {
+        31
+    }
+    if d > max_day { return .None }
+    let y_adj = if m <= 2 { y - 1 } else { y }
+    let m_adj = if m <= 2 { m + 9 } else { m - 3 }
+    let days = y_adj * 365 + y_adj / 4 - y_adj / 100 + y_adj / 400 + (m_adj * 153 + 2) / 5 + d
+    .Some(days)
+}
+
+pub fn is_quote_expired(created_at: str, valid_days: u64, today: str) -> bool {
+    let c_opt = parse_ymd_days(created_at)
+    let t_opt = parse_ymd_days(today)
+    match (c_opt, t_opt) {
+        (.Some(c_days), .Some(t_days)) => t_days > sat_add_u64(c_days, valid_days),
+        _ => false,
+    }
+}
+
+/// Días civiles desde 1970-01-01 para una fecha `YYYY-MM-DD` (validada). `None` si es inválida.
+pub fn date_to_epoch_days(raw: str) -> Option<i64> {
+    let t = raw.trim()
+    if t.len() != 10 { return .None }
+    match parse_ymd_days(t) {
+        .Some(d) => .Some(d.to_i64() - 719_469),
+        .None => .None,
+    }
+}
+
+priv fn pad4(n: u64) -> str {
+    if n >= 1000 { "$n" } else if n >= 100 { "0$n" } else if n >= 10 { "00$n" } else { "000$n" }
+}
+
+priv fn pad2(n: u64) -> str {
+    if n >= 10 { "$n" } else { "0$n" }
+}
+
+/// Convierte días civiles desde 1970-01-01 a `YYYY-MM-DD` (algoritmo civil-from-days de Hinnant).
+pub fn epoch_days_to_date(z_in: i64) -> str {
+    let zz = z_in + 719_468
+    if zz < 0 { return "1970-01-01" }
+    let z = zz.to_u64()
+    let era = z / 146_097
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365
+    let mut_y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    if m <= 2 { mut_y += 1 }
+    "${pad4(mut_y)}-${pad2(m)}-${pad2(d)}"
+}
+
+/// Suma (o resta) `delta` días a una fecha `YYYY-MM-DD`; si la entrada es inválida la devuelve intacta.
+pub fn date_add_days(ymd: str, delta: i64) -> str {
+    match date_to_epoch_days(ymd) {
+        .Some(z) => {
+            let nz = z + delta
+            if nz < 0 { "1970-01-01" } else { epoch_days_to_date(nz) }
+        },
+        .None => ymd.trim().clone(),
+    }
+}
+
+/// Diferencia en días `a - b` entre dos fechas `YYYY-MM-DD`.
+pub fn date_diff_days(a: str, b: str) -> Option<i64> {
+    match (date_to_epoch_days(a), date_to_epoch_days(b)) {
+        (.Some(za), .Some(zb)) => .Some(za - zb),
+        _ => .None,
+    }
+}
+
+/// Primer día del mes de una fecha `YYYY-MM-DD`.
+pub fn month_start(ymd: str) -> str {
+    match date_to_epoch_days(ymd) {
+        .Some(_) => {
+            let t = ymd.trim()
+            let head: view str = t[..7]
+            "${head.to_owned()}-01"
+        },
+        .None => ymd.trim().clone(),
+    }
+}
+
+/// Nombre del día de la semana en español para `YYYY-MM-DD` (1970-01-01 fue jueves).
+pub fn weekday_es(ymd: str) -> str {
+    let names: Vec<str> = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"]
+    match date_to_epoch_days(ymd) {
+        .Some(z) => {
+            let wd = ((z % 7) + 7 + 4) % 7
+            names[wd.to_u64()].clone()
+        },
+        .None => "",
+    }
+}
+
+pub fn month_name_es(m: u64) -> str {
+    match m {
+        1 => "enero",
+        2 => "febrero",
+        3 => "marzo",
+        4 => "abril",
+        5 => "mayo",
+        6 => "junio",
+        7 => "julio",
+        8 => "agosto",
+        9 => "septiembre",
+        10 => "octubre",
+        11 => "noviembre",
+        12 => "diciembre",
+        _ => "",
+    }
+}
+
+/// Fecha larga legible: `sábado 27 de diciembre de 2026`. Si es inválida devuelve la entrada.
+pub fn pretty_date_es(ymd: str) -> str {
+    match date_to_epoch_days(ymd) {
+        .Some(_) => {
+            let t = ymd.trim()
+            let y_v: view str = t[0..4]
+            let m_v: view str = t[5..7]
+            let d_v: view str = t[8..10]
+            let y = try_parse_u64(y_v.to_owned()) ?? 0
+            let m = try_parse_u64(m_v.to_owned()) ?? 1
+            let d = try_parse_u64(d_v.to_owned()) ?? 1
+            let wd = weekday_es(t)
+            "$wd $d de ${month_name_es(m)} de $y"
+        },
+        .None => ymd.trim().clone(),
+    }
+}
+
+/// `true` si el timestamp `YYYY-MM-DD HH:MM` cae dentro del rango inclusivo (vacío = abierto).
+pub fn date_in_range(ts: str, desde: str, hasta: str) -> bool {
+    let cut = ts.floor_char_boundary(10)
+    let day_v: view str = ts[..cut]
+    let day = day_v.to_owned()
+    if !desde.is_empty() && day < desde { return false }
+    if !hasta.is_empty() && day > hasta { return false }
+    true
+}
+
+/// Recorta texto libre a `max_bytes` (respetando límites UTF-8) y elimina espacios extremos.
+pub fn clamp_text(raw: str, max_bytes: u64) -> str {
+    let t = raw.trim()
+    if t.len() <= max_bytes { return t.clone() }
+    let cut = t.floor_char_boundary(max_bytes)
+    let v: view str = t[..cut]
+    v.to_owned()
+}

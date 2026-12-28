@@ -1,0 +1,148 @@
+namespace mostrador
+
+priv fn resolve_port() -> (u16, bool) needs { std.sys.Env, std.sys.Stdio } {
+    match std.sys.Env.var("MOSTRADOR_PORT") {
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            if trimmed.is_empty() { return (8081, false) }
+            match try_parse_u64(trimmed) {
+                .Some(n) if n >= 1 && n <= 65535 => (n.to_u16(), true),
+                _ => {
+                    let _ = try std.sys.Stdio.write_out("aviso: MOSTRADOR_PORT inválido ('$trimmed'), buscando puerto desde 8081\n")
+                    (8081, false)
+                },
+            }
+        },
+        .None => (8081, false),
+    }
+}
+
+priv fn resolve_data_dir() -> str needs { std.sys.Env, std.sys.Process } {
+    match std.sys.Env.var("MOSTRADOR_DATA_DIR") {
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            if !trimmed.is_empty() { return trimmed }
+        },
+        .None => (),
+    }
+    if (try std.sys.Process.self_path()).ok() is .Some(raw_exe) {
+        let exe_s = raw_exe.trim()
+        if !exe_s.is_empty() {
+            if (try std.path.parent_in(.Windows, exe_s)).ok() is .Some(dir) {
+                if !dir.is_empty() { return std.path.join_in(.Windows, dir, "data") }
+            }
+            let last_sep: i64 = -1
+            for i in 0..exe_s.len() {
+                let b = exe_s.byte(i)
+                if b == '\\' || b == '/' { last_sep = i.to_i64() }
+            }
+            if last_sep > 0 {
+                let dir_v: view str = exe_s[..last_sep.to_u64()]
+                let dir = dir_v.to_owned()
+                if !dir.is_empty() { return std.path.join_in(.Windows, dir, "data") }
+            }
+        }
+    }
+    let argv = std.os.args_bytes()
+    if !argv.is_empty() {
+        let exe_s = std.text.from_utf8_lossy(argv[0].view_of()).trim()
+        if !exe_s.is_empty() && (exe_s.contains("\\") || exe_s.contains("/")) {
+            if (try std.path.parent_in(.Windows, exe_s)).ok() is .Some(dir) {
+                if !dir.is_empty() { return std.path.join_in(.Windows, dir, "data") }
+            }
+        }
+    }
+    "data"
+}
+
+priv fn pause_on_error() needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("MOSTRADOR_NO_PAUSE") is .Some(v) && v.trim() == "1" {
+        return
+    }
+    let _ = try std.sys.Stdio.write_out("\nPresiona Enter para cerrar esta ventana...")
+    let buf = std.bytes.Bytes.with_capacity(64)
+    let _ = try std.sys.Stdio.read_in(mut buf)
+}
+
+priv fn acquire_lock(lock_path: str, port: u16) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Stdio } {
+    let opened: Result<std.os.Fd, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWriteCreate)?)
+    } catch {
+        e => .Err(e),
+    }
+    match opened {
+        .Err(e) => {
+            let _ = try std.sys.Stdio.write_out("error al abrir el bloqueo de instancia (${e.path}: ${e.kind})\n")
+            .None
+        },
+        .Ok(fd) => {
+            let locked: Result<(), std.sys.IoError> = try {
+                std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking)?
+                .Ok(())
+            } catch {
+                e => .Err(e),
+            }
+            match locked {
+                .Ok(_) => .Some(fd),
+                .Err(_) => {
+                    let _ = try std.sys.Stdio.write_out("Mostrador ya está abierto en otra ventana (bloqueo en $lock_path). Cerrá la otra instancia o abrí http://127.0.0.1:$port/ en el navegador.\n")
+                    std.sys.Fs.close_quiet(move fd)
+                    .None
+                },
+            }
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll } {
+    let (port, pinned) = resolve_port()
+    let data_dir = resolve_data_dir()
+    let lock_path = std.path.join_in(.Windows, data_dir, ".mostrador.lock")
+    let prepared = try {
+        std.sys.Fs.make_dir_all(data_dir)?
+        true
+    } catch {
+        e => {
+            let _ = try std.sys.Stdio.write_out("error al preparar el directorio de datos (${e.path}: ${e.kind})\n")
+            false
+        },
+    }
+    if !prepared { return 1 }
+    match acquire_lock(lock_path, port) {
+        .None => 1,
+        .Some(lock_fd) => {
+            defer std.sys.Fs.close_quiet(move lock_fd)
+            let now_ts = current_timestamp()
+            try {
+                let store = load_store(data_dir, now_ts)?
+                let active_p: u64 = 0
+                for i in 0..store.products.len() {
+                    if store.products[i].active { active_p += 1 }
+                }
+                let sid = active_shift_id(store)
+                let state = new_app_state(data_dir, move store, std.sys.Clock.now())
+                let _ = try std.sys.Stdio.write_out("datos=$data_dir | productos_activos=$active_p | turno_activo=$sid\n")
+                match auto_backup_on_start(state) {
+                    .Some(bk) => {
+                        let _ = try std.sys.Stdio.write_out("respaldo automático del día: $bk\n")
+                    },
+                    .None => (),
+                }
+                serve_forever_auto(port, !pinned, mut state)?
+                0
+            } catch {
+                std.sys.IoError { path, kind } => {
+                    let _ = try std.sys.Stdio.write_out("\nerror al iniciar Mostrador (puerto=$port, ruta=$path, tipo=$kind)\n")
+                    let kind_s = ascii_lower("$kind")
+                    if kind_s.contains("in use") || kind_s.contains("inuse") {
+                        let _ = try std.sys.Stdio.write_out("Causa: el puerto ya estaba ocupado por otro programa u otra ventana de Mostrador.\n")
+                    } else if path.contains("mostrador.corrupt-") {
+                        let _ = try std.sys.Stdio.write_out("Causa: el archivo mostrador.json estaba dañado. Se guardó una copia intacta en:\n  $path\nRestaurá un respaldo previo desde data/backups/ como mostrador.json.\n")
+                    }
+                    pause_on_error()
+                    1
+                },
+            }
+        },
+    }
+}

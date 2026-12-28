@@ -1,0 +1,64 @@
+name: Lanzamiento Firmado (Windows NSIS + Actualizador)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    name: Compilar, firmar y publicar release
+    runs-on: windows-latest
+    steps:
+      - name: Obtener historial completo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Configurar toolchain Rust estable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cachear dependencias Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Instalar dependencias frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Verificar documentación y versiones
+        run: pnpm docs:verificar
+
+      - name: Generar notas de versión en español (git-cliff)
+        id: notas
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --latest --strip header
+
+      - name: Compilar instalador Windows NSIS y publicar latest.json
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: __VERSION__
+          releaseName: "Mostrador v__VERSION__"
+          releaseBody: ${{ steps.notas.outputs.content }}
+          releaseDraft: false
+          prerelease: false
+          updaterJsonPreferNsis: true

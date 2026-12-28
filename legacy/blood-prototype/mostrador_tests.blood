@@ -1,0 +1,3043 @@
+namespace mostrador
+
+// --- money, rounding, markup & parsing ---
+
+test "percent, discount, rounding, markup, adjust, and tax" {
+    let p_ok = Percent.check(10)
+    assert match p_ok { .Some(p) => apply_discount_cents(1_000_000, p) == 900_000, .None => false }
+    let p_zero = Percent.check(0)
+    assert match p_zero { .Some(p) => apply_discount_cents(500_000, p) == 500_000, .None => false }
+    assert Percent.check(101).is_none()
+
+    assert round_cents(940_500, 10) == 941_000
+    assert round_cents(123_456, 0) == 123_456
+    assert price_from_markup(100_000, 45, 10) == 145_000
+    assert price_from_markup(100_300, 45, 10) == 145_000
+    assert adjust_price_cents(100_000, 10, 10) == 110_000
+    assert adjust_price_cents(100_000, -10, 10) == 90_000
+    assert adjust_price_cents(100_000, -200, 10) == 0
+    assert included_tax_cents(121_000, 21) == 21_000
+
+    assert line_total_cents(650_000, 1_000) == 650_000
+    assert line_total_cents(1_800_000, 250) == 450_000
+    assert margin_pct(400_000, 500_000) == 20
+    assert margin_pct(0, 500_000) == 100
+    assert margin_pct(500_000, 0) == 0
+
+    let store = seed_store_data("2026-12-27 10:00")
+    let (_, adj_cash) = payment_adjustment(store.config, .Efectivo, 990_000)
+    assert adj_cash == -49_500
+    let (_, adj_credit) = payment_adjustment(store.config, .Credito, 990_000)
+    assert adj_credit == 99_000
+    let (_, adj_debit) = payment_adjustment(store.config, .Debito, 990_000)
+    assert adj_debit == 0
+}
+
+test "formatters, parsers, signed int, and csv escape" {
+    assert fmt_money(125_050, "$") == "$1.250,50"
+    assert fmt_money(0, "$") == "$0,00"
+    assert fmt_signed_money(-125_050, "$") == "-$1.250,50"
+    assert fmt_signed_money(125_050, "$") == "+$1.250,50"
+    assert fmt_qty(1_000) == "1"
+    assert fmt_qty(1_250) == "1,25"
+    assert fmt_qty(250) == "0,25"
+
+    assert match parse_money_cents("1250.50") { .Some(v) => v == 125_050, .None => false }
+    assert match parse_money_cents("$ 1.250,50") { .Some(v) => v == 125_050, .None => false }
+    assert match parse_money_cents("15000") { .Some(v) => v == 1_500_000, .None => false }
+    assert parse_money_cents("abc").is_none()
+    assert match parse_qty_milli("0.250") { .Some(v) => v == 250, .None => false }
+    assert match parse_qty_milli("1,5") { .Some(v) => v == 1_500, .None => false }
+    assert match parse_qty_milli("2") { .Some(v) => v == 2_000, .None => false }
+    assert parse_qty_milli("").is_none()
+    assert match parse_signed_i64("-10") { .Some(v) => v == -10, .None => false }
+    assert match parse_signed_i64("+15") { .Some(v) => v == 15, .None => false }
+    assert match parse_signed_i64("5") { .Some(v) => v == 5, .None => false }
+    assert parse_signed_i64("abc").is_none()
+
+    assert csv_escape("hola") == "hola"
+    assert csv_escape("a,b") == "\"a,b\""
+    assert csv_escape("a\"b") == "\"a\"\"b\""
+}
+
+// --- POS v2: cart, free item, park/resume, quotes, checkout & void ---
+
+test "pos v2 cart, free item, park, resume, quote, checkout, and void" {
+    let store = seed_store_data("2026-12-27 10:00")
+    assert store.products[0].id == 1
+    assert store.products[0].sku == "7790001001"
+    assert store.products[0].price_cents == 650_000
+    assert store.products[0].stock_milli == 24_000
+    assert store.products[6].id == 7
+    assert store.products[6].sku == "GRA-001"
+    assert store.products[6].price_cents == 1_800_000
+    assert store.products[6].stock_milli == 8_250
+    assert store.config.cash_discount_pct == 5
+    assert store.config.credit_surcharge_pct == 10
+    assert store.config.rounding_step_pesos == 10
+    assert store.config.sellers_csv == "Mostrador,Ana,Lucas"
+    assert store.config.active_seller == "Mostrador"
+
+    let state = new_app_state("data", move store, 1_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_scan = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/?q=7790001001",
+                path: "/",
+                query: "q=7790001001",
+                body: "",
+            },
+            1_001,
+        )
+        assert r_scan.status == 303
+        assert r_scan.location == "/"
+
+        let r_weigh = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=7&qty=0.250",
+            },
+            1_002,
+        )
+        assert r_weigh.status == 303
+        assert r_weigh.location == "/"
+
+        let r_free = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/libre",
+                path: "/carrito/libre",
+                query: "",
+                body: "name=Bolsa&price=100&qty=2",
+            },
+            1_003,
+        )
+        assert r_free.status == 303
+        assert r_free.location == "/"
+
+        let r_park = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/aparcar",
+                path: "/carrito/aparcar",
+                query: "",
+                body: "",
+            },
+            1_004,
+        )
+        assert r_park.status == 303
+        assert r_park.location == "/"
+        assert state.parked.len() == 1
+        assert state.cart.len() == 0
+
+        let r_resume = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/retomar",
+                path: "/carrito/retomar",
+                query: "",
+                body: "id=1",
+            },
+            1_005,
+        )
+        assert r_resume.status == 303
+        assert r_resume.location == "/"
+        assert state.cart.len() == 3
+
+        let r_disc = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/descuento",
+                path: "/carrito/descuento",
+                query: "",
+                body: "pct=10",
+            },
+            1_006,
+        )
+        assert r_disc.status == 303
+        assert r_disc.location == "/"
+
+        let r_pay_method = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/pago",
+                path: "/carrito/pago",
+                query: "",
+                body: "payment=efectivo",
+            },
+            1_007,
+        )
+        assert r_pay_method.status == 303
+        assert r_pay_method.location == "/"
+
+        let r_tendered = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/pago-con",
+                path: "/carrito/pago-con",
+                query: "",
+                body: "cents=1500000",
+            },
+            1_008,
+        )
+        assert r_tendered.status == 303
+        assert r_tendered.location == "/"
+
+        let r_quote = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/presupuestos/guardar",
+                path: "/presupuestos/guardar",
+                query: "",
+                body: "customer_id=1&note=Cotizacion",
+            },
+            1_009,
+        )
+        assert r_quote.status == 303
+        assert r_quote.location == "/presupuesto/1"
+        assert state.data.quotes[0].status == "abierto"
+        assert state.data.quotes[0].customer_name == "Panadería La Esquina"
+
+        let r_quote_view = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/presupuesto/1",
+                path: "/presupuesto/1",
+                query: "",
+                body: "",
+            },
+            1_010,
+        )
+        assert r_quote_view.status == 200
+
+        let r_convert = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/presupuestos/convertir",
+                path: "/presupuestos/convertir",
+                query: "",
+                body: "id=1",
+            },
+            1_011,
+        )
+        assert r_convert.status == 303
+        assert r_convert.location == "/"
+        assert state.data.quotes[0].status == "abierto"
+
+        // Re-armar carrito solo con prod 1 (650_000) + 0.250 prod 7 (450_000) = 1_100_000
+        let r_vaciar = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/vaciar",
+                path: "/carrito/vaciar",
+                query: "",
+                body: "",
+            },
+            1_012,
+        )
+        assert r_vaciar.status == 303
+        assert r_vaciar.location == "/"
+        assert state.cart.len() == 0
+
+        let r_q = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/?q=7790001001",
+                path: "/",
+                query: "q=7790001001",
+                body: "",
+            },
+            1_013,
+        )
+        assert r_q.status == 303
+        assert r_q.location == "/"
+        assert state.cart.len() == 1
+
+        let r_add = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=7&qty=0.250",
+            },
+            1_014,
+        )
+        assert r_add.status == 303
+        assert r_add.location == "/"
+        assert state.cart.len() == 2
+
+        let r_disc2 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/descuento",
+                path: "/carrito/descuento",
+                query: "",
+                body: "pct=10",
+            },
+            1_015,
+        )
+        assert r_disc2.status == 303
+        assert r_disc2.location == "/"
+        assert state.cart_discount_pct == 10
+
+        let r_pay2 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/pago",
+                path: "/carrito/pago",
+                query: "",
+                body: "payment=efectivo",
+            },
+            1_016,
+        )
+        assert r_pay2.status == 303
+        assert r_pay2.location == "/"
+
+        // El presupuesto sigue "abierto" tras convertir; se vincula al carrito y se marca
+        // "convertido" recién al confirmar la venta. Vaciar el carrito suelta ese vínculo,
+        // así que recargamos el presupuesto y quitamos el ítem libre para dejar el mismo total.
+        let r_convert2 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/presupuestos/convertir",
+                path: "/presupuestos/convertir",
+                query: "",
+                body: "id=1",
+            },
+            1_0161,
+        )
+        assert r_convert2.status == 303
+        assert r_convert2.location == "/"
+        assert state.data.quotes[0].status == "abierto"
+        assert state.cart.len() == 3
+        assert state.cart_source_quote_id == 1
+
+        let r_drop_free = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/quitar",
+                path: "/carrito/quitar",
+                query: "",
+                body: "idx=2",
+            },
+            1_0162,
+        )
+        assert r_drop_free.status == 303
+        assert r_drop_free.location == "/"
+        assert state.cart.len() == 2
+
+        let r_sale = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/confirmar",
+                path: "/venta/confirmar",
+                query: "",
+                body: "customer_id=0&tendered=15000&note=Ok",
+            },
+            1_017,
+        )
+        assert r_sale.status == 303
+        assert r_sale.location == "/ticket/1"
+        assert state.data.quotes[0].status == "convertido"
+        // 1_100_000 -> -10% = 990_000 -> -5% efectivo = 940_500 -> redondeado a $10 = 941_000
+        assert state.data.sales[0].total_cents == 941_000
+        assert state.data.sales[0].change_cents == 559_000
+        assert state.data.products[0].stock_milli == 23_000
+        assert state.data.products[6].stock_milli == 8_000
+
+        let r_tkt = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/ticket/1",
+                path: "/ticket/1",
+                query: "",
+                body: "",
+            },
+            1_018,
+        )
+        assert r_tkt.status == 200
+        assert r_tkt.body.contains("$9.410,00")
+        assert r_tkt.body.contains("$5.590,00")
+
+        let r_void = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/anular",
+                path: "/venta/anular",
+                query: "",
+                body: "id=1",
+            },
+            1_019,
+        )
+        assert r_void.status == 303
+        assert r_void.location == "/ticket/1"
+        assert state.data.sales[0].voided
+        assert state.data.products[0].stock_milli == 24_000
+        assert state.data.products[6].stock_milli == 8_250
+    }
+}
+
+// --- catalog, purchasing, customers, shift & config ---
+
+test "bulk adjust, csv import, receive stock, customer payment, shift close, and config" {
+    let store = seed_store_data("2026-12-27 10:00")
+    assert store.customers[0].id == 1
+    assert store.customers[0].balance_cents == 1_250_000
+    assert store.customers[0].limit_cents == 10_000_000
+    assert store.shifts[0].id == 1
+    assert store.shifts[0].opening_cents == 5_000_000
+    assert store.shifts[0].open
+
+    let state = new_app_state("data", move store, 2_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_adj = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/ajuste-masivo",
+                path: "/productos/ajuste-masivo",
+                query: "",
+                body: "category=&delta_pct=10",
+            },
+            2_001,
+        )
+        assert r_adj.status == 303
+        assert r_adj.location == "/productos"
+        // +10% con redondeo a $10 (1000 centavos): 650_000 -> 715_000, 480_000 -> 528_000,
+        // 95_000 -> 104_500 -> half-up 105_000. El respaldo previo queda en data/backups/.
+        assert state.data.products[0].price_cents == 715_000
+        assert state.data.products[1].price_cents == 528_000
+        assert state.data.products[3].price_cents == 105_000
+        assert list_backups("data").len() == 1
+
+        let r_imp = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/importar",
+                path: "/productos/importar",
+                query: "",
+                body: "csv=CSV-1%3BItem%20Excel%3BV%3BCat%3BProv%3Bu.%3B100%3B200%3B5",
+            },
+            2_002,
+        )
+        assert r_imp.status == 303
+        assert r_imp.location == "/productos"
+        assert state.data.products.len() == 9
+        assert state.data.products[8].sku == "CSV-1"
+        assert state.data.products[8].active
+        assert state.data.products[8].name == "Item Excel"
+        assert state.data.products[8].category == "Cat"
+        assert state.data.products[8].supplier == "Prov"
+        assert state.data.products[8].price_cents == 20_000
+        assert state.data.products[8].cost_cents == 10_000
+        assert state.data.products[8].stock_milli == 5_000
+        assert state.data.purchases.len() == 0
+        let imp_mov = state.data.stock_movements[state.data.stock_movements.len() - 1]
+        assert imp_mov.kind == "importacion"
+        assert imp_mov.sku == "CSV-1"
+        assert imp_mov.qty_delta_milli == 5_000
+        assert imp_mov.stock_after_milli == 5_000
+        assert imp_mov.ref_id == 9
+
+        let r_recv = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/compras/recibir",
+                path: "/compras/recibir",
+                query: "",
+                body: "id=8&qty=10",
+            },
+            2_003,
+        )
+        assert r_recv.status == 303
+        assert r_recv.location == "/compras"
+        assert state.data.products[7].stock_milli == 10_000
+        assert state.data.purchases.len() == 1
+        assert state.data.purchases[0].product_id == 8
+        assert state.data.purchases[0].qty_milli == 10_000
+        assert state.data.purchases[0].total_cents == 500_000
+        let recv_mov = state.data.stock_movements[state.data.stock_movements.len() - 1]
+        assert recv_mov.kind == "compra"
+        assert recv_mov.product_id == 8
+        assert recv_mov.stock_after_milli == 10_000
+        assert recv_mov.ref_id == state.data.purchases[0].id
+
+        let r_pay = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/clientes/pagar",
+                path: "/clientes/pagar",
+                query: "",
+                body: "id=1&amount=5000",
+            },
+            2_004,
+        )
+        assert r_pay.status == 303
+        assert r_pay.location == "/clientes"
+        assert state.data.customers[0].balance_cents == 750_000
+        assert state.data.movements[state.data.movements.len() - 1].kind == "cobro_fiado"
+
+        let r_close = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/caja/cerrar",
+                path: "/caja/cerrar",
+                query: "",
+                body: "counted=5000",
+            },
+            2_005,
+        )
+        assert r_close.status == 303
+        assert r_close.location == "/caja/turno/1"
+        assert !state.data.shifts[0].open
+        assert state.data.shifts[0].diff_cents == -5_000_000
+
+        // Validación estricta: fuera de rango se rechaza sin mutar la configuración
+        let r_cfg_bad = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/guardar",
+                path: "/config/guardar",
+                query: "",
+                body: "shop_name=Mostrador&cash_discount_pct=150",
+            },
+            2_006,
+        )
+        assert r_cfg_bad.status == 303
+        assert state.data.config.cash_discount_pct == 5
+        assert state.flash_err.contains("Descuento en efectivo")
+
+        // Guardado válido
+        let r_cfg = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/guardar",
+                path: "/config/guardar",
+                query: "",
+                body: "shop_name=Mostrador&cash_discount_pct=10&credit_surcharge_pct=15",
+            },
+            2_007,
+        )
+        assert r_cfg.status == 303
+        assert state.data.config.cash_discount_pct == 10
+        assert state.data.config.credit_surcharge_pct == 15
+
+        // CRUD de vendedores sincroniza sellers_csv y el vendedor activo
+        let r_sel = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/vendedores/guardar",
+                path: "/vendedores/guardar",
+                query: "",
+                body: "id=0&name=Luis",
+            },
+            2_008,
+        )
+        assert r_sel.status == 303
+        assert state.data.config.sellers_csv.contains("Luis")
+        let r_active = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/vendedor",
+                path: "/config/vendedor",
+                query: "",
+                body: "seller=Luis",
+            },
+            2_009,
+        )
+        assert r_active.status == 303
+        assert state.data.config.active_seller == "Luis"
+
+        let r_preset = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/preset",
+                path: "/config/preset",
+                query: "",
+                body: "preset=indumentaria",
+            },
+            2_007,
+        )
+        assert r_preset.status == 303
+        assert r_preset.location == "/productos"
+        assert state.data.config.trade_preset == "indumentaria"
+        assert state.data.products.len() == 15
+        assert !state.data.products[0].active
+        let active_count: u64 = 0
+        let active_skus: Vec<str> = []
+        for i in 0..state.data.products.len() {
+            if state.data.products[i].active {
+                active_count += 1
+                active_skus.push(state.data.products[i].sku.clone())
+            }
+        }
+        assert active_count == 6
+        assert active_skus.contains("REM-N-M")
+        assert active_skus.contains("REM-B-L")
+        assert active_skus.contains("JEA-A-40")
+        assert active_skus.contains("BUZ-G-XL")
+        assert active_skus.contains("MED-001")
+        assert active_skus.contains("CIN-C-95")
+        assert list_backups("data").len() >= 2
+    }
+}
+
+// --- routes, exports, xss, template sanity & error codes ---
+
+test "v2 routes, print css, xss escaping, no raw interpolation, and error codes" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 3_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let paths: Vec<str> = [
+            "/",
+            "/presupuestos",
+            "/productos",
+            "/productos/etiquetas",
+            "/compras",
+            "/clientes",
+            "/clientes/1",
+            "/caja",
+            "/reportes",
+            "/config",
+            "/api/resumen",
+            "/exportar/ventas.csv",
+            "/exportar/stock.csv",
+            "/exportar/compras.csv",
+            "/exportar/backup.json",
+            "/styles.css",
+            "/favicon.svg",
+        ]
+        for i in 0..paths.len() {
+            let p = paths[i]
+            let resp = handle_request(
+                mut state,
+                HttpRequest {
+                    method: "GET",
+                    raw_target: p.clone(),
+                    path: p.clone(),
+                    query: "",
+                    body: "",
+                },
+                3_001,
+            )
+            assert resp.status == 200
+        }
+
+        let r_rep_hoy = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/reportes?periodo=hoy",
+                path: "/reportes",
+                query: "periodo=hoy",
+                body: "",
+            },
+            3_002,
+        )
+        assert r_rep_hoy.status == 200
+
+        let r_css = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/styles.css",
+                path: "/styles.css",
+                query: "",
+                body: "",
+            },
+            3_003,
+        )
+        assert r_css.status == 200
+        assert r_css.body.contains("@media print")
+
+        let r_404 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/no-existe",
+                path: "/no-existe",
+                query: "",
+                body: "",
+            },
+            3_004,
+        )
+        assert r_404.status == 404
+
+        let r_405 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "DELETE",
+                raw_target: "/productos",
+                path: "/productos",
+                query: "",
+                body: "",
+            },
+            3_005,
+        )
+        assert r_405.status == 405
+
+        let r_save = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/guardar",
+                path: "/productos/guardar",
+                query: "",
+                body: "id=0&sku=999&name=%3Cscript%3Ealert(1)%3C%2Fscript%3E&category=Test&unit=u.&price=100&cost=50&stock=5&min_stock=1",
+            },
+            3_006,
+        )
+        assert r_save.status == 303
+
+        let r_list = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/productos",
+                path: "/productos",
+                query: "",
+                body: "",
+            },
+            3_007,
+        )
+        assert r_list.status == 200
+        assert r_list.body.contains("&lt;script&gt;")
+        assert !r_list.body.contains("<script>alert(1)</script>")
+        assert r_list.body.contains("múltiplo de $10")
+        let interp_marker = "$"
+        assert !r_list.body.contains("${interp_marker}{")
+    }
+}
+
+// --- theme persistence, settings validation & scan fallback ---
+
+test "theme AJAX toggle, config theme validation, and scan fallback" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 4_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        assert state.theme == .Papel
+        assert state.data.config.theme == "papel"
+
+        let r_tema = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/tema",
+                path: "/tema",
+                query: "",
+                body: "volver=/config",
+                is_ajax: true,
+            },
+            4_001,
+        )
+        assert r_tema.status == 200
+        assert r_tema.body.contains("\"ok\":true")
+        assert r_tema.body.contains("\"theme\":\"obsidiana\"")
+        assert state.theme == .Obsidiana
+        assert state.data.config.theme == "obsidiana"
+
+        let r_cfg_view = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/config",
+                path: "/config",
+                query: "",
+                body: "",
+            },
+            4_002,
+        )
+        assert r_cfg_view.status == 200
+        assert r_cfg_view.body.contains("data-theme=\"obsidiana\"")
+        assert r_cfg_view.body.contains("<option value=\"obsidiana\" selected>")
+        assert r_cfg_view.body.contains("data-dirty-guard=\"1\"")
+
+        let r_tema_back = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/tema",
+                path: "/tema",
+                query: "",
+                body: "volver=/config",
+            },
+            4_003,
+        )
+        assert r_tema_back.status == 303
+        assert r_tema_back.location == "/config"
+        assert state.theme == .Papel
+        assert state.data.config.theme == "papel"
+
+        let r_cfg_bad = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/guardar",
+                path: "/config/guardar",
+                query: "",
+                body: "shop_name=Otro&theme=neon",
+            },
+            4_004,
+        )
+        assert r_cfg_bad.status == 303
+        assert state.theme == .Papel
+        assert state.data.config.theme == "papel"
+        assert state.data.config.shop_name == "Mostrador"
+
+        let r_cfg_theme = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/guardar",
+                path: "/config/guardar",
+                query: "",
+                body: "shop_name=Mostrador&theme=obsidiana",
+            },
+            4_005,
+        )
+        assert r_cfg_theme.status == 303
+        assert r_cfg_theme.location == "/config"
+        assert state.theme == .Obsidiana
+        assert state.data.config.theme == "obsidiana"
+
+        let r_scan_ok = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/scan",
+                path: "/carrito/scan",
+                query: "",
+                body: "q=7790001001&pos_cat=&pos_fav=0",
+                is_ajax: true,
+            },
+            4_006,
+        )
+        assert r_scan_ok.status == 200
+        assert r_scan_ok.body.contains("\"ok\":true")
+        assert state.cart.len() == 1
+        assert state.cart[0].product_id == 1
+
+        let r_scan_bad = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/scan",
+                path: "/carrito/scan",
+                query: "",
+                body: "q=7790&pos_cat=&pos_fav=0",
+                is_ajax: true,
+            },
+            4_007,
+        )
+        assert r_scan_bad.status == 200
+        assert r_scan_bad.body.contains("\"ok\":false")
+        assert state.cart.len() == 1
+    }
+}
+
+// --- mixed payment, favorites, adjustments, bulk receive ---
+
+test "mixed payment toggle, split sale, and disable" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 5_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_add = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=1&qty=1",
+            },
+            5_001,
+        )
+        assert r_add.status == 303
+        assert r_add.location == "/"
+        assert state.cart.len() == 1
+
+        let r_mix = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/mixto",
+                path: "/carrito/mixto",
+                query: "",
+                body: "enabled=1&amount1=3000&payment2=transferencia",
+            },
+            5_002,
+        )
+        assert r_mix.status == 303
+        assert r_mix.location == "/"
+        assert state.cart_split_enabled
+        assert state.cart_payment1_cents == 300_000
+        assert state.cart_payment2 == .Transferencia
+
+        let r_sale = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/confirmar",
+                path: "/venta/confirmar",
+                query: "",
+                body: "split_amount1=3000&split_payment2=transferencia",
+            },
+            5_003,
+        )
+        assert r_sale.status == 303
+        assert r_sale.location == "/ticket/1"
+        assert state.data.sales.len() == 1
+        let sale = state.data.sales[0]
+        assert sale.payment == "efectivo"
+        assert sale.payment2 == "transferencia"
+        assert sale.payment1_cents == 300_000
+        assert sale.payment2_cents == 350_000
+        assert sale.pay_adj_cents == 0
+        assert sale.total_cents == 650_000
+        assert state.data.products[0].stock_milli == 23_000
+
+        let r_add2 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=1&qty=1",
+            },
+            5_004,
+        )
+        assert r_add2.status == 303
+
+        let r_mix2 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/mixto",
+                path: "/carrito/mixto",
+                query: "",
+                body: "enabled=1&amount1=1000&payment2=transferencia",
+            },
+            5_005,
+        )
+        assert r_mix2.status == 303
+        assert r_mix2.location == "/"
+        assert state.cart_split_enabled
+        assert state.cart_payment1_cents == 100_000
+
+        let r_off = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/mixto",
+                path: "/carrito/mixto",
+                query: "",
+                body: "enabled=0",
+            },
+            5_006,
+        )
+        assert r_off.status == 303
+        assert r_off.location == "/"
+        assert !state.cart_split_enabled
+        assert state.cart_payment1_cents == 0
+        assert state.cart_tendered_cents == 0
+    }
+}
+
+test "product favorite toggle and stock adjustments with kardex" {
+    let store = seed_store_data("2026-12-27 10:00")
+    assert store.products[0].favorite
+    let state = new_app_state("data", move store, 6_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_fav1 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/fav",
+                path: "/productos/fav",
+                query: "",
+                body: "id=1",
+            },
+            6_001,
+        )
+        assert r_fav1.status == 303
+        assert r_fav1.location == "/productos"
+        assert !state.data.products[0].favorite
+
+        let r_fav2 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/fav",
+                path: "/productos/fav",
+                query: "",
+                body: "id=1",
+            },
+            6_002,
+        )
+        assert r_fav2.status == 303
+        assert r_fav2.location == "/productos"
+        assert state.data.products[0].favorite
+
+        // conteo: fija el stock exacto (24_000 -> 30_000)
+        let r_conteo = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/ajustar",
+                path: "/productos/ajustar",
+                query: "",
+                body: "id=1&kind=conteo&qty=30&reason=Inventario",
+            },
+            6_003,
+        )
+        assert r_conteo.status == 303
+        assert r_conteo.location == "/productos"
+        assert state.data.products[0].stock_milli == 30_000
+        let m1 = state.data.stock_movements[state.data.stock_movements.len() - 1]
+        assert m1.kind == "conteo"
+        assert m1.product_id == 1
+        assert m1.sku == "7790001001"
+        assert m1.qty_delta_milli == 6_000
+        assert m1.stock_after_milli == 30_000
+        assert m1.reason == "Inventario"
+
+        // ingreso: suma (30_000 -> 35_000)
+        let r_ing = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/ajustar",
+                path: "/productos/ajustar",
+                query: "",
+                body: "id=1&kind=ingreso&qty=5",
+            },
+            6_004,
+        )
+        assert r_ing.status == 303
+        assert state.data.products[0].stock_milli == 35_000
+        let m2 = state.data.stock_movements[state.data.stock_movements.len() - 1]
+        assert m2.kind == "ingreso"
+        assert m2.qty_delta_milli == 5_000
+        assert m2.stock_after_milli == 35_000
+
+        // merma: resta (35_000 -> 33_000)
+        let r_merma = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/ajustar",
+                path: "/productos/ajustar",
+                query: "",
+                body: "id=1&kind=merma&qty=2",
+            },
+            6_005,
+        )
+        assert r_merma.status == 303
+        assert state.data.products[0].stock_milli == 33_000
+        let m3 = state.data.stock_movements[state.data.stock_movements.len() - 1]
+        assert m3.kind == "merma"
+        assert m3.qty_delta_milli == -2_000
+        assert m3.stock_after_milli == 33_000
+
+        // merma mayor al stock actual se rechaza sin mover stock ni kardex
+        let movs_before = state.data.stock_movements.len()
+        let r_bad = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/ajustar",
+                path: "/productos/ajustar",
+                query: "",
+                body: "id=1&kind=merma&qty=100",
+            },
+            6_006,
+        )
+        assert r_bad.status == 303
+        assert r_bad.location == "/productos"
+        assert state.data.products[0].stock_milli == 33_000
+        assert state.data.stock_movements.len() == movs_before
+        assert state.flash_err.contains("supera el stock")
+    }
+}
+
+test "bulk receive from cash and without open shift" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 7_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_lote = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/compras/recibir-lote",
+                path: "/compras/recibir-lote",
+                query: "",
+                body: "proveedor=Distribuidora%20Sur&pay_from_cash=1",
+            },
+            7_001,
+        )
+        assert r_lote.status == 303
+        assert r_lote.location == "/compras"
+        // Productos 2 (4_000 -> 24_000) y 8 (0 -> 48_000) del proveedor filtrado
+        assert state.data.products[1].stock_milli == 24_000
+        assert state.data.products[7].stock_milli == 48_000
+        assert state.data.purchases.len() == 2
+        assert state.data.purchases[0].paid_from_cash
+        assert state.data.purchases[1].paid_from_cash
+        assert state.data.purchases[0].qty_milli == 20_000
+        assert state.data.purchases[1].qty_milli == 48_000
+        assert state.data.movements.len() == 1
+        assert state.data.movements[0].kind == "egreso"
+        assert state.data.movements[0].shift_id == 1
+        assert state.data.movements[0].amount_cents == 8_600_000
+        assert state.data.stock_movements.len() == 2
+        assert state.data.stock_movements[0].kind == "compra"
+        assert state.data.stock_movements[1].kind == "compra"
+    }
+
+    let store2 = seed_store_data("2026-12-27 10:00")
+    let state2 = new_app_state("data2", move store2, 7_100)
+    state2.data.shifts[0].open = false
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_no_shift = handle_request(
+            mut state2,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/compras/recibir-lote",
+                path: "/compras/recibir-lote",
+                query: "",
+                body: "proveedor=Distribuidora%20Sur&pay_from_cash=1",
+            },
+            7_101,
+        )
+        assert r_no_shift.status == 303
+        assert r_no_shift.location == "/compras"
+        assert state2.flash_err.contains("turno")
+        assert state2.data.products[1].stock_milli == 4_000
+        assert state2.data.products[7].stock_milli == 0
+        assert state2.data.purchases.len() == 0
+        assert state2.data.movements.len() == 0
+
+        // Sin caja abierta y sin pay_from_cash: repone stock pero no registra egreso
+        let r_lote = handle_request(
+            mut state2,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/compras/recibir-lote",
+                path: "/compras/recibir-lote",
+                query: "",
+                body: "proveedor=Distribuidora%20Sur",
+            },
+            7_102,
+        )
+        assert r_lote.status == 303
+        assert r_lote.location == "/compras"
+        assert state2.data.products[1].stock_milli == 24_000
+        assert state2.data.products[7].stock_milli == 48_000
+        assert state2.data.purchases.len() == 2
+        assert !state2.data.purchases[0].paid_from_cash
+        assert !state2.data.purchases[1].paid_from_cash
+        assert state2.data.movements.len() == 0
+    }
+}
+
+// --- config backups, restore & json validation ---
+
+test "config backup, restore file, and restore json validation" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 8_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_set1 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/guardar",
+                path: "/config/guardar",
+                query: "",
+                body: "shop_name=Tienda+Uno",
+            },
+            8_001,
+        )
+        assert r_set1.status == 303
+        assert r_set1.location == "/config"
+        assert state.data.config.shop_name == "Tienda Uno"
+
+        let r_bk = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/backup",
+                path: "/config/backup",
+                query: "",
+                body: "",
+            },
+            8_002,
+        )
+        assert r_bk.status == 303
+        assert r_bk.location == "/config"
+        assert state.flash_ok.contains("Respaldo creado")
+        let bks = list_backups("data")
+        assert bks.len() == 1
+        let bk_name = bks[0].clone()
+
+        let r_set2 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/guardar",
+                path: "/config/guardar",
+                query: "",
+                body: "shop_name=Tienda+Dos",
+            },
+            8_003,
+        )
+        assert r_set2.status == 303
+        assert state.data.config.shop_name == "Tienda Dos"
+
+        let r_restore = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/restaurar",
+                path: "/config/restaurar",
+                query: "",
+                body: "file=$bk_name",
+            },
+            8_004,
+        )
+        assert r_restore.status == 303
+        assert r_restore.location == "/config"
+        assert state.flash_ok.contains("Base restaurada")
+        assert state.data.config.shop_name == "Tienda Uno"
+
+        // Restauración desde JSON externo válido
+        let good = seed_store_data("2026-12-27 10:00")
+        good.config.shop_name = "Tienda Json"
+        let good_json = std.json.encode(good)
+        let r_rj = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/restaurar-json",
+                path: "/config/restaurar-json",
+                query: "",
+                body: "raw_json=${url_encode(good_json)}",
+            },
+            8_005,
+        )
+        assert r_rj.status == 303
+        assert r_rj.location == "/config"
+        assert state.flash_ok.contains("Base restaurada desde JSON")
+        assert state.data.config.shop_name == "Tienda Json"
+
+        // JSON basura: error y estado intacto
+        let r_bad_json = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/restaurar-json",
+                path: "/config/restaurar-json",
+                query: "",
+                body: "raw_json=esto-no-es-json",
+            },
+            8_006,
+        )
+        assert r_bad_json.status == 303
+        assert r_bad_json.location == "/config"
+        assert state.flash_err.contains("dañado")
+        assert state.data.config.shop_name == "Tienda Json"
+
+        // schema_version inválido (99)
+        let bad_schema = seed_store_data("2026-12-27 10:00")
+        bad_schema.schema_version = 99
+        let r_bad_schema = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/restaurar-json",
+                path: "/config/restaurar-json",
+                query: "",
+                body: "raw_json=${url_encode(std.json.encode(bad_schema))}",
+            },
+            8_007,
+        )
+        assert r_bad_schema.status == 303
+        assert state.flash_err.contains("schema_version=99")
+        assert state.data.config.shop_name == "Tienda Json"
+        assert state.data.schema_version == 7
+
+        // IDs duplicados
+        let bad_dup = seed_store_data("2026-12-27 10:00")
+        let dup_id = bad_dup.products[0].id
+        bad_dup.products[1].id = dup_id
+        let r_bad_dup = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/restaurar-json",
+                path: "/config/restaurar-json",
+                query: "",
+                body: "raw_json=${url_encode(std.json.encode(bad_dup))}",
+            },
+            8_008,
+        )
+        assert r_bad_dup.status == 303
+        assert state.flash_err.contains("duplicados")
+        assert state.data.config.shop_name == "Tienda Json"
+
+        // Total de venta incoherente con la suma de sus ítems
+        let bad_sale = seed_store_data("2026-12-27 10:00")
+        bad_sale.sales.push(Sale {
+            id: 1,
+            created_at: "2026-12-27 10:00",
+            payment: "efectivo",
+            subtotal_cents: 100,
+            total_cents: 100,
+            cost_total_cents: 0,
+        })
+        let r_bad_sale = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/restaurar-json",
+                path: "/config/restaurar-json",
+                query: "",
+                body: "raw_json=${url_encode(std.json.encode(bad_sale))}",
+            },
+            8_009,
+        )
+        assert r_bad_sale.status == 303
+        assert state.flash_err.contains("subtotal inconsistente")
+        assert state.data.config.shop_name == "Tienda Json"
+        assert state.data.sales.len() == 0
+    }
+}
+
+// --- JSON API, CSV exports, embedded assets ---
+
+test "json api, exports, and embedded assets" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 9_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_adj = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/ajustar",
+                path: "/productos/ajustar",
+                query: "",
+                body: "id=1&kind=ingreso&qty=1",
+            },
+            9_001,
+        )
+        assert r_adj.status == 303
+
+        let r_add = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=1&qty=1",
+            },
+            9_002,
+        )
+        assert r_add.status == 303
+
+        let r_pay = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/pago",
+                path: "/carrito/pago",
+                query: "",
+                body: "payment=transferencia",
+            },
+            9_003,
+        )
+        assert r_pay.status == 303
+
+        let r_sale = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/confirmar",
+                path: "/venta/confirmar",
+                query: "",
+                body: "customer_id=0",
+            },
+            9_004,
+        )
+        assert r_sale.status == 303
+        assert r_sale.location == "/ticket/1"
+
+        let r_health = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/api/health",
+                path: "/api/health",
+                query: "",
+                body: "",
+            },
+            9_005,
+        )
+        assert r_health.status == 200
+        assert r_health.content_type.contains("application/json")
+        assert r_health.body.contains("\"ok\":true")
+        assert r_health.body.contains("\"app\":\"Mostrador\"")
+        assert r_health.body.contains("\"shift_open\":true")
+
+        let r_lookup = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/api/lookup?q=7790001001",
+                path: "/api/lookup",
+                query: "q=7790001001",
+                body: "",
+            },
+            9_006,
+        )
+        assert r_lookup.status == 200
+        assert r_lookup.content_type.contains("application/json")
+        assert r_lookup.body.contains("\"kind\":\"producto\"")
+        assert r_lookup.body.contains("7790001001")
+
+        let r_resumen = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/api/resumen",
+                path: "/api/resumen",
+                query: "",
+                body: "",
+            },
+            9_007,
+        )
+        assert r_resumen.status == 200
+        assert r_resumen.body.contains("\"app\":\"Mostrador\"")
+        assert r_resumen.body.contains("\"shop_name\":\"Mostrador\"")
+        assert r_resumen.body.contains("\"sales_active_count\":1")
+
+        let r_kardex = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/exportar/kardex.csv",
+                path: "/exportar/kardex.csv",
+                query: "",
+                body: "",
+            },
+            9_008,
+        )
+        assert r_kardex.status == 200
+        assert r_kardex.filename == "kardex.csv"
+        assert r_kardex.content_type.starts_with("text/csv")
+        assert r_kardex.body.starts_with("id,fecha,sku,producto,tipo,delta_milli,stock_resultante,motivo,ref_id\r\n")
+        assert r_kardex.body.contains(",ingreso,")
+        assert r_kardex.body.contains(",venta,")
+
+        let r_ventas = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/exportar/ventas.csv",
+                path: "/exportar/ventas.csv",
+                query: "",
+                body: "",
+            },
+            9_009,
+        )
+        assert r_ventas.status == 200
+        assert r_ventas.body.starts_with("id,fecha,vendedor,cliente,medio_pago,monto_pago1,medio_pago2,monto_pago2,subtotal,descuento_pct,descuento,ajuste_pago,redondeo,iva,total,costo,ganancia,anulada\r\n")
+        assert r_ventas.body.contains("transferencia")
+
+        let r_stock = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/exportar/stock.csv",
+                path: "/exportar/stock.csv",
+                query: "",
+                body: "",
+            },
+            9_010,
+        )
+        assert r_stock.status == 200
+        assert r_stock.body.starts_with("id,sku,nombre,variante,categoria,proveedor,unidad,costo,venta,margen_pct,stock,stock_minimo,stock_objetivo,codigo_barras\r\n")
+        assert r_stock.body.contains("7790001001")
+
+        let r_js = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/app.js",
+                path: "/app.js",
+                query: "",
+                body: "",
+            },
+            9_011,
+        )
+        assert r_js.status == 200
+        assert r_js.content_type.contains("javascript")
+        assert r_js.body.contains("use strict")
+        assert r_js.body.contains("SSR_SINGLE_SUBMIT_ACTIONS")
+    }
+}
+
+// --- negative cases: fs failure rollback, fiado limit, stock, double void, bad csv ---
+
+test "config save rolls back when filesystem write fails" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 10_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        std.sys.write_text("/blocked", "archivo")?
+
+        state.data_dir = "/blocked"
+        let r = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/config/guardar",
+                path: "/config/guardar",
+                query: "",
+                body: "shop_name=Otro",
+            },
+            10_001,
+        )
+        assert r.status == 303
+        assert r.location == "/config"
+        assert state.data.config.shop_name == "Mostrador"
+        assert !state.flash_err.is_empty()
+        let (ok_msg, err_msg) = state.take_flashes()
+        assert ok_msg.is_empty()
+        assert !err_msg.is_empty()
+    }
+}
+
+test "fiado over customer credit limit is rejected" {
+    let store = seed_store_data("2026-12-27 10:00")
+    assert store.customers[0].balance_cents == 1_250_000
+    assert store.customers[0].limit_cents == 10_000_000
+    let state = new_app_state("data", move store, 11_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        // 14 u. x 650_000 = 9_100_000; saldo 1_250_000 + 9_100_000 > límite 10_000_000
+        let r_add = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=1&qty=14",
+            },
+            11_001,
+        )
+        assert r_add.status == 303
+        assert state.cart.len() == 1
+        assert state.cart[0].qty_milli == 14_000
+
+        let r_pay = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/pago",
+                path: "/carrito/pago",
+                query: "",
+                body: "payment=fiado",
+            },
+            11_002,
+        )
+        assert r_pay.status == 303
+        assert state.cart_payment == .Fiado
+
+        let r_sale = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/confirmar",
+                path: "/venta/confirmar",
+                query: "",
+                body: "customer_id=1",
+            },
+            11_003,
+        )
+        assert r_sale.status == 303
+        assert r_sale.location == "/"
+        assert state.data.sales.len() == 0
+        assert state.data.products[0].stock_milli == 24_000
+        assert state.data.customers[0].balance_cents == 1_250_000
+        assert state.flash_err.contains("supera su límite")
+        assert state.cart.len() == 1
+    }
+}
+
+test "insufficient stock blocks add and confirm" {
+    let store = seed_store_data("2026-12-27 10:00")
+    assert store.products[7].stock_milli == 0
+    let state = new_app_state("data", move store, 12_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_zero = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=8&qty=1",
+            },
+            12_001,
+        )
+        assert r_zero.status == 303
+        assert r_zero.location == "/"
+        assert state.cart.len() == 0
+        assert state.flash_err.contains("Stock insuficiente")
+
+        // Línea armada a mano con cantidad mayor al stock real (30 > 24)
+        state.cart.push(CartLine {
+            product_id: 1,
+            sku: "7790001001",
+            name: "Café molido especialidad",
+            variant: "250 g",
+            unit: "u.",
+            qty_milli: 30_000,
+            unit_price_cents: 650_000,
+            orig_price_cents: 650_000,
+            unit_cost_cents: 420_000,
+            note: "",
+        })
+        assert !state.data.config.allow_negative_stock
+
+        let r_sale = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/confirmar",
+                path: "/venta/confirmar",
+                query: "",
+                body: "customer_id=0",
+            },
+            12_002,
+        )
+        assert r_sale.status == 303
+        assert r_sale.location == "/"
+        assert state.data.sales.len() == 0
+        assert state.data.products[0].stock_milli == 24_000
+        assert state.data.stock_movements.len() == 0
+        assert state.flash_err.contains("Stock insuficiente")
+    }
+}
+
+test "double void is rejected and stock restored only once" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 13_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_add = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=1&qty=1",
+            },
+            13_001,
+        )
+        assert r_add.status == 303
+
+        let r_sale = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/confirmar",
+                path: "/venta/confirmar",
+                query: "",
+                body: "customer_id=0&tendered=10000",
+            },
+            13_002,
+        )
+        assert r_sale.status == 303
+        assert r_sale.location == "/ticket/1"
+        assert state.data.products[0].stock_milli == 23_000
+
+        let r_void1 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/anular",
+                path: "/venta/anular",
+                query: "",
+                body: "id=1",
+            },
+            13_003,
+        )
+        assert r_void1.status == 303
+        assert r_void1.location == "/ticket/1"
+        assert state.data.sales[0].voided
+        assert state.data.products[0].stock_milli == 24_000
+        let movs_after_void = state.data.stock_movements.len()
+
+        let r_void2 = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/anular",
+                path: "/venta/anular",
+                query: "",
+                body: "id=1",
+            },
+            13_004,
+        )
+        assert r_void2.status == 303
+        assert r_void2.location == "/ticket/1"
+        assert state.data.products[0].stock_milli == 24_000
+        assert state.data.stock_movements.len() == movs_after_void
+        assert state.flash_err.contains("ya estaba anulada")
+    }
+}
+
+test "malformed csv rows do not create active products" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let initial_products = store.products.len()
+    let state = new_app_state("data", move store, 14_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let bad_csv = "basura\nSKU-X;Nombre;V;Cat;Prov;u.;abc;100;5\nSKU-Y;Nombre;V;Cat;Prov;u.;10;xyz;5\nsolo;dos"
+        let r_bad = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/importar",
+                path: "/productos/importar",
+                query: "",
+                body: "csv=${url_encode(bad_csv)}",
+            },
+            14_001,
+        )
+        assert r_bad.status == 303
+        assert r_bad.location == "/productos"
+        assert state.data.products.len() == initial_products
+        assert state.flash_err.contains("filas válidas")
+        for i in 0..state.data.products.len() {
+            assert state.data.products[i].sku != "SKU-X"
+            assert state.data.products[i].sku != "SKU-Y"
+        }
+
+        // Mezcla: solo la fila válida se importa; las basura se omiten con aviso
+        let mixed_csv = "OK-1;Valido;V;Cat;Prov;u.;10;20;2\nbasura;fila\nSKU-Z;Malo;V;Cat;Prov;u.;abc;20;1"
+        let r_mixed = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/importar",
+                path: "/productos/importar",
+                query: "",
+                body: "csv=${url_encode(mixed_csv)}",
+            },
+            14_002,
+        )
+        assert r_mixed.status == 303
+        assert state.data.products.len() == initial_products + 1
+        let added = state.data.products[initial_products]
+        assert added.sku == "OK-1"
+        assert added.active
+        assert added.price_cents == 2_000
+        assert added.cost_cents == 1_000
+        assert added.stock_milli == 2_000
+        assert state.flash_ok.contains("omitida")
+        assert state.data.products.len() == initial_products + 1
+    }
+}
+
+// --- storage validation, rotation, corrupt dedupe & repair persistence ---
+
+test "storage backup validation and rotation" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 15_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        // schema_version 0 y 99 rechazados
+        let d0 = seed_store_data("2026-12-27 10:00")
+        d0.schema_version = 0
+        assert restore_backup_from_json(mut state, std.json.encode(d0)).is_err()
+
+        let d99 = seed_store_data("2026-12-27 10:00")
+        d99.schema_version = 99
+        assert restore_backup_from_json(mut state, std.json.encode(d99)).is_err()
+
+        // ID duplicado rechazado
+        let ddup = seed_store_data("2026-12-27 10:00")
+        let dup_id = ddup.products[0].id
+        ddup.products[1].id = dup_id
+        assert restore_backup_from_json(mut state, std.json.encode(ddup)).is_err()
+
+        // Venta con subtotal incoherente rechazada
+        let dinc = seed_store_data("2026-12-27 10:00")
+        dinc.sales.push(Sale {
+            id: 1,
+            created_at: "2026-12-27 10:00",
+            payment: "efectivo",
+            subtotal_cents: 100,
+            total_cents: 100,
+            cost_total_cents: 0,
+        })
+        assert restore_backup_from_json(mut state, std.json.encode(dinc)).is_err()
+
+        // JSON basura rechazado
+        assert restore_backup_from_json(mut state, "no-json").is_err()
+
+        // Estado intacto tras todos los rechazos
+        assert state.data.schema_version == 7
+        assert state.data.products.len() == 8
+        assert state.data.sales.len() == 0
+
+        // Respaldo válido restaura
+        let dgood = seed_store_data("2026-12-27 10:00")
+        dgood.config.shop_name = "Restaurado"
+        assert restore_backup_from_json(mut state, std.json.encode(dgood)).is_ok()
+        assert state.data.config.shop_name == "Restaurado"
+
+        // Rotación: nunca más de 30 respaldos
+        let last_bk = ""
+        for i in 0..35 {
+            last_bk = create_backup(state)?
+        }
+        let kept = list_backups("data")
+        assert kept.len() == 30
+        assert kept.contains(last_bk)
+    }
+}
+
+test "corrupt store dedupe and repair persistence" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        std.sys.Fs.make_dir_all("data")?
+        std.sys.write_text(data_file_path("data"), "{corrupto")?
+
+        let p1 = try {
+            let _s = load_store("data", "2026-12-27 10:00")?
+            ""
+        } catch {
+            e => e.path.clone(),
+        }
+        assert p1.contains("mostrador.corrupt-")
+
+        let entries1 = std.sys.Fs.list("data")?
+        let corrupt1: u64 = 0
+        for i in 0..entries1.len() {
+            if entries1[i].name.starts_with("mostrador.corrupt-") { corrupt1 += 1 }
+        }
+        assert corrupt1 == 1
+
+        // Mismo contenido corrupto: reutiliza la copia existente sin duplicarla
+        let p2 = try {
+            let _s = load_store("data", "2026-12-27 10:00")?
+            ""
+        } catch {
+            e => e.path.clone(),
+        }
+        assert p2 == p1
+        let entries2 = std.sys.Fs.list("data")?
+        let corrupt2: u64 = 0
+        for i in 0..entries2.len() {
+            if entries2[i].name.starts_with("mostrador.corrupt-") { corrupt2 += 1 }
+        }
+        assert corrupt2 == 1
+
+        // Reparación al cargar se persiste en disco
+        let d = seed_store_data("2026-12-27 10:00")
+        d.config.currency = ""
+        d.config.rounding_step_pesos = 777
+        d.config.theme = "neon"
+        d.next_product_id = 1
+        std.sys.write_text(data_file_path("data"), std.json.encode(d))?
+        let loaded = load_store("data", "2026-12-27 10:00")?
+        assert loaded.config.currency == "$"
+        assert loaded.config.rounding_step_pesos == 0
+        assert loaded.config.theme == "papel"
+        assert loaded.next_product_id == 9
+        let on_disk = std.sys.Fs.read_text(data_file_path("data"))?
+        assert on_disk.contains("\"currency\":\"$\"")
+        assert on_disk.contains("\"rounding_step_pesos\":0")
+        assert on_disk.contains("\"next_product_id\":9")
+    }
+}
+
+// --- money half-up, parse money, quote expiry ---
+
+test "money half-up rounding, parse money, and quote expiry dates" {
+    let store = seed_store_data("2026-12-27 10:00")
+    store.config.cash_discount_pct = 10
+    let (_, adj335) = payment_adjustment(store.config, .Efectivo, 335)
+    assert adj335 == -34
+    let (_, adj334) = payment_adjustment(store.config, .Efectivo, 334)
+    assert adj334 == -33
+
+    let p10 = Percent.check(10)
+    assert match p10 { .Some(p) => 335 - apply_discount_cents(335, p) == 34, .None => false }
+    assert match p10 { .Some(p) => 334 - apply_discount_cents(334, p) == 33, .None => false }
+
+    assert match parse_money_cents("1.234") { .Some(v) => v == 123_400, .None => false }
+
+    // Fechas inválidas nunca se consideran vencidas
+    assert !is_quote_expired("2026-02-31", 0, "2027-01-01")
+    assert !is_quote_expired("2026-04-31", 0, "2027-01-01")
+    assert !is_quote_expired("2025-02-29", 0, "2027-01-01")
+    assert !is_quote_expired("2026-00-10", 0, "2027-01-01")
+    assert !is_quote_expired("2026-01-00", 0, "2027-01-01")
+    assert !is_quote_expired("2026-13-01", 0, "2027-01-01")
+    assert !is_quote_expired("0000-01-01", 0, "2027-01-01")
+    assert !is_quote_expired("2026-12-27", 0, "2026-02-31")
+
+    // 29/02 solo es válido en año bisiesto (2024)
+    assert !is_quote_expired("2024-02-29", 0, "2024-02-29")
+    assert is_quote_expired("2024-02-29", 0, "2024-03-01")
+    assert !is_quote_expired("2024-02-29", 7, "2024-03-07")
+    assert is_quote_expired("2024-02-29", 7, "2024-03-08")
+
+    // Coherencia de vencimiento: vence al día siguiente de created_at + valid_days
+    assert !is_quote_expired("2026-12-27", 7, "2027-01-03")
+    assert is_quote_expired("2026-12-27", 7, "2027-01-04")
+}
+
+// --- quote conversion contract via HTTP ---
+
+test "quote stays open after convert and becomes converted on sale" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 16_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_add = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/agregar",
+                path: "/carrito/agregar",
+                query: "",
+                body: "product_id=1&qty=1",
+            },
+            16_001,
+        )
+        assert r_add.status == 303
+
+        let r_quote = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/presupuestos/guardar",
+                path: "/presupuestos/guardar",
+                query: "",
+                body: "customer_id=1&note=Cot",
+            },
+            16_002,
+        )
+        assert r_quote.status == 303
+        assert r_quote.location == "/presupuesto/1"
+        assert state.data.quotes[0].status == "abierto"
+
+        let r_convert = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/presupuestos/convertir",
+                path: "/presupuestos/convertir",
+                query: "",
+                body: "id=1",
+            },
+            16_003,
+        )
+        assert r_convert.status == 303
+        assert r_convert.location == "/"
+        assert state.data.quotes[0].status == "abierto"
+        assert state.cart.len() == 1
+        assert state.cart_source_quote_id == 1
+
+        let r_sale = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/venta/confirmar",
+                path: "/venta/confirmar",
+                query: "",
+                body: "customer_id=1&tendered=10000",
+            },
+            16_004,
+        )
+        assert r_sale.status == 303
+        assert r_sale.location == "/ticket/1"
+        assert state.data.quotes[0].status == "convertido"
+        assert state.data.sales.len() == 1
+        assert state.data.sales[0].total_cents == 618_000
+
+        // Un presupuesto ya convertido no se puede convertir de nuevo
+        let r_again = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/presupuestos/convertir",
+                path: "/presupuestos/convertir",
+                query: "",
+                body: "id=1",
+            },
+            16_005,
+        )
+        assert r_again.status == 303
+        assert r_again.location == "/presupuesto/1"
+        assert state.flash_err.contains("ya fue convertido")
+    }
+}
+// --- v1.0: fechas, rangos, barcode, dashboard, ventas, reportes y caja ---
+
+test "date helpers, ranges, weekday and clamp" {
+    assert date_to_epoch_days("1970-01-01") == .Some(0)
+    assert date_to_epoch_days("2026-12-27").is_some()
+    assert date_to_epoch_days("2026-02-30").is_none()
+    assert epoch_days_to_date(0) == "1970-01-01"
+    assert date_add_days("2026-12-27", 1) == "2026-12-28"
+    assert date_add_days("2026-12-31", 1) == "2027-01-01"
+    assert date_add_days("2024-02-28", 1) == "2024-02-29"
+    assert date_add_days("2025-02-28", 1) == "2025-03-01"
+    assert date_add_days("2026-01-01", -1) == "2025-12-31"
+    assert date_diff_days("2026-12-27", "2026-12-20") == .Some(7)
+    assert month_start("2026-12-27") == "2026-12-01"
+    assert weekday_es("2026-12-27") == "domingo"
+    assert weekday_es("1970-01-01") == "jueves"
+    assert pretty_date_es("2026-12-27") == "domingo 27 de diciembre de 2026"
+    assert short_date_es("2026-12-27") == "27/12/2026"
+    assert date_in_range("2026-12-27 10:00", "2026-12-27", "2026-12-27")
+    assert !date_in_range("2026-12-26 23:59", "2026-12-27", "2026-12-27")
+    assert date_in_range("2026-12-27 10:00", "", "")
+    assert date_in_range("2026-12-27 10:00", "2026-12-01", "2026-12-31")
+    assert clamp_text("  hola  ", 10) == "hola"
+    assert clamp_text("abcdef", 3) == "abc"
+
+    let r7 = resolve_date_range("7d", "", "", "2026-12-27")
+    assert r7.desde == "2026-12-21"
+    assert r7.hasta == "2026-12-27"
+    assert r7.key == "7d"
+    let rmes = resolve_date_range("mes", "", "", "2026-12-27")
+    assert rmes.desde == "2026-12-01"
+    assert rmes.hasta == "2026-12-27"
+    let rcustom = resolve_date_range("", "2026-12-10", "2026-12-01", "2026-12-27")
+    assert rcustom.key == "custom"
+    assert rcustom.desde == "2026-12-01"
+    assert rcustom.hasta == "2026-12-10"
+    let rtodo = resolve_date_range("cualquiera", "", "", "2026-12-27")
+    assert rtodo.key == "todo"
+    assert rtodo.desde.is_empty() && rtodo.hasta.is_empty()
+}
+
+test "barcode save, scan, duplicate rejection, csv import and catalog api" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 11_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_new = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/guardar",
+                path: "/productos/guardar",
+                query: "",
+                body: "id=0&sku=SKU-BC-1&barcode=7791234567890&name=Producto%20con%20barcode&category=Test&unit=u.&price=150&cost=100&stock=10&min_stock=2",
+            },
+            11_001,
+        )
+        assert r_new.status == 303
+        let new_idx = find_product_by_code_idx(state.data.products, "7791234567890")
+        assert new_idx.is_some()
+        let np = state.data.products[new_idx ?? 0]
+        assert np.sku == "SKU-BC-1"
+        assert np.barcode == "7791234567890"
+
+        // Escaneo AJAX/HTML por código de barras suma al carrito
+        let r_scan = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/carrito/scan",
+                path: "/carrito/scan",
+                query: "",
+                body: "q=7791234567890",
+            },
+            11_002,
+        )
+        assert r_scan.status == 303
+        assert state.cart.len() == 1
+        assert state.cart[0].sku == "SKU-BC-1"
+
+        // GET /?q= también reconoce el código de barras
+        let r_get = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/?q=7791234567890",
+                path: "/",
+                query: "q=7791234567890",
+                body: "",
+            },
+            11_003,
+        )
+        assert r_get.status == 303
+        assert state.cart[0].qty_milli == 2_000
+
+        // Código de barras duplicado rechazado
+        let r_dup = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/guardar",
+                path: "/productos/guardar",
+                query: "",
+                body: "id=0&sku=SKU-BC-2&barcode=7791234567890&name=Duplicado&category=Test&unit=u.&price=150&cost=100&stock=1&min_stock=1",
+            },
+            11_004,
+        )
+        assert r_dup.status == 303
+        assert find_product_by_code_idx(state.data.products, "SKU-BC-2").is_none()
+        assert state.flash_err.contains("código de barras")
+
+        // Importación CSV con décima columna de código de barras
+        let r_imp = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/productos/importar",
+                path: "/productos/importar",
+                query: "",
+                body: "csv=IMP-9%3BProd%20Nuevo%3B%3BCat%3BProv%3Bu.%3B100%3B200%3B5%3B7791112223334",
+            },
+            11_005,
+        )
+        assert r_imp.status == 303
+        let imp_idx = find_product_by_code_idx(state.data.products, "IMP-9")
+        assert imp_idx.is_some()
+        assert state.data.products[imp_idx ?? 0].barcode == "7791112223334"
+
+        // API de catálogo por barcode
+        let r_cat = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/api/catalogo?q=7791112223334",
+                path: "/api/catalogo",
+                query: "q=7791112223334",
+                body: "",
+            },
+            11_006,
+        )
+        assert r_cat.status == 200
+        assert r_cat.body.contains("IMP-9")
+        assert r_cat.body.contains("7791112223334")
+
+        // Búsqueda en POS incluye barcode en data-search y data-barcode
+        let r_pos = handle_request(
+            mut state,
+            HttpRequest {
+                method: "GET",
+                raw_target: "/",
+                path: "/",
+                query: "",
+                body: "",
+            },
+            11_007,
+        )
+        assert r_pos.status == 200
+        assert r_pos.body.contains("data-barcode=\"7791234567890\"")
+        assert r_pos.body.contains("SKU-BC-1")
+    }
+}
+
+test "dashboard, sales history, filters and reports tabs" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 12_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        // Venta 1: efectivo
+        let _ = handle_request(mut state, HttpRequest { method: "POST", raw_target: "/carrito/agregar", path: "/carrito/agregar", query: "", body: "product_id=1&qty=1" }, 12_001)
+        let r_sale = handle_request(mut state, HttpRequest { method: "POST", raw_target: "/venta/confirmar", path: "/venta/confirmar", query: "", body: "customer_id=0" }, 12_002)
+        assert r_sale.status == 303
+        assert r_sale.location == "/ticket/1"
+
+        // Venta 2: fiado a cliente 1 (sin límite excedido)
+        let _ = handle_request(mut state, HttpRequest { method: "POST", raw_target: "/carrito/agregar", path: "/carrito/agregar", query: "", body: "product_id=2&qty=1" }, 12_003)
+        let _ = handle_request(mut state, HttpRequest { method: "POST", raw_target: "/carrito/pago", path: "/carrito/pago", query: "", body: "payment=fiado" }, 12_004)
+        let r_sale2 = handle_request(mut state, HttpRequest { method: "POST", raw_target: "/venta/confirmar", path: "/venta/confirmar", query: "", body: "customer_id=1" }, 12_005)
+        assert r_sale2.status == 303
+        assert state.data.sales.len() == 2
+        assert state.data.customers[0].balance_cents > 1_250_000
+
+        let r_home = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/inicio", path: "/inicio", query: "", body: "" }, 12_006)
+        assert r_home.status == 200
+        assert r_home.body.contains("Hola, Mostrador")
+        assert r_home.body.contains("Ventas de hoy")
+        assert r_home.body.contains("Accesos rápidos")
+        assert r_home.body.contains("Últimas ventas")
+
+        let r_ventas = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/ventas", path: "/ventas", query: "", body: "" }, 12_007)
+        assert r_ventas.status == 200
+        assert r_ventas.body.contains("Historial completo de tickets")
+        assert r_ventas.body.contains("#1")
+        assert r_ventas.body.contains("#2")
+        assert r_ventas.body.contains("Exportar CSV")
+
+        let r_ventas_f = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/ventas?estado=validas&pago=fiado", path: "/ventas", query: "estado=validas&pago=fiado", body: "" }, 12_008)
+        assert r_ventas_f.status == 200
+        assert r_ventas_f.body.contains("#2")
+        assert !r_ventas_f.body.contains("href=\"/ticket/1\"")
+
+        let r_ventas_empty = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/ventas?estado=anuladas", path: "/ventas", query: "estado=anuladas", body: "" }, 12_009)
+        assert r_ventas_empty.status == 200
+        assert r_ventas_empty.body.contains("No hay ventas con estos filtros")
+
+        // Export filtrado: solo la venta fiado
+        let r_csv = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/exportar/ventas.csv?pago=fiado", path: "/exportar/ventas.csv", query: "pago=fiado", body: "" }, 12_010)
+        assert r_csv.status == 200
+        assert r_csv.body.starts_with(SALES_CSV_HEADER)
+        assert r_csv.body.contains(",fiado,")
+        assert !r_csv.body.contains(",efectivo,")
+
+        // Reportes: pestañas y rango
+        let r_rep = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/reportes?periodo=7d", path: "/reportes", query: "periodo=7d", body: "" }, 12_011)
+        assert r_rep.status == 200
+        assert r_rep.body.contains("Ventas por categoría")
+        assert r_rep.body.contains("Ventas por hora")
+        assert r_rep.body.contains("Últimos 7 días")
+        let r_stock = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/reportes?tab=stock", path: "/reportes", query: "tab=stock", body: "" }, 12_012)
+        assert r_stock.status == 200
+        assert r_stock.body.contains("Reposición sugerida")
+        let r_cli = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/reportes?tab=clientes", path: "/reportes", query: "tab=clientes", body: "" }, 12_013)
+        assert r_cli.status == 200
+        assert r_cli.body.contains("Mejores clientes del período")
+        let r_caja = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/reportes?tab=caja", path: "/reportes", query: "tab=caja", body: "" }, 12_014)
+        assert r_caja.status == 200
+        assert r_caja.body.contains("Turnos de caja del período")
+
+        // Exportaciones adicionales
+        let r_ccsv = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/exportar/clientes.csv", path: "/exportar/clientes.csv", query: "", body: "" }, 12_015)
+        assert r_ccsv.status == 200
+        assert r_ccsv.body.starts_with("id,nombre,doc,telefono,direccion,nota,saldo,limite\r\n")
+        assert r_ccsv.body.contains("Panadería La Esquina")
+        let r_res = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/api/resumen", path: "/api/resumen", query: "", body: "" }, 12_016)
+        assert r_res.status == 200
+        assert r_res.body.contains("\"schema_version\":7")
+        assert r_res.body.contains("\"today_sales_count\":2")
+    }
+}
+
+test "cash retiro movement, purchase order and config tabs" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 13_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_mov = handle_request(
+            mut state,
+            HttpRequest {
+                method: "POST",
+                raw_target: "/caja/movimiento",
+                path: "/caja/movimiento",
+                query: "",
+                body: "kind=retiro&amount=1000&concept=Retiro%20a%20caja%20fuerte",
+            },
+            13_001,
+        )
+        assert r_mov.status == 303
+        let sh = copy_shift_record(state.data.shifts[0])
+        let t = compute_shift_totals(state.data, sh)
+        assert t.manual_out_cents == 100_000
+        assert t.expected_cash_cents == 4_900_000
+
+        let r_cash = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/caja", path: "/caja", query: "", body: "" }, 13_002)
+        assert r_cash.status == 200
+        assert r_cash.body.contains("Retiro de caja")
+        assert r_cash.body.contains("Ventas del turno")
+
+        let r_ord = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/compras/orden", path: "/compras/orden", query: "", body: "" }, 13_003)
+        assert r_ord.status == 200
+        assert r_ord.body.contains("ORDEN DE COMPRA")
+        assert r_ord.body.contains("TOTAL ESTIMADO")
+
+        let r_ord2 = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/compras/orden?proveedor=Distribuidora%20Sur", path: "/compras/orden", query: "proveedor=Distribuidora%20Sur", body: "" }, 13_004)
+        assert r_ord2.status == 200
+        assert r_ord2.body.contains("Distribuidora Sur")
+
+        let r_cfg = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/config?tab=respaldos", path: "/config", query: "tab=respaldos", body: "" }, 13_005)
+        assert r_cfg.status == 200
+        assert r_cfg.body.contains("Copias guardadas en disco")
+        let r_aud = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/config?tab=auditoria", path: "/config", query: "tab=auditoria", body: "" }, 13_006)
+        assert r_aud.status == 200
+        assert r_aud.body.contains("Registro de auditoría")
+
+        // Cliente: libro de cuenta corriente y cobro total
+        let r_cli = handle_request(mut state, HttpRequest { method: "GET", raw_target: "/clientes/1", path: "/clientes/1", query: "", body: "" }, 13_007)
+        assert r_cli.status == 200
+        assert r_cli.body.contains("Cuenta corriente · movimientos")
+        assert r_cli.body.contains("Cobrar saldo total")
+    }
+}
+
+test "daily auto backup on start runs once per day" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 14_000)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let first = auto_backup_on_start(state)
+        assert first.is_some()
+        let second = auto_backup_on_start(state)
+        assert second.is_none()
+        let kept = list_backups("data")
+        assert kept.len() == 1
+        assert kept.contains(first ?? "")
+    }
+}
+
+test "legacy schema v4 data without barcode loads and migrates to v7" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        // JSON con schema 4 y productos sin el campo barcode (formato previo a v1.0)
+        let legacy = "{\"schema_version\":4,\"config\":{\"shop_name\":\"Legacy\"},\"products\":[{\"id\":1,\"sku\":\"L-1\",\"name\":\"Producto viejo\",\"price_cents\":1000,\"stock_milli\":5000}],\"next_product_id\":1}"
+        std.sys.Fs.make_dir_all("data")?
+        std.sys.write_text(data_file_path("data"), legacy)?
+        let loaded = load_store("data", "2026-12-27 10:00")?
+        assert loaded.schema_version == 7
+        assert loaded.config.shop_name == "Legacy"
+        assert loaded.products.len() == 1
+        assert loaded.products[0].barcode.is_empty()
+        assert loaded.next_product_id == 2
+        assert !loaded.categories.is_empty()
+        assert !loaded.sellers.is_empty()
+        assert loaded.categories.len() == 1
+        assert loaded.categories[0].name == "General"
+        assert loaded.categories[0].id == 1
+        assert loaded.categories[0].active
+        assert loaded.next_category_id == 2
+        assert loaded.sellers.len() == 3
+        assert loaded.sellers[0].name == "Mostrador"
+        assert loaded.sellers[1].name == "Ana"
+        assert loaded.sellers[2].name == "Lucas"
+        assert loaded.next_seller_id == 4
+        assert loaded.products[0].category_id == 1
+        assert loaded.config.sellers_csv == "Mostrador,Ana,Lucas"
+        let on_disk = std.sys.Fs.read_text(data_file_path("data"))?
+        assert on_disk.contains("\"schema_version\":7")
+        assert on_disk.contains("\"barcode\":\"\"")
+        assert on_disk.contains("\"categories\":[")
+        assert on_disk.contains("\"sellers\":[")
+        assert on_disk.contains("\"next_category_id\":2")
+        assert on_disk.contains("\"next_seller_id\":4")
+    }
+}
+
+// --- v2.0: validation helpers ---
+
+test "validation helpers accept valid input and reject invalid input in Spanish" {
+    assert match validate_required("  Café  ", "Nombre", 60) { .Ok(v) => v == "Café", .Err(_) => false }
+    assert match validate_required("   ", "Nombre de categoría", 60) {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Nombre de categoría: es obligatorio",
+    }
+    assert match validate_optional("  nota de prueba  ", "Nota", 12) { .Ok(v) => v == "nota de prue", .Err(_) => false }
+    assert match validate_optional("", "Nota", 60) { .Ok(v) => v.is_empty(), .Err(_) => false }
+
+    assert match validate_int_range("12", "Orden", 0, 9999) { .Ok(v) => v == 12, .Err(_) => false }
+    assert match validate_int_range("-1", "Orden", 0, 9999) {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Orden: ingrese un número entero entre 0 y 9999",
+    }
+    assert match validate_int_range("abc", "Orden", 0, 9999) {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Orden: ingrese un número entero entre 0 y 9999",
+    }
+
+    assert match validate_money("1250.50", "Precio de venta") { .Ok(v) => v == 125_050, .Err(_) => false }
+    assert match validate_money("0", "Precio de venta") { .Ok(v) => v == 0, .Err(_) => false }
+    assert match validate_money("-10", "Precio de venta") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Precio de venta: ingrese un número entre 0 y 99999999999",
+    }
+    assert match validate_money_positive("100", "Monto") { .Ok(v) => v == 10_000, .Err(_) => false }
+    assert match validate_money_positive("0", "Monto") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Monto: ingrese un importe mayor a 0",
+    }
+    assert match validate_qty("1,5", "Cantidad") { .Ok(v) => v == 1_500, .Err(_) => false }
+    assert match validate_qty("0", "Cantidad") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Cantidad: ingrese una cantidad mayor a 0",
+    }
+
+    let colors: Vec<str> = ["a", "b", "c"]
+    assert match validate_enum(" b ", "Color", colors) { .Ok(v) => v == "b", .Err(_) => false }
+    assert match validate_enum("z", "Color", colors) {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Color: el valor no es válido",
+    }
+    assert match validate_csv_list(" u., kg , lt ", "Unidades", 20, 20) { .Ok(v) => v == "u.,kg,lt", .Err(_) => false }
+    assert match validate_csv_list(",,,", "Unidades", 20, 20) {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Unidades: ingrese entre 1 y 20 valores separados por coma",
+    }
+    assert match validate_csv_list("a,b,c", "Unidades", 2, 20) {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Unidades: ingrese entre 1 y 2 valores separados por coma",
+    }
+
+    assert match validate_phone("11-5555-0100", "Teléfono") { .Ok(v) => v == "11-5555-0100", .Err(_) => false }
+    assert match validate_phone("", "Teléfono") { .Ok(v) => v.is_empty(), .Err(_) => false }
+    assert match validate_phone("123", "Teléfono") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Teléfono: ingrese un teléfono de 6 a 30 caracteres",
+    }
+    assert match validate_phone("abc123", "Teléfono") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Teléfono: el teléfono solo admite dígitos, espacios, +, - y paréntesis",
+    }
+    assert match validate_email("pedidos@distsur.local", "Email") { .Ok(v) => v == "pedidos@distsur.local", .Err(_) => false }
+    assert match validate_email("", "Email") { .Ok(v) => v.is_empty(), .Err(_) => false }
+    assert match validate_email("sin-arroba.local", "Email") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Email: ingrese un correo electrónico válido",
+    }
+    assert match validate_email("a@b .com", "Email") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Email: ingrese un correo electrónico válido",
+    }
+    assert match validate_date("2026-12-27", "Fecha") { .Ok(v) => v == "2026-12-27", .Err(_) => false }
+    assert match validate_date("2026-02-30", "Fecha") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Fecha: ingrese una fecha válida (AAAA-MM-DD)",
+    }
+    assert match validate_payment_list(" EFECTIVO , qr ", "Medios de pago") {
+        .Ok(v) => v == "efectivo,qr",
+        .Err(_) => false,
+    }
+    assert match validate_payment_list("", "Medios de pago") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Medios de pago: seleccione al menos un medio de pago",
+    }
+    assert match validate_payment_list("efectivo,efectivo", "Medios de pago") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Medios de pago: no se permiten medios de pago duplicados",
+    }
+    assert match validate_payment_list("efectivo,cripto", "Medios de pago") {
+        .Ok(_) => false,
+        .Err(msg) => msg == "Medios de pago: contiene un medio de pago inválido (cripto)",
+    }
+}
+
+// --- v2.0: seed schema v6, master data CRUD, system lists ---
+
+priv fn t_post(move path: str, move body: str) -> HttpRequest {
+    HttpRequest { method: "POST", raw_target: path.clone(), path, query: "", body }
+}
+
+priv fn t_get(move path: str, move query: str) -> HttpRequest {
+    HttpRequest { method: "GET", raw_target: path.clone(), path, query, body: "" }
+}
+
+test "seed v7 includes categories, sellers and resolved product references" {
+    let store = seed_store_data("2026-12-27 10:00")
+    assert store.schema_version == 7
+    assert store.categories.len() >= 6
+    assert store.categories.len() == 8
+    assert store.sellers.len() == 3
+    assert store.next_category_id == 9
+    assert store.next_seller_id == 4
+    assert store.config.units_csv == "u.,kg,lt,m,pack"
+    assert store.config.currencies_csv == "$,US$,€"
+    assert store.config.iva_options_csv == "0,10,21,27"
+    assert store.config.discount_presets_csv == "0,5,10,15,20"
+    assert store.config.cash_quick_csv == "2000,5000,10000,20000,50000"
+    assert store.config.cash_concepts_csv == "Pago a proveedor,Gasto operativo,Retiro a caja fuerte,Vuelto / cambio de fondo,Ingreso extra"
+    assert store.config.enabled_payments == "efectivo,transferencia,debito,credito,qr,fiado"
+    assert store.config.sellers_csv == "Mostrador,Ana,Lucas"
+    for i in 0..store.products.len() {
+        assert store.products[i].category_id > 0
+        assert find_category_idx(store.categories, store.products[i].category_id).is_some()
+        if store.products[i].supplier_id > 0 {
+            assert find_supplier_idx(store.suppliers, store.products[i].supplier_id).is_some()
+        }
+    }
+    assert store.products[0].category_id == 1
+    assert store.products[0].supplier_id == 1
+    assert store.products[2].supplier_id == 2
+    assert store.products[5].supplier_id == 4
+    assert store.products[3].supplier_id == 0
+    assert store.products[6].category_id == 7
+}
+
+test "category CRUD with logical delete, last-active guard and product assignment" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 20_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_new = handle_request(mut state, t_post("/categorias/guardar", "id=0&name=Bebidas%20Finas&color=b&sort_order=12"), 20_001)
+        assert r_new.status == 303
+        assert r_new.location == "/config?tab=maestros"
+        assert state.data.categories.len() == 9
+        assert state.data.categories[8].id == 9
+        assert state.data.categories[8].name == "Bebidas Finas"
+        assert state.data.categories[8].color == "b"
+        assert state.data.categories[8].sort_order == 12
+        assert state.data.categories[8].active
+        assert state.data.next_category_id == 10
+        assert state.data.audit[state.data.audit.len() - 1].detail.contains("Categoría creada: Bebidas Finas")
+
+        let r_dup = handle_request(mut state, t_post("/categorias/guardar", "id=0&name=bebidas%20finas&color=&sort_order=0"), 20_002)
+        assert r_dup.status == 303
+        assert state.flash_err.contains("Ya existe una categoría")
+        assert state.data.categories.len() == 9
+
+        let r_blank = handle_request(mut state, t_post("/categorias/guardar", "id=0&name=%20%20&color=&sort_order=0"), 20_003)
+        assert r_blank.status == 303
+        assert state.flash_err.contains("Nombre de categoría: es obligatorio")
+
+        let r_bad_order = handle_request(mut state, t_post("/categorias/guardar", "id=0&name=Nueva&color=&sort_order=-5"), 20_004)
+        assert r_bad_order.status == 303
+        assert state.flash_err.contains("Orden: ingrese un número entero entre 0 y 9999")
+
+        let r_edit = handle_request(mut state, t_post("/categorias/guardar", "id=9&name=Bebidas%20Premium&color=c&sort_order=15"), 20_005)
+        assert r_edit.status == 303
+        assert state.data.categories.len() == 9
+        assert state.data.categories[8].name == "Bebidas Premium"
+        assert state.data.categories[8].color == "c"
+        assert state.data.categories[8].sort_order == 15
+        assert state.data.next_category_id == 10
+
+        // /productos/guardar resuelve category_id desde el select
+        let r_prod = handle_request(mut state, t_post("/productos/guardar", "sku=CAT-9&name=Vino%20tinto&price=2500&category_id=9"), 20_006)
+        assert r_prod.status == 303
+        assert state.data.products.len() == 9
+        assert state.data.products[8].category_id == 9
+        assert state.data.products[8].category == "Bebidas Premium"
+        let r_bad_cat = handle_request(mut state, t_post("/productos/guardar", "sku=CAT-X&name=Mala&price=100&category_id=999"), 20_007)
+        assert r_bad_cat.status == 303
+        assert state.flash_err.contains("Categoría: el valor no es válido")
+        assert state.data.products.len() == 9
+
+        let r_del = handle_request(mut state, t_post("/categorias/borrar", "id=9"), 20_008)
+        assert r_del.status == 303
+        assert !state.data.categories[8].active
+        assert state.data.audit[state.data.audit.len() - 1].detail.contains("Baja lógica de categoría: Bebidas Premium")
+        let r_del2 = handle_request(mut state, t_post("/categorias/borrar", "id=9"), 20_009)
+        assert r_del2.status == 303
+        assert state.flash_err.contains("ya estaba dada de baja")
+
+        // No se puede dar de baja la última categoría activa
+        for i in 1..state.data.categories.len() {
+            state.data.categories[i].active = false
+        }
+        let r_last = handle_request(mut state, t_post("/categorias/borrar", "id=1"), 20_010)
+        assert r_last.status == 303
+        assert state.flash_err.contains("No se puede dar de baja la última categoría activa")
+        assert state.data.categories[0].active
+    }
+}
+
+test "seller CRUD synchronizes sellers_csv and active seller" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 21_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_new = handle_request(mut state, t_post("/vendedores/guardar", "id=0&name=%20Sofia%20"), 21_001)
+        assert r_new.status == 303
+        assert r_new.location == "/config?tab=maestros"
+        assert state.data.sellers.len() == 4
+        assert state.data.sellers[3].id == 4
+        assert state.data.sellers[3].name == "Sofia"
+        assert state.data.sellers[3].active
+        assert state.data.next_seller_id == 5
+        assert state.data.config.sellers_csv == "Mostrador,Ana,Lucas,Sofia"
+
+        let r_dup = handle_request(mut state, t_post("/vendedores/guardar", "id=0&name=ana"), 21_002)
+        assert r_dup.status == 303
+        assert state.flash_err.contains("Ya existe un vendedor")
+        let r_blank = handle_request(mut state, t_post("/vendedores/guardar", "id=0&name=%20"), 21_003)
+        assert r_blank.status == 303
+        assert state.flash_err.contains("Nombre de vendedor: es obligatorio")
+
+        let r_edit = handle_request(mut state, t_post("/vendedores/guardar", "id=4&name=Sofia%20M"), 21_004)
+        assert r_edit.status == 303
+        assert state.data.sellers.len() == 4
+        assert state.data.sellers[3].name == "Sofia M"
+        assert state.data.config.sellers_csv == "Mostrador,Ana,Lucas,Sofia M"
+
+        let r_active = handle_request(mut state, t_post("/config/vendedor", "seller=Sofia%20M"), 21_005)
+        assert r_active.status == 303
+        assert state.data.config.active_seller == "Sofia M"
+        let r_bad_active = handle_request(mut state, t_post("/config/vendedor", "seller=Invalido"), 21_006)
+        assert r_bad_active.status == 303
+        assert state.flash_err.contains("Vendedor: el valor no es válido")
+        assert state.data.config.active_seller == "Sofia M"
+
+        let r_del = handle_request(mut state, t_post("/vendedores/borrar", "id=4"), 21_007)
+        assert r_del.status == 303
+        assert !state.data.sellers[3].active
+        assert state.data.config.sellers_csv == "Mostrador,Ana,Lucas"
+        assert state.data.config.active_seller == "Mostrador"
+        assert state.data.audit[state.data.audit.len() - 1].detail.contains("Baja lógica de vendedor: Sofia M")
+        let r_del2 = handle_request(mut state, t_post("/vendedores/borrar", "id=4"), 21_008)
+        assert r_del2.status == 303
+        assert state.flash_err.contains("ya estaba dado de baja")
+
+        // No se puede dar de baja el último vendedor activo
+        for i in 1..state.data.sellers.len() {
+            state.data.sellers[i].active = false
+        }
+        let r_last = handle_request(mut state, t_post("/vendedores/borrar", "id=1"), 21_009)
+        assert r_last.status == 303
+        assert state.flash_err.contains("No se puede dar de baja el último vendedor activo")
+        assert state.data.sellers[0].active
+    }
+}
+
+test "system lists save valid CSVs and payment checkboxes, reject bad payments, and POS reflects them" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 22_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let body_ok = "units_csv=u.,%20kg,%20un&discount_presets_csv=0,5,10,25&cash_quick_csv=10000,50000&cash_concepts_csv=Retiro%20a%20caja%20fuerte,Vuelto%20%2F%20cambio%20de%20fondo&pay_efectivo=1&pay_qr=1&pay_debito=0&pay_credito=0&pay_transferencia=0&pay_fiado=0"
+        let r_ok = handle_request(mut state, t_post("/config/listas", body_ok), 22_001)
+        assert r_ok.status == 303
+        assert r_ok.location == "/config?tab=maestros"
+        assert state.data.config.units_csv == "u.,kg,un"
+        assert state.data.config.discount_presets_csv == "0,5,10,25"
+        assert state.data.config.cash_quick_csv == "10000,50000"
+        assert state.data.config.cash_concepts_csv == "Retiro a caja fuerte,Vuelto / cambio de fondo"
+        assert state.data.config.enabled_payments == "efectivo,qr"
+        assert state.data.config.default_payment == "efectivo"
+        assert state.data.audit[state.data.audit.len() - 1].detail.contains("Listas del sistema actualizadas")
+
+        let _ = handle_request(mut state, t_post("/carrito/agregar", "product_id=1&qty=1"), 22_002)
+        let r_pos = handle_request(mut state, t_get("/", ""), 22_003)
+        assert r_pos.status == 200
+        assert r_pos.body.contains("data-payment=\"efectivo\"")
+        assert r_pos.body.contains("data-payment=\"qr\"")
+        assert !r_pos.body.contains("data-payment=\"debito\"")
+        assert r_pos.body.contains(">25%<")
+        assert !r_pos.body.contains(">15%<")
+        assert r_pos.body.contains("$10k")
+        assert !r_pos.body.contains("$2k")
+
+        // enabled_payments explícito también se acepta
+        let r_pays = handle_request(mut state, t_post("/config/listas", "enabled_payments=efectivo,debito"), 22_005)
+        assert r_pays.status == 303
+        assert state.data.config.enabled_payments == "efectivo,debito"
+        let r_pos2 = handle_request(mut state, t_get("/", ""), 22_006)
+        assert r_pos2.body.contains("data-payment=\"debito\"")
+        assert !r_pos2.body.contains("data-payment=\"qr\"")
+
+        // Rechazos sin mutar la configuración
+        let before_units = state.data.config.units_csv.clone()
+        let before_pays = state.data.config.enabled_payments.clone()
+        let r_empty_pay = handle_request(mut state, t_post("/config/listas", "enabled_payments="), 22_007)
+        assert r_empty_pay.status == 303
+        assert state.flash_err.contains("Medios de pago: seleccione al menos un medio de pago")
+        let r_bad_pay = handle_request(mut state, t_post("/config/listas", "enabled_payments=efectivo,cripto"), 22_008)
+        assert r_bad_pay.status == 303
+        assert state.flash_err.contains("Medios de pago: contiene un medio de pago inválido (cripto)")
+        let r_dup_pay = handle_request(mut state, t_post("/config/listas", "enabled_payments=qr,qr"), 22_009)
+        assert r_dup_pay.status == 303
+        assert state.flash_err.contains("Medios de pago: no se permiten medios de pago duplicados")
+        let r_bad_units = handle_request(mut state, t_post("/config/listas", "units_csv=,,,"), 22_010)
+        assert r_bad_units.status == 303
+        assert state.flash_err.contains("Unidades: ingrese entre 1 y 20 valores separados por coma")
+        assert state.data.config.enabled_payments == before_pays
+        assert state.data.config.units_csv == before_units
+    }
+}
+
+test "product CRUD, logical delete, reactivation and strict validation" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 23_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_new = handle_request(mut state, t_post("/productos/guardar", "sku=NUEVO-1&name=Producto%20Nuevo&price=1250.50&cost=500&category_id=2&supplier_id=3&unit=kg&stock=3.5&min_stock=1&target_stock=10"), 23_001)
+        assert r_new.status == 303
+        assert r_new.location == "/productos"
+        assert state.data.products.len() == 9
+        assert state.data.products[8].id == 9
+        assert state.data.products[8].price_cents == 125_050
+        assert state.data.products[8].cost_cents == 50_000
+        assert state.data.products[8].category_id == 2
+        assert state.data.products[8].category == "Bebidas"
+        assert state.data.products[8].supplier_id == 3
+        assert state.data.products[8].supplier == "Textil Buenos Aires"
+        assert state.data.products[8].unit == "kg"
+        assert state.data.products[8].stock_milli == 3_500
+        assert state.data.next_product_id == 10
+
+        let r_no_sku = handle_request(mut state, t_post("/productos/guardar", "sku=%20&name=Sin%20SKU&price=100"), 23_002)
+        assert r_no_sku.status == 303
+        assert state.flash_err.contains("SKU: es obligatorio")
+        let r_neg_price = handle_request(mut state, t_post("/productos/guardar", "sku=NEG-1&name=Precio%20negativo&price=-10"), 23_003)
+        assert r_neg_price.status == 303
+        assert state.flash_err.contains("Precio de venta: ingrese un número entre 0 y 99999999999")
+        let r_bad_sup = handle_request(mut state, t_post("/productos/guardar", "sku=SUP-X&name=Mala&price=100&supplier_id=999"), 23_004)
+        assert r_bad_sup.status == 303
+        assert state.flash_err.contains("Proveedor: el valor no es válido")
+        assert state.data.products.len() == 9
+
+        let r_del = handle_request(mut state, t_post("/productos/borrar", "id=9"), 23_005)
+        assert r_del.status == 303
+        assert !state.data.products[8].active
+        let r_inactivos = handle_request(mut state, t_get("/productos", "filtro=inactivos"), 23_006)
+        assert r_inactivos.status == 200
+        assert r_inactivos.body.contains("NUEVO-1")
+
+        let r_react = handle_request(mut state, t_post("/productos/reactivar", "id=9"), 23_007)
+        assert r_react.status == 303
+        assert r_react.location == "/productos?filtro=inactivos"
+        assert state.data.products[8].active
+        assert state.data.audit[state.data.audit.len() - 1].detail.contains("Reactivación de producto: Producto Nuevo")
+        let r_react2 = handle_request(mut state, t_post("/productos/reactivar", "id=9"), 23_008)
+        assert r_react2.status == 303
+        assert state.flash_err.contains("El producto ya estaba activo")
+    }
+}
+
+test "cash movement with list concept and movement void with audit" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 24_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r_bad_concept = handle_request(mut state, t_post("/caja/movimiento", "kind=retiro&amount=1000&concept=Inventado"), 24_001)
+        assert r_bad_concept.status == 303
+        assert state.flash_err.contains("Concepto: el valor no es válido")
+        assert state.data.movements.len() == 0
+        let r_zero = handle_request(mut state, t_post("/caja/movimiento", "kind=retiro&amount=0&concept=Retiro%20a%20caja%20fuerte"), 24_002)
+        assert r_zero.status == 303
+        assert state.flash_err.contains("Monto: ingrese un importe mayor a 0")
+
+        let r_mov = handle_request(mut state, t_post("/caja/movimiento", "kind=retiro&amount=1000&concept=Retiro%20a%20caja%20fuerte"), 24_003)
+        assert r_mov.status == 303
+        assert r_mov.location == "/caja"
+        assert state.data.movements.len() == 1
+        assert state.data.movements[0].kind == "retiro"
+        assert state.data.movements[0].concept == "Retiro a caja fuerte"
+        assert state.data.movements[0].amount_cents == 100_000
+        assert state.data.audit[state.data.audit.len() - 1].detail.contains("Movimiento #1 (retiro)")
+
+        let r_other = handle_request(mut state, t_post("/caja/movimiento", "kind=ingreso&amount=250&concept=__otro__&concept_other=Pago%20delivery"), 24_004)
+        assert r_other.status == 303
+        assert state.data.movements.len() == 2
+        assert state.data.movements[1].concept == "Pago delivery"
+
+        let r_void = handle_request(mut state, t_post("/caja/movimiento/anular", "id=1"), 24_005)
+        assert r_void.status == 303
+        assert r_void.location == "/caja"
+        assert state.data.movements.len() == 1
+        assert state.data.movements[0].id == 2
+        assert state.data.audit[state.data.audit.len() - 1].detail.contains("Anulación de movimiento #1")
+
+        // Con el turno cerrado no se puede anular
+        let r_close = handle_request(mut state, t_post("/caja/cerrar", "counted=5000"), 24_006)
+        assert r_close.status == 303
+        let r_void_closed = handle_request(mut state, t_post("/caja/movimiento/anular", "id=2"), 24_007)
+        assert r_void_closed.status == 303
+        assert state.flash_err.contains("No se puede anular: el turno del movimiento ya está cerrado")
+        assert state.data.movements.len() == 1
+        assert state.data.movements[0].id == 2
+    }
+}
+
+test "customer and supplier forms reject invalid phone and email" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 25_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let c0 = state.data.customers.len()
+        let r_bad_phone = handle_request(mut state, t_post("/clientes/guardar", "name=Cliente%20Nuevo&phone=abc123"), 25_001)
+        assert r_bad_phone.status == 303
+        assert r_bad_phone.location == "/clientes"
+        assert state.flash_err.contains("Teléfono: el teléfono solo admite dígitos")
+        assert state.data.customers.len() == c0
+        let r_short_phone = handle_request(mut state, t_post("/clientes/guardar", "name=Cliente%20Nuevo&phone=123"), 25_002)
+        assert r_short_phone.status == 303
+        assert state.flash_err.contains("Teléfono: ingrese un teléfono de 6 a 30 caracteres")
+        assert state.data.customers.len() == c0
+        let r_bad_limit = handle_request(mut state, t_post("/clientes/guardar", "name=Cliente%20Nuevo&phone=11-5555-9999&limit=-50"), 25_003)
+        assert r_bad_limit.status == 303
+        assert state.flash_err.contains("Límite de crédito: ingrese un número entre 0 y 99999999999")
+        assert state.data.customers.len() == c0
+        let r_ok_cli = handle_request(mut state, t_post("/clientes/guardar", "name=Cliente%20Nuevo&phone=11-5555-9999&limit=1000"), 25_004)
+        assert r_ok_cli.status == 303
+        assert state.data.customers.len() == c0 + 1
+        assert state.data.customers[c0].phone == "11-5555-9999"
+        assert state.data.customers[c0].limit_cents == 100_000
+
+        let s0 = state.data.suppliers.len()
+        let r_bad_email = handle_request(mut state, t_post("/proveedores/guardar", "name=Proveedor%20Nuevo&phone=11-5555-0200&email=sin-arroba.local"), 25_005)
+        assert r_bad_email.status == 303
+        assert r_bad_email.location == "/compras"
+        assert state.flash_err.contains("Email: ingrese un correo electrónico válido")
+        assert state.data.suppliers.len() == s0
+        let r_ok_sup = handle_request(mut state, t_post("/proveedores/guardar", "name=Proveedor%20Nuevo&phone=11-5555-0200&email=ventas@proveedor.local"), 25_006)
+        assert r_ok_sup.status == 303
+        assert state.data.suppliers.len() == s0 + 1
+        assert state.data.suppliers[s0].email == "ventas@proveedor.local"
+    }
+}
+
+test "config maestros tab renders master data and system lists forms" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 26_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let r = handle_request(mut state, t_get("/config", "tab=maestros"), 26_001)
+        assert r.status == 200
+        assert r.body.contains("Datos maestros")
+        assert r.body.contains("Categorías")
+        assert r.body.contains("Vendedores")
+        assert r.body.contains("Listas del sistema")
+        assert r.body.contains("action=\"/categorias/guardar\"")
+        assert r.body.contains("action=\"/vendedores/guardar\"")
+        assert r.body.contains("action=\"/config/listas\"")
+        assert r.body.contains("name=\"units_csv\"")
+        assert r.body.contains("name=\"pay_efectivo\"")
+    }
+}
+
+// --- v3.0: PIN/sesiones, devoluciones parciales, ESC/POS y cierre de CRUDs ---
+
+test "pin hashing, verification and cookie parsing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let h = hash_pin("1234", "salt1234")
+        assert h.starts_with("pbkdf2$$60000$$salt1234$$")
+        assert verify_pin("1234", h)
+        assert !verify_pin("9999", h)
+        assert !verify_pin("1234", "")
+        assert !verify_pin("1234", "basura")
+        assert cookie_value("a=1; mostrador_session=tok123; b=2", "mostrador_session") == "tok123"
+        assert cookie_value("a=1", "mostrador_session").is_empty()
+    }
+}
+
+test "local auth: login, roles, protected actions and logout" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 30_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        // Sin autenticación habilitada, todo es admin
+        assert current_role(state, "") == "admin"
+        assert can_admin(state, current_role(state, ""))
+
+        // Configurar PIN de admin y cajero, habilitar acceso
+        let r_sec = handle_request(mut state, t_post("/config/seguridad", "auth_enabled=1&admin_pin=1234&cashier_pin=5678&session_ttl_min=480&thermal_host=&thermal_port=9100"), 30_001)
+        assert r_sec.status == 303
+        assert state.data.config.auth_enabled
+        assert state.data.config.admin_pin_hash.contains("pbkdf2$")
+        assert state.data.config.cashier_pin_hash.contains("pbkdf2$")
+        assert verify_pin("1234", state.data.config.admin_pin_hash)
+
+        // GET protegido redirige a /login
+        let r_cfg = handle_request(mut state, t_get("/config", ""), 30_002)
+        assert r_cfg.status == 303
+        assert r_cfg.location == "/login?volver=%2Fconfig"
+
+        // Login con PIN incorrecto
+        let r_bad = handle_request(mut state, t_post("/login", "pin=0000"), 30_003)
+        assert r_bad.status == 401
+        assert r_bad.body.contains("PIN incorrecto")
+
+        // Login cajero
+        let r_cash = handle_request(mut state, t_post("/login", "pin=5678"), 30_004)
+        assert r_cash.status == 303
+        let cash_cookie = r_cash.set_cookie
+        assert cash_cookie.starts_with("mostrador_session=")
+        assert cash_cookie.contains("HttpOnly")
+        assert cash_cookie.contains("SameSite=Strict")
+        let cash_token = cookie_value(cash_cookie, "mostrador_session")
+        assert !cash_token.is_empty()
+
+        // Cajero puede vender pero no anular
+        let _ = handle_request(mut state, t_post("/carrito/agregar", "product_id=1&qty=1"), 30_005)
+        let r_add_c = HttpRequest { method: "POST", raw_target: "/carrito/agregar", path: "/carrito/agregar", query: "", body: "product_id=1&qty=1", cookie: cash_cookie.clone() }
+        assert handle_request(mut state, r_add_c, 30_006).status == 303
+        let r_void_c = HttpRequest { method: "POST", raw_target: "/venta/anular", path: "/venta/anular", query: "", body: "id=1", cookie: cash_cookie.clone() }
+        assert handle_request(mut state, r_void_c, 30_007).status == 403
+
+        // Login admin y anulación permitida
+        let r_adm = handle_request(mut state, t_post("/login", "pin=1234"), 30_008)
+        let adm_cookie = r_adm.set_cookie
+        let r_void_a = HttpRequest { method: "POST", raw_target: "/venta/anular", path: "/venta/anular", query: "", body: "id=1", cookie: adm_cookie.clone() }
+        assert handle_request(mut state, r_void_a, 30_009).status == 303
+
+        // Logout invalida la sesión
+        let r_out = HttpRequest { method: "POST", raw_target: "/logout", path: "/logout", query: "", body: "", cookie: adm_cookie.clone() }
+        let resp_out = handle_request(mut state, r_out, 30_010)
+        assert resp_out.status == 303
+        assert resp_out.set_cookie.contains("Max-Age=0")
+        assert current_role(state, adm_cookie) == "invitado"
+    }
+}
+
+test "partial return restocks, refunds cash, logs kardex and blocks over-return" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 31_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let _ = handle_request(mut state, t_post("/carrito/agregar", "product_id=1&qty=2"), 31_001)
+        let r_sale = handle_request(mut state, t_post("/venta/confirmar", "customer_id=0"), 31_002)
+        assert r_sale.location == "/ticket/1"
+        let stock_before = state.data.products[0].stock_milli
+        let cash_before = compute_shift_totals(state.data, copy_shift_record(state.data.shifts[0])).expected_cash_cents
+
+        let r_form = handle_request(mut state, t_get("/devolucion/1", ""), 31_003)
+        assert r_form.status == 200
+        assert r_form.body.contains("Devolución parcial")
+
+        let r_ret = handle_request(mut state, t_post("/ventas/devolucion", "sale_id=1&sel_0=1&qty_0=1&payment=efectivo&reason=Producto%20defectuoso&restock=1"), 31_004)
+        assert r_ret.status == 303
+        assert r_ret.location == "/ticket/1"
+        assert state.data.returns.len() == 1
+        assert state.data.returns[0].refund_cents > 0
+        assert state.data.products[0].stock_milli == stock_before + 1_000
+        let cash_after = compute_shift_totals(state.data, copy_shift_record(state.data.shifts[0])).expected_cash_cents
+        assert cash_after < cash_before
+        assert state.data.movements.len() == 1
+        assert state.data.movements[0].kind == "devolucion"
+
+        // No se puede devolver más de lo ya devuelto
+        let r_over = handle_request(mut state, t_post("/ventas/devolucion", "sale_id=1&sel_0=1&qty_0=2&payment=efectivo&reason=Exceso&restock=1"), 31_005)
+        assert r_over.status == 303
+        assert state.data.returns.len() == 1
+        assert state.flash_err.contains("Cantidad a devolver inválida")
+
+        let r_list = handle_request(mut state, t_get("/devoluciones", ""), 31_006)
+        assert r_list.status == 200
+        assert r_list.body.contains("Devoluciones")
+        let r_csv = handle_request(mut state, t_get("/exportar/devoluciones.csv", ""), 31_007)
+        assert r_csv.status == 200
+        assert r_csv.body.contains("Producto defectuoso")
+
+        // Las ventas netas descuentan la devolución
+        let bruto = compute_sales_stats_range(state.data.sales, "", "").revenue_cents
+        let neto = compute_sales_stats_with_returns(state.data.sales, state.data.returns, "", "").revenue_cents
+        assert neto + state.data.returns[0].refund_cents == bruto
+    }
+}
+
+test "thermal escpos receipt generation, file spool and invalid host handling" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 32_000)
+    let s = Sale {
+        id: 7, created_at: "2026-12-27 10:00", payment: "efectivo",
+        subtotal_cents: 100_000, total_cents: 95_000, cost_total_cents: 50_000,
+        items: [SaleItem {
+            product_id: 1, sku: "7790001001", name: "Cafe molido especialidad", variant: "250 g",
+            unit: "u.", qty_milli: 1_000, unit_price_cents: 100_000, unit_cost_cents: 50_000,
+            line_total_cents: 100_000,
+        }],
+    }
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let buf = escpos_receipt(s, state.data.config)
+        assert buf.len() > 100
+        assert buf.byte(0) == 0x1B
+        assert buf.byte(1) == 0x40
+        assert buf.byte(buf.len() - 4) == 0x1D
+        let txt = std.text.from_utf8_lossy(buf.view_of())
+        assert txt.contains("TICKET INTERNO NO FISCAL")
+        assert txt.contains("TOTAL")
+        assert txt.contains("Cafe molido especialidad")
+        assert !txt.contains("é")
+
+        // Sin host: guarda el spool .bin y avisa
+        match print_ticket_thermal(state, s) {
+            .Ok(msg) => assert msg.contains("ticket-7-"),
+            .Err(msg) => assert false,
+        }
+
+        let _ = handle_request(mut state, t_post("/carrito/agregar", "product_id=1&qty=1"), 32_001)
+        let r_sale = handle_request(mut state, t_post("/venta/confirmar", "customer_id=0"), 32_002)
+        assert r_sale.location == "/ticket/1"
+        let r_print = handle_request(mut state, t_post("/ticket/1/imprimir", ""), 32_003)
+        assert r_print.status == 303
+        assert r_print.location == "/ticket/1"
+
+        // Host inválido: error amigable sin tumbar el servidor
+        let bad = state
+        bad.data.config.thermal_host = "no-es-una-ip"
+        match print_ticket_thermal(bad, s) {
+            .Ok(_) => assert false,
+            .Err(msg) => assert msg.contains("inválido"),
+        }
+    }
+}
+
+test "cancel customer payment and reopen converted quote" {
+    let store = seed_store_data("2026-12-27 10:00")
+    let state = new_app_state("data", move store, 33_000)
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Net.Live } {
+        let bal0 = state.data.customers[0].balance_cents
+        let r_pay = handle_request(mut state, t_post("/clientes/pagar", "id=1&amount=100&method=efectivo"), 33_001)
+        assert r_pay.status == 303
+        assert state.data.customers[0].balance_cents == bal0 - 10_000
+        assert state.data.customer_payments.len() == 1
+        let pay_id = state.data.customer_payments[0].id
+        let r_ann = handle_request(mut state, t_post("/clientes/pago/anular", "id=$pay_id"), 33_002)
+        assert r_ann.status == 303
+        assert state.data.customers[0].balance_cents == bal0
+        assert state.data.customer_payments.is_empty()
+
+        // Presupuesto convertido se puede reabrir
+        let _ = handle_request(mut state, t_post("/carrito/agregar", "product_id=1&qty=1"), 33_003)
+        let r_q = handle_request(mut state, t_post("/presupuestos/guardar", "customer_id=0"), 33_004)
+        assert r_q.status == 303
+        let qid = state.data.quotes[0].id
+        assert state.data.quotes[0].status == "abierto"
+        let r_re = handle_request(mut state, t_post("/presupuestos/reabrir", "id=$qid"), 33_005)
+        assert r_re.status == 303
+        assert state.data.quotes[0].status == "abierto"
+    }
+}

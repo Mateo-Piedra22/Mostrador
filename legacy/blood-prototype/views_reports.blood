@@ -1,0 +1,482 @@
+namespace mostrador
+
+priv fn reports_qs(key: str, desde: str, hasta: str, tab: str) -> str {
+    let out = ""
+    let sep = ""
+    if key == "custom" {
+        if !desde.is_empty() { out.push("${sep}desde=${url_encode(desde)}"); sep = "&" }
+        if !hasta.is_empty() { out.push("${sep}hasta=${url_encode(hasta)}"); sep = "&" }
+    } else if !key.is_empty() && key != "todo" {
+        out.push("${sep}periodo=${url_encode(key)}")
+        sep = "&"
+    }
+    if tab != "resumen" { out.push("${sep}tab=${url_encode(tab)}") }
+    out
+}
+
+priv fn reports_href(qs: str) -> str {
+    if qs.is_empty() { "/reportes" } else { "/reportes?$qs" }
+}
+
+priv fn reports_period_chip(label: str, key: str, range: DateRange, tab: str) -> str {
+    let href = reports_href(reports_qs(key, "", "", tab))
+    let active = range.key == key
+    let cls = if active { "chip active" } else { "chip" }
+    let ac = if active { " aria-current=\"true\"" } else { "" }
+    "<a class=\"$cls\" href=\"$href\"$ac>${escape_html(label)}</a>"
+}
+
+priv fn report_sale_rows(sales: Vec<Sale>, currency: str, desde: str, hasta: str, limit: u64) -> str {
+    let rows = ""
+    let shown: u64 = 0
+    let n = sales.len()
+    for off in 0..n {
+        if shown >= limit { break }
+        let s = sales[n - 1 - off]
+        if !date_in_range(s.created_at, desde, hasta) { continue }
+        shown += 1
+        let p_s = signed_diff_i64(s.total_cents, s.cost_total_cents)
+        let pill = if s.voided { "<span class=\"pill pill-err\">Anulada</span>" } else { "<span class=\"pill pill-ok\">Cobrada</span>" }
+        let cust = escape_html(s.customer_name)
+        let seller = escape_html(s.seller)
+        let pay_lbl = escape_html(sale_payment_label(s))
+        rows.push("<tr><td class=\"mono\" data-label=\"Ticket\"><a href=\"/ticket/${s.id}\" title=\"Ver ticket #${s.id}\">#${s.id}</a></td><td class=\"mono\" data-label=\"Fecha\">${escape_html(s.created_at)}</td><td data-label=\"Cliente\" title=\"$cust\">$cust</td><td data-label=\"Vendedor\" title=\"$seller\">$seller</td><td data-label=\"Pago\" title=\"$pay_lbl\">$pay_lbl</td><td data-label=\"Estado\">$pill</td><td class=\"right num\" data-label=\"Total\"><strong>${fmt_money_html(s.total_cents, currency)}</strong></td><td class=\"right num\" data-label=\"Ganancia\">${escape_html(fmt_signed_money(p_s, currency))}</td></tr>")
+    }
+    if shown == 0 {
+        "<tr><td colspan=\"8\" class=\"muted\">Sin ventas en el período seleccionado.</td></tr>"
+    } else {
+        rows
+    }
+}
+
+/// Reportes `/reportes`: resumen por período (con gráficos), stock, clientes y caja en pestañas.
+pub fn render_reports(mut state: AppState, query: Map<str, str>) -> str needs { std.sys.Clock } {
+    let cur = state.data.config.currency
+    let today = today_date()
+    let range = resolve_date_range(get_param(query, "periodo"), get_param(query, "desde"), get_param(query, "hasta"), today.clone())
+    let tab_raw = get_param(query, "tab")
+    let tab = if tab_raw == "stock" || tab_raw == "clientes" || tab_raw == "caja" { tab_raw } else { "resumen" }
+    let desde = range.desde.clone()
+    let hasta = range.hasta.clone()
+
+    // Chips de período + rango personalizado
+    let chips = reports_period_chip("Hoy", "hoy", range, tab.clone())
+    chips.push(reports_period_chip("Ayer", "ayer", range, tab.clone()))
+    chips.push(reports_period_chip("7 días", "7d", range, tab.clone()))
+    chips.push(reports_period_chip("30 días", "30d", range, tab.clone()))
+    chips.push(reports_period_chip("Este mes", "mes", range, tab.clone()))
+    chips.push(reports_period_chip("Todo", "todo", range, tab.clone()))
+    if range.key == "custom" {
+        chips.push("<span class=\"chip active\" aria-current=\"true\">${escape_html(range.label)}</span>")
+    }
+    let hidden_tab = if tab != "resumen" { "<input type=\"hidden\" name=\"tab\" value=\"${escape_html(tab)}\">" } else { "" }
+    let filter_card = """
+    <section class="card filter-card" aria-label="Período de los reportes">
+      <div class="chips">$chips</div>
+      <form method="get" action="/reportes" class="filter-bar filter-range" novalidate data-validate="1">
+        $hidden_tab
+        <div class="field"><label for="rp-desde">Desde</label><input id="rp-desde" name="desde" type="date" value="${escape_html(desde)}" data-validate-rule="date"></div>
+        <div class="field"><label for="rp-hasta">Hasta</label><input id="rp-hasta" name="hasta" type="date" value="${escape_html(hasta)}" data-validate-rule="date"></div>
+        <div class="filter-actions"><button type="submit" class="btn">${icon_calendar()}<span>Aplicar rango</span></button><span class="muted" style="font-size:0.78rem">Período: <strong>${escape_html(range.label)}</strong></span></div>
+      </form>
+    </section>
+    """
+
+    // Export CSV con el mismo rango
+    let export_qs = reports_qs(range.key, desde, hasta, "resumen")
+    let export_href = if export_qs.is_empty() { "/exportar/ventas.csv" } else { "/exportar/ventas.csv?$export_qs" }
+
+    // Pestañas
+    let tabs: Vec<TabLink> = [
+        TabLink { key: "resumen", label: "Resumen", href: reports_href(reports_qs(range.key, desde, hasta, "resumen")) },
+        TabLink { key: "stock", label: "Stock", href: reports_href(reports_qs(range.key, desde, hasta, "stock")) },
+        TabLink { key: "clientes", label: "Clientes", href: reports_href(reports_qs(range.key, desde, hasta, "clientes")) },
+        TabLink { key: "caja", label: "Caja", href: reports_href(reports_qs(range.key, desde, hasta, "caja")) },
+    ]
+    let tabs_html = render_tabs(tabs, tab.clone(), "Secciones de reportes")
+
+    let content = if tab == "stock" {
+        render_reports_stock(state, cur, desde, hasta)
+    } else if tab == "clientes" {
+        render_reports_customers(state, cur, desde, hasta)
+    } else if tab == "caja" {
+        render_reports_shifts(state, cur, desde, hasta)
+    } else {
+        render_reports_summary(state, cur, desde, hasta, range.label.clone())
+    }
+
+    let body = """
+    <div class="page-head">
+      <div><h1>Reportes</h1><p>Ventas, ganancia, stock, clientes y caja por período. Todo calculado localmente.</p></div>
+      <div class="head-actions">
+        <a href="$export_href" class="btn btn-sm">${icon_download()}<span>Ventas CSV</span></a>
+        <a href="/ventas" class="btn btn-sm">${icon_receipt()}<span>Historial</span></a>
+        <a href="/api/resumen" class="btn btn-sm">JSON</a>
+      </div>
+    </div>
+    $filter_card
+    $tabs_html
+    $content
+    """
+    page_shell(mut state, "Reportes", "/reportes", body)
+}
+
+priv fn render_reports_summary(state: AppState, cur: str, desde: str, hasta: str, label: str) -> str {
+    let st = compute_sales_stats_with_returns(state.data.sales, state.data.returns, desde, hasta)
+    let profit = signed_diff_i64(st.revenue_cents, st.cost_cents)
+    let margin = margin_pct(st.cost_cents, st.revenue_cents)
+    let avg = if st.active_count > 0 { st.revenue_cents / st.active_count } else { 0 }
+    let daily_chart = daily_sales_chart_svg_range(state.data.sales, cur, desde, hasta)
+    let pay_chart = if st.active_count == 0 {
+        "<div class=\"empty\">Sin ventas en el período.</div>"
+    } else {
+        payment_chart_svg(st, cur)
+    }
+    let top_chart = top_products_chart_svg_range(state.data.sales, cur, desde, hasta)
+    let sellers_html = seller_ranking_rows_range(state.data.sales, cur, desde, hasta)
+    let cat_html = category_breakdown_html(state.data.products, state.data.sales, cur, desde, hasta)
+    let hour_chart = hourly_sales_chart_svg(state.data.sales, cur, desde, hasta)
+    let sales_rows = report_sale_rows(state.data.sales, cur, desde, hasta, 8)
+    let lbl = escape_html(label)
+    """
+    <div class="metric-strip">
+      <div class="metric-cell"><div class="metric-lbl">Facturación</div><div class="metric-val">${fmt_money_html(st.revenue_cents, cur)}</div><div class="metric-sub">${plural(st.active_count, "venta", "ventas")} · ${fmt_qty(st.units_milli)} u./pack</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Ganancia bruta</div><div class="metric-val">${escape_html(fmt_signed_money(profit, cur))}</div><div class="metric-sub">Margen $margin% · costo ${fmt_money_html(st.cost_cents, cur)}</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Ticket promedio</div><div class="metric-val">${fmt_money_html(avg, cur)}</div><div class="metric-sub">IVA incl.: ${fmt_money_html(st.tax_cents, cur)}</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Anuladas</div><div class="metric-val">${st.voided_count}</div><div class="metric-sub">${plural(st.active_count, "operación válida", "operaciones válidas")}</div></div>
+    </div>
+    <section class="card" aria-label="Facturación diaria" style="margin-bottom:18px">
+      <div class="card-head"><h2>Facturación diaria · $lbl</h2></div>
+      $daily_chart
+    </section>
+    <div class="three-col" style="margin-bottom:18px">
+      <section class="card" aria-label="Medios de pago"><div class="card-head"><h2>Medios de pago</h2></div>$pay_chart</section>
+      <section class="card" aria-label="Productos líderes"><div class="card-head"><h2>Productos líderes</h2></div>$top_chart</section>
+      <section class="card" aria-label="Por vendedor"><div class="card-head"><h2>Por vendedor</h2></div><div class="table-wrap"><table class="data"><thead><tr><th style="color:var(--ink)">Vendedor</th><th class="right" style="color:var(--ink)">Ventas</th><th class="right" style="color:var(--ink)">Total</th></tr></thead><tbody>$sellers_html</tbody></table></div></section>
+    </div>
+    <div class="two-col even" style="margin-bottom:18px">
+      <section class="card" aria-label="Ventas por categoría"><div class="card-head"><h2>Ventas por categoría</h2></div>$cat_html</section>
+      <section class="card" aria-label="Ventas por hora"><div class="card-head"><h2>Ventas por hora</h2></div>$hour_chart</section>
+    </div>
+    <section class="card" aria-label="Últimas ventas del período">
+      <div class="card-head"><h2>Últimas ventas del período</h2><a href="/ventas" class="btn btn-xs">Ver historial completo</a></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th style="color:var(--ink)">#</th><th style="color:var(--ink)">Fecha</th><th style="color:var(--ink)">Cliente</th><th style="color:var(--ink)">Vendedor</th><th style="color:var(--ink)">Pago</th><th style="color:var(--ink)">Estado</th><th class="right" style="color:var(--ink)">Total</th><th class="right" style="color:var(--ink)">Ganancia</th></tr></thead><tbody>$sales_rows</tbody></table></div>
+    </section>
+    """
+}
+
+priv fn render_reports_stock(state: AppState, cur: str, desde: str, hasta: str) -> str {
+    let (inv_cost, inv_retail) = inventory_valuation(state.data.products)
+    let potential = signed_diff_i64(inv_retail, inv_cost)
+    let pot_margin = margin_pct(inv_cost, inv_retail)
+    let active_cnt = active_products_count(state.data.products)
+    let low_cnt: u64 = 0
+    let out_cnt: u64 = 0
+    for i in 0..state.data.products.len() {
+        let p = state.data.products[i]
+        if p.active {
+            if p.stock_milli <= p.min_stock_milli { low_cnt += 1 }
+            if p.stock_milli == 0 { out_cnt += 1 }
+        }
+    }
+
+    // Reposición sugerida ordenada por faltante
+    let low_idx: Vec<u64> = []
+    for i in 0..state.data.products.len() {
+        let p = state.data.products[i]
+        if p.active && p.stock_milli <= p.min_stock_milli { low_idx.push(i) }
+    }
+    for i in 0..low_idx.len() {
+        let best = i
+        for j in i + 1..low_idx.len() {
+            if stock_deficit(state.data.products[low_idx[j]]) > stock_deficit(state.data.products[low_idx[best]]) {
+                best = j
+            }
+        }
+        if best != i {
+            let tmp = low_idx[i]
+            low_idx[i] = low_idx[best]
+            low_idx[best] = tmp
+        }
+    }
+    let reorder_rows = ""
+    let reorder_total: u64 = 0
+    for i in 0..low_idx.len() {
+        let p = state.data.products[low_idx[i]]
+        let target = if p.target_stock_milli > p.min_stock_milli { p.target_stock_milli } else { p.min_stock_milli * 2 }
+        let need = if target > p.stock_milli { target - p.stock_milli } else { 1000 }
+        let est = line_total_cents(p.cost_cents, need)
+        reorder_total = sat_add_u64(reorder_total, est)
+        let cat = category_label(state.data.categories, p.category_id, p.category)
+        let sup = supplier_label(state.data.suppliers, p.supplier_id, p.supplier)
+        let esc_name = escape_html(p.name)
+        let esc_cat = escape_html(cat)
+        let esc_sup = escape_html(sup)
+        let sub = "${escape_html(p.sku)}${if p.variant.is_empty() { "" } else { " · ${escape_html(p.variant)}" }}"
+        let sup_cell = if sup.is_empty() { "<span class=\"muted\">—</span>" } else { "$esc_sup" }
+        let stock_cls = if p.stock_milli == 0 { "pill-err" } else { "pill-warn" }
+        let stock_pill = "<span class=\"pill $stock_cls\">${fmt_qty(p.stock_milli)} ${escape_html(p.unit)}</span>"
+        let rep_title = if sup.is_empty() { "Reponer $esc_name" } else { "Reponer $esc_name · $esc_sup" }
+        reorder_rows.push("<tr><td data-label=\"Producto\"><strong title=\"$esc_name\">$esc_name</strong><div class=\"cell-sub\" title=\"$sub\">$sub</div></td><td data-label=\"Categoría\" title=\"$esc_cat\">$esc_cat</td><td data-label=\"Proveedor\" title=\"$esc_sup\">$sup_cell</td><td data-label=\"Stock\">$stock_pill</td><td class=\"right num\" data-label=\"Reponer\">${fmt_qty(need)} ${escape_html(p.unit)}</td><td class=\"right num\" data-label=\"Costo est.\">${fmt_money_html(est, cur)}</td><td data-label=\"Acciones\"><a class=\"btn btn-xs\" href=\"/compras?proveedor=${url_encode(sup)}\" title=\"$rep_title\">Reponer</a></td></tr>")
+    }
+    let reorder_html = if low_idx.is_empty() {
+        "<div class=\"empty\">Todo el stock está por encima del mínimo.</div>"
+    } else {
+        "<div class=\"table-wrap\"><table class=\"data\"><thead><tr><th style=\"color:var(--ink)\">Producto</th><th style=\"color:var(--ink)\">Categoría</th><th style=\"color:var(--ink)\">Proveedor</th><th style=\"color:var(--ink)\">Stock</th><th class=\"right\" style=\"color:var(--ink)\">Reponer</th><th class=\"right\" style=\"color:var(--ink)\">Costo est.</th><th style=\"color:var(--ink)\">Acciones</th></tr></thead><tbody>$reorder_rows</tbody></table></div>"
+    }
+
+    // Mayor capital inmovilizado
+    let by_value: Vec<u64> = []
+    for i in 0..state.data.products.len() {
+        if state.data.products[i].active && state.data.products[i].stock_milli > 0 { by_value.push(i) }
+    }
+    for i in 0..by_value.len() {
+        let best = i
+        for j in i + 1..by_value.len() {
+            let pa = state.data.products[by_value[j]]
+            let pb = state.data.products[by_value[best]]
+            if line_total_cents(pa.cost_cents, pa.stock_milli) > line_total_cents(pb.cost_cents, pb.stock_milli) {
+                best = j
+            }
+        }
+        if best != i {
+            let tmp = by_value[i]
+            by_value[i] = by_value[best]
+            by_value[best] = tmp
+        }
+    }
+    let value_items = ""
+    let vlim = if by_value.len() > 6 { 6 } else { by_value.len() }
+    for i in 0..vlim {
+        let p = state.data.products[by_value[i]]
+        let v = line_total_cents(p.cost_cents, p.stock_milli)
+        let cat = category_label(state.data.categories, p.category_id, p.category)
+        let esc_name = escape_html(p.name)
+        let sub = "${fmt_qty(p.stock_milli)} ${escape_html(p.unit)} · ${escape_html(cat)} · costo ${fmt_money_html(p.cost_cents, cur)}"
+        value_items.push("<li class=\"list-row\"><div class=\"list-main\"><strong title=\"$esc_name\">$esc_name</strong><span class=\"muted\" title=\"$sub\">$sub</span></div><span class=\"num\"><strong>${fmt_money_html(v, cur)}</strong></span></li>")
+    }
+    let value_html = if value_items.is_empty() { "<div class=\"empty\">Sin stock valuado.</div>" } else { "<ul class=\"list-plain\">$value_items</ul>" }
+
+    // Sin ventas en el período
+    let sold: Map<u64, bool> = Map.new()
+    for i in 0..state.data.sales.len() {
+        let s = state.data.sales[i]
+        if s.voided || !date_in_range(s.created_at, desde, hasta) { continue }
+        for j in 0..s.items.len() {
+            if s.items[j].product_id > 0 { sold.insert(s.items[j].product_id, true) }
+        }
+    }
+    let unsold_idx: Vec<u64> = []
+    for i in 0..state.data.products.len() {
+        let p = state.data.products[i]
+        if p.active && p.stock_milli > 0 && !sold.contains(p.id) { unsold_idx.push(i) }
+    }
+    for i in 0..unsold_idx.len() {
+        let best = i
+        for j in i + 1..unsold_idx.len() {
+            let pa = state.data.products[unsold_idx[j]]
+            let pb = state.data.products[unsold_idx[best]]
+            if line_total_cents(pa.cost_cents, pa.stock_milli) > line_total_cents(pb.cost_cents, pb.stock_milli) {
+                best = j
+            }
+        }
+        if best != i {
+            let tmp = unsold_idx[i]
+            unsold_idx[i] = unsold_idx[best]
+            unsold_idx[best] = tmp
+        }
+    }
+    let unsold_rows = ""
+    let ulim = if unsold_idx.len() > 8 { 8 } else { unsold_idx.len() }
+    for i in 0..ulim {
+        let p = state.data.products[unsold_idx[i]]
+        let v = line_total_cents(p.cost_cents, p.stock_milli)
+        let cat = category_label(state.data.categories, p.category_id, p.category)
+        let esc_name = escape_html(p.name)
+        let sub = "${escape_html(p.sku)} · ${escape_html(cat)}"
+        unsold_rows.push("<tr><td data-label=\"Producto\"><strong title=\"$esc_name\">$esc_name</strong><div class=\"cell-sub\" title=\"$sub\">$sub</div></td><td class=\"right num\" data-label=\"Stock\">${fmt_qty(p.stock_milli)} ${escape_html(p.unit)}</td><td class=\"right num\" data-label=\"Capital\">${fmt_money_html(v, cur)}</td><td data-label=\"Acciones\"><a class=\"btn btn-xs\" href=\"/productos?ver=kardex&producto=${p.id}\" title=\"Ver kardex de $esc_name\">Kardex</a></td></tr>")
+    }
+    let unsold_html = if unsold_idx.is_empty() {
+        "<div class=\"empty\">Todos los productos con stock tuvieron ventas en el período.</div>"
+    } else {
+        "<div class=\"table-wrap\"><table class=\"data\"><thead><tr><th style=\"color:var(--ink)\">Producto</th><th class=\"right\" style=\"color:var(--ink)\">Stock</th><th class=\"right\" style=\"color:var(--ink)\">Capital</th><th style=\"color:var(--ink)\">Acciones</th></tr></thead><tbody>$unsold_rows</tbody></table></div>"
+    }
+
+    """
+    <div class="metric-strip">
+      <div class="metric-cell"><div class="metric-lbl">Inventario al costo</div><div class="metric-val">${fmt_money_html(inv_cost, cur)}</div><div class="metric-sub">$active_cnt productos activos</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Valor a la venta</div><div class="metric-val">${fmt_money_html(inv_retail, cur)}</div><div class="metric-sub">Ganancia potencial ${escape_html(fmt_signed_money(potential, cur))}</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Margen potencial</div><div class="metric-val">$pot_margin%</div><div class="metric-sub">Sobre el valor de venta</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Stock crítico</div><div class="metric-val">$low_cnt</div><div class="metric-sub">$out_cnt sin stock · costo reposición ${fmt_money_html(reorder_total, cur)}</div></div>
+    </div>
+    <div class="two-col" style="margin-bottom:18px">
+      <section class="card" aria-label="Reposición sugerida">
+        <div class="card-head"><h2>Reposición sugerida</h2><a href="/exportar/compras.csv" class="btn btn-xs">${icon_download()}<span>Orden CSV</span></a></div>
+        $reorder_html
+      </section>
+      <aside class="card" aria-label="Mayor capital inmovilizado">
+        <div class="card-head"><h2>Mayor capital inmovilizado</h2></div>
+        $value_html
+      </aside>
+    </div>
+    <section class="card" aria-label="Productos sin ventas en el período">
+      <div class="card-head"><h2>Productos sin ventas en el período (${unsold_idx.len()})</h2><span class="pill">${plural(ulim, "mostrado", "mostrados")} de ${unsold_idx.len()}</span></div>
+      $unsold_html
+    </section>
+    """
+}
+
+priv fn render_reports_customers(state: AppState, cur: str, desde: str, hasta: str) -> str {
+    let debt_total = total_customer_debt(state.data.customers)
+    let debtors: u64 = 0
+    let over_limit: u64 = 0
+    for i in 0..state.data.customers.len() {
+        let c = state.data.customers[i]
+        if c.balance_cents > 0 { debtors += 1 }
+        if c.limit_cents > 0 && c.balance_cents > c.limit_cents { over_limit += 1 }
+    }
+    let pay_count: u64 = 0
+    let pay_sum: u64 = 0
+    for i in 0..state.data.customer_payments.len() {
+        let p = state.data.customer_payments[i]
+        if date_in_range(p.created_at, desde, hasta) {
+            pay_count += 1
+            pay_sum = sat_add_u64(pay_sum, p.amount_cents)
+        }
+    }
+    let ranking = customer_ranking_rows(state.data.customers, state.data.sales, cur, desde, hasta, 10)
+
+    // Mayores saldos
+    let bal_idx: Vec<u64> = []
+    for i in 0..state.data.customers.len() {
+        if state.data.customers[i].balance_cents > 0 { bal_idx.push(i) }
+    }
+    for i in 0..bal_idx.len() {
+        let best = i
+        for j in i + 1..bal_idx.len() {
+            if state.data.customers[bal_idx[j]].balance_cents > state.data.customers[bal_idx[best]].balance_cents {
+                best = j
+            }
+        }
+        if best != i {
+            let tmp = bal_idx[i]
+            bal_idx[i] = bal_idx[best]
+            bal_idx[best] = tmp
+        }
+    }
+    let bal_rows = ""
+    let blim = if bal_idx.len() > 10 { 10 } else { bal_idx.len() }
+    for i in 0..blim {
+        let c = state.data.customers[bal_idx[i]]
+        let avail_lbl = if c.limit_cents == 0 {
+            "<span class=\"muted\">Sin límite</span>"
+        } else if c.balance_cents > c.limit_cents {
+            "<span class=\"pill pill-err\">Excedido ${fmt_money_html(c.balance_cents - c.limit_cents, cur)}</span>"
+        } else {
+            "<span class=\"num\">${fmt_money_html(c.limit_cents - c.balance_cents, cur)}</span>"
+        }
+        let esc_name = escape_html(c.name)
+        let esc_phone = escape_html(c.phone)
+        bal_rows.push("<tr><td data-label=\"Cliente\"><a href=\"/clientes/${c.id}\" title=\"Ver ficha de $esc_name\"><strong>$esc_name</strong></a><div class=\"cell-sub\" title=\"$esc_phone\">$esc_phone</div></td><td class=\"right num\" data-label=\"Saldo\"><strong>${fmt_money_html(c.balance_cents, cur)}</strong></td><td class=\"right num\" data-label=\"Límite\">${if c.limit_cents > 0 { fmt_money_html(c.limit_cents, cur) } else { "—" }}</td><td class=\"right\" data-label=\"Disponible\">$avail_lbl</td></tr>")
+    }
+    let bal_html = if bal_rows.is_empty() {
+        "<div class=\"empty\">No hay clientes con deuda pendiente.</div>"
+    } else {
+        "<div class=\"table-wrap\"><table class=\"data\"><thead><tr><th style=\"color:var(--ink)\">Cliente</th><th class=\"right\" style=\"color:var(--ink)\">Saldo</th><th class=\"right\" style=\"color:var(--ink)\">Límite</th><th class=\"right\" style=\"color:var(--ink)\">Disponible</th></tr></thead><tbody>$bal_rows</tbody></table></div>"
+    }
+
+    // Cobros del período
+    let pay_rows = ""
+    let shown: u64 = 0
+    let pn = state.data.customer_payments.len()
+    for off in 0..pn {
+        if shown >= 10 { break }
+        let p = state.data.customer_payments[pn - 1 - off]
+        if !date_in_range(p.created_at, desde, hasta) { continue }
+        shown += 1
+        let cname = match find_customer_idx(state.data.customers, p.customer_id) {
+            .Some(cidx) => state.data.customers[cidx].name.clone(),
+            .None => "Cliente #${p.customer_id}".clone(),
+        }
+        let esc_cname = escape_html(cname)
+        let esc_note = escape_html(p.note)
+        let pay_m = escape_html(PaymentMethod.from_slug(p.method).label())
+        pay_rows.push("<tr><td class=\"mono\" data-label=\"Fecha\">${escape_html(p.created_at)}</td><td data-label=\"Cliente\" title=\"$esc_cname\">$esc_cname</td><td data-label=\"Medio\" title=\"$pay_m\">$pay_m</td><td data-label=\"Nota\" title=\"$esc_note\">$esc_note</td><td class=\"right num\" data-label=\"Monto\"><strong>${fmt_money_html(p.amount_cents, cur)}</strong></td></tr>")
+    }
+    let pay_html = if shown == 0 {
+        "<div class=\"empty\">Sin cobros registrados en el período.</div>"
+    } else {
+        "<div class=\"table-wrap\"><table class=\"data\"><thead><tr><th style=\"color:var(--ink)\">Fecha</th><th style=\"color:var(--ink)\">Cliente</th><th style=\"color:var(--ink)\">Medio</th><th style=\"color:var(--ink)\">Nota</th><th class=\"right\" style=\"color:var(--ink)\">Monto</th></tr></thead><tbody>$pay_rows</tbody></table></div>"
+    }
+
+    """
+    <div class="metric-strip">
+      <div class="metric-cell"><div class="metric-lbl">Deuda total</div><div class="metric-val">${fmt_money_html(debt_total, cur)}</div><div class="metric-sub">${plural(debtors, "cliente con saldo", "clientes con saldo")}</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Cobros del período</div><div class="metric-val">${fmt_money_html(pay_sum, cur)}</div><div class="metric-sub">${plural(pay_count, "pago registrado", "pagos registrados")}</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Clientes con cuenta</div><div class="metric-val">${state.data.customers.len()}</div><div class="metric-sub">Cuenta corriente activa</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Límite excedido</div><div class="metric-val">$over_limit</div><div class="metric-sub">${if over_limit > 0 { "Requieren seguimiento" } else { "Todos dentro del límite" }}</div></div>
+    </div>
+    <div class="two-col even" style="margin-bottom:18px">
+      <section class="card" aria-label="Mejores clientes del período">
+        <div class="card-head"><h2>Mejores clientes del período</h2><a href="/exportar/clientes.csv" class="btn btn-xs">${icon_download()}<span>CSV</span></a></div>
+        <div class="table-wrap"><table class="data"><thead><tr><th style="color:var(--ink)">Cliente</th><th class="right" style="color:var(--ink)">Ventas</th><th class="right" style="color:var(--ink)">Total</th><th class="right" style="color:var(--ink)">Saldo</th><th style="color:var(--ink)"></th></tr></thead><tbody>$ranking</tbody></table></div>
+      </section>
+      <section class="card" aria-label="Mayores saldos">
+        <div class="card-head"><h2>Mayores saldos pendientes</h2><a href="/clientes" class="btn btn-xs">Gestionar cobros</a></div>
+        $bal_html
+      </section>
+    </div>
+    <section class="card" aria-label="Cobros del período">
+      <div class="card-head"><h2>Cobros registrados en el período</h2><span class="pill">${plural(pay_count, "cobro", "cobros")}</span></div>
+      $pay_html
+    </section>
+    """
+}
+
+priv fn render_reports_shifts(state: AppState, cur: str, desde: str, hasta: str) -> str {
+    let rows = ""
+    let shift_cnt: u64 = 0
+    let sold_sum: u64 = 0
+    let counted_sum: u64 = 0
+    let expected_sum: u64 = 0
+    let diff_sum: i64 = 0
+    let closed_cnt: u64 = 0
+    let n = state.data.shifts.len()
+    for off in 0..n {
+        let sh = state.data.shifts[n - 1 - off]
+        if !date_in_range(sh.opened_at, desde, hasta) { continue }
+        shift_cnt += 1
+        let t = compute_shift_totals(state.data, copy_shift_record(sh))
+        let total_sold = sat_add_u64(sat_add_u64(sat_add_u64(sat_add_u64(t.cash_sales_cents, t.transfer_sales_cents), t.card_sales_cents), t.qr_sales_cents), t.fiado_sales_cents)
+        sold_sum = sat_add_u64(sold_sum, total_sold)
+        let pill = if sh.open { "<span class=\"pill pill-ok\">Abierta</span>" } else { "<span class=\"pill\">Cerrada</span>" }
+        let rep_lbl = if sh.open { "Reporte X" } else { "Reporte Z" }
+        let exp_cell = if sh.open { "—" } else { fmt_money_html(t.expected_cash_cents, cur) }
+        let cnt_cell = if sh.open { "—" } else { fmt_money_html(sh.counted_cents, cur) }
+        let diff_cell = if sh.open { "—" } else { escape_html(fmt_signed_money(sh.diff_cents, cur)) }
+        if !sh.open {
+            closed_cnt += 1
+            counted_sum = sat_add_u64(counted_sum, sh.counted_cents)
+            expected_sum = sat_add_u64(expected_sum, t.expected_cash_cents)
+            diff_sum += sh.diff_cents
+        }
+        rows.push("<tr><td class=\"mono\" data-label=\"Turno\"><a href=\"/caja/turno/${sh.id}\" title=\"Ver turno #${sh.id}\">#${sh.id}</a></td><td class=\"mono\" data-label=\"Apertura\">${escape_html(sh.opened_at)}</td><td class=\"mono\" data-label=\"Cierre\">${if sh.closed_at.is_empty() { "—" } else { escape_html(sh.closed_at) }}</td><td data-label=\"Estado\">$pill</td><td class=\"right num\" data-label=\"Ventas\">${t.sales_count}</td><td class=\"right num\" data-label=\"Total vendido\"><strong>${fmt_money_html(total_sold, cur)}</strong></td><td class=\"right num\" data-label=\"Esperado\">$exp_cell</td><td class=\"right num\" data-label=\"Contado\">$cnt_cell</td><td class=\"right num\" data-label=\"Diferencia\">$diff_cell</td><td data-label=\"Reporte\"><a href=\"/caja/turno/${sh.id}\" class=\"btn btn-xs\" title=\"$rep_lbl del turno #${sh.id}\">$rep_lbl</a></td></tr>")
+    }
+    let table_html = if shift_cnt == 0 {
+        "<div class=\"empty\">No hay turnos de caja en el período seleccionado.</div>"
+    } else {
+        "<div class=\"table-wrap\"><table class=\"data\"><thead><tr><th style=\"color:var(--ink)\">#</th><th style=\"color:var(--ink)\">Apertura</th><th style=\"color:var(--ink)\">Cierre</th><th style=\"color:var(--ink)\">Estado</th><th class=\"right\" style=\"color:var(--ink)\">Ventas</th><th class=\"right\" style=\"color:var(--ink)\">Total vendido</th><th class=\"right\" style=\"color:var(--ink)\">Esperado</th><th class=\"right\" style=\"color:var(--ink)\">Contado</th><th class=\"right\" style=\"color:var(--ink)\">Diferencia</th><th style=\"color:var(--ink)\">Reporte</th></tr></thead><tbody>$rows</tbody></table></div>"
+    }
+    """
+    <div class="metric-strip">
+      <div class="metric-cell"><div class="metric-lbl">Turnos en el período</div><div class="metric-val">$shift_cnt</div><div class="metric-sub">$closed_cnt cerrados</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Total vendido en turnos</div><div class="metric-val">${fmt_money_html(sold_sum, cur)}</div><div class="metric-sub">Efectivo, transferencia, tarjetas, QR y fiado</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Diferencia acumulada</div><div class="metric-val">${escape_html(fmt_signed_money(diff_sum, cur))}</div><div class="metric-sub">Contado ${fmt_money_html(counted_sum, cur)} vs. esperado ${fmt_money_html(expected_sum, cur)}</div></div>
+      <div class="metric-cell"><div class="metric-lbl">Efectivo contado</div><div class="metric-val">${fmt_money_html(counted_sum, cur)}</div><div class="metric-sub">Turnos cerrados</div></div>
+    </div>
+    <section class="card" aria-label="Turnos de caja del período">
+      <div class="card-head"><h2>Turnos de caja del período</h2><a href="/exportar/caja.csv" class="btn btn-xs">${icon_download()}<span>Movimientos CSV</span></a></div>
+      $table_html
+    </section>
+    """
+}

@@ -1,0 +1,163 @@
+namespace mostrador
+
+// Impresión térmica ESC/POS: genera bytes ASCII/CP850-safe y los envía por TCP 9100,
+// guardando siempre una copia .bin en data/prints/ como evidencia auditable.
+
+priv fn escpos_text(raw: str) -> str {
+    let out = ""
+    loop (i: u64 = 0) {
+        if i >= raw.len() { break }
+        let b = raw.byte(i)
+        // Transliteración UTF-8 → ASCII para evitar caracteres rotos en la impresora térmica.
+        if b == 0xC3 && i + 1 < raw.len() {
+            let n = raw.byte(i + 1)
+            if n == 0xA1 { out.push("a"); continue(i + 2) }
+            if n == 0xA9 { out.push("e"); continue(i + 2) }
+            if n == 0xAD { out.push("i"); continue(i + 2) }
+            if n == 0xB3 { out.push("o"); continue(i + 2) }
+            if n == 0xBA { out.push("u"); continue(i + 2) }
+            if n == 0xB1 { out.push("n"); continue(i + 2) }
+            if n == 0xB0 { out.push("o"); continue(i + 2) }
+            if n == 0xAA { out.push("a"); continue(i + 2) }
+            continue(i + 1)
+        }
+        if b >= 0x20 && b <= 0x7E {
+            let ch = std.bytes.Bytes.with_capacity(1)
+            ch.push_byte(b)
+            out.push(std.text.from_utf8_lossy(ch.view_of()))
+        }
+        continue(i + 1)
+    }
+    out
+}
+
+priv fn escpos_center_line(s: str, width: u64) -> str {
+    let clean = escpos_text(s)
+    let txt = if clean.len() > width {
+        let cut = clean.floor_char_boundary(width)
+        let v: view str = clean[..cut]
+        v.to_owned()
+    } else {
+        clean
+    }
+    let pad = if width > txt.len() { (width - txt.len()) / 2 } else { 0 }
+    let out = ""
+    for _ in 0..pad { out.push(" ") }
+    out.push(txt)
+    out.push("\n")
+    out
+}
+
+priv fn escpos_row_line(left: str, right: str, width: u64) -> str {
+    let l = escpos_text(left)
+    let r = escpos_text(right)
+    let room = if width > r.len() + 1 { width - r.len() - 1 } else { 1 }
+    let lcut = if l.len() > room {
+        let cut = l.floor_char_boundary(room)
+        let v: view str = l[..cut]
+        v.to_owned()
+    } else {
+        l
+    }
+    let out = ""
+    out.push(lcut)
+    let pad = if width > lcut.len() + r.len() { width - lcut.len() - r.len() } else { 1 }
+    for _ in 0..pad { out.push(" ") }
+    out.push(r)
+    out.push("\n")
+    out
+}
+
+/// Arma el buffer ESC/POS de un ticket interno (58mm = 32 columnas, 80mm = 42 columnas).
+pub fn escpos_receipt(s: Sale, cfg: StoreConfig) -> std.bytes.Bytes {
+    let width: u64 = if cfg.receipt_width == "58mm" { 32 } else { 42 }
+    let rule = ""
+    for _ in 0..width { rule.push("-") }
+    let body = ""
+    if !cfg.tax_id.is_empty() { body.push(escpos_center_line(cfg.tax_id, width)) }
+    if !cfg.address.is_empty() { body.push(escpos_center_line(cfg.address, width)) }
+    if !cfg.phone.is_empty() { body.push(escpos_center_line("Tel: ${cfg.phone}", width)) }
+    body.push(escpos_center_line("TICKET INTERNO NO FISCAL", width))
+    body.push(rule); body.push("\n")
+    body.push(escpos_row_line("Ticket #${s.id}", s.created_at, width))
+    body.push(escpos_text("Cliente: ${s.customer_name}")); body.push("\n")
+    body.push(escpos_text("Atendio: ${s.seller}")); body.push("\n")
+    if s.voided { body.push(escpos_center_line("*** ANULADA ***", width)) }
+    for i in 0..s.items.len() {
+        let it = s.items[i]
+        let title = if it.variant.is_empty() { it.name.clone() } else { "${it.name} (${it.variant})" }
+        body.push(escpos_text(title)); body.push("\n")
+        let qty_txt = "${fmt_qty(it.qty_milli)} ${it.unit} x ${fmt_money_plain(it.unit_price_cents)}"
+        body.push(escpos_row_line(qty_txt, fmt_money_plain(it.line_total_cents), width))
+    }
+    body.push(rule); body.push("\n")
+    body.push(escpos_row_line("Subtotal", fmt_money_plain(s.subtotal_cents), width))
+    if s.discount_cents > 0 {
+        body.push(escpos_row_line("Descuento (${s.discount_pct}%)", "-${fmt_money_plain(s.discount_cents)}", width))
+    }
+    if s.pay_adj_cents != 0 {
+        body.push(escpos_row_line(s.pay_adj_label, fmt_signed_plain(s.pay_adj_cents), width))
+    }
+    if s.rounding_cents != 0 {
+        body.push(escpos_row_line("Redondeo", fmt_signed_plain(s.rounding_cents), width))
+    }
+    body.push(escpos_row_line("TOTAL", fmt_money_plain(s.total_cents), width))
+    body.push(escpos_row_line("Pago", sale_payment_label(s), width))
+    if s.tendered_cents > 0 {
+        body.push(escpos_row_line("Abonado", fmt_money_plain(s.tendered_cents), width))
+        body.push(escpos_row_line("Vuelto", fmt_money_plain(s.change_cents), width))
+    }
+    body.push(rule); body.push("\n")
+    body.push(escpos_center_line(cfg.receipt_footer, width))
+    body.push("\n\n\n")
+
+    let bytes = std.bytes.Bytes.with_capacity(body.len() + 16)
+    bytes.push_byte(0x1B); bytes.push_byte(0x40)            // ESC @ init
+    bytes.push_byte(0x1B); bytes.push_byte(0x61); bytes.push_byte(0x01) // ESC a 1 center
+    bytes.push_str(escpos_center_line(cfg.shop_name, width))
+    bytes.push_byte(0x1B); bytes.push_byte(0x61); bytes.push_byte(0x00) // ESC a 0 left
+    bytes.push_str(body)
+    bytes.push_byte(0x1D); bytes.push_byte(0x56); bytes.push_byte(0x00); bytes.push_byte(0x00) // GS V 0 0 cut
+    bytes
+}
+
+/// Guarda el `.bin` en `data/prints/` y, si hay host configurado, lo envía por TCP a la impresora.
+pub fn print_ticket_thermal(state: AppState, s: Sale) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    let bytes = escpos_receipt(s, state.data.config)
+    let pdir = std.path.join(state.data_dir, "prints")
+    match try std.sys.Fs.make_dir_all(pdir) {
+        .Ok(_) => (),
+        .Err(e) => return .Err("No se pudo crear la carpeta de impresiones (${e.kind})."),
+    }
+    let stamp = backup_stamp()
+    let path = std.path.join(pdir, "ticket-${s.id}-$stamp.bin")
+    match try std.sys.Fs.write_atomic(path.clone(), bytes.view_of()) {
+        .Ok(_) => (),
+        .Err(e) => return .Err("No se pudo guardar el spool del ticket (${e.kind})."),
+    }
+    let host = state.data.config.thermal_host.trim()
+    let port = state.data.config.thermal_port
+    if host.is_empty() {
+        return .Ok("Ticket guardado en $path (configurá un host en Configuración para enviarlo a la impresora).")
+    }
+    match try std.sys.SocketAddr.parse_ip(host, port.to_u16()) {
+        .Err(_) => return .Err("Host de impresora inválido: $host (usá una IPv4 como 192.168.1.50)."),
+        .Ok(addr) => {
+            match try std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 2, nsec: 0 })) {
+                .Err(e) => return .Err("No se pudo conectar a la impresora $host:$port (${e.kind}). Quedó guardado en $path."),
+                .Ok(fd) => {
+                    match try std.sys.Net.send(fd, bytes.view_of()) {
+                        .Ok(_) => {
+                            std.sys.Net.close_quiet(move fd)
+                            .Ok("Ticket enviado a $host:$port y guardado en $path.")
+                        },
+                        .Err(e) => {
+                            std.sys.Net.close_quiet(move fd)
+                            .Err("Error al enviar a la impresora (${e.kind}). Quedó guardado en $path.")
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
