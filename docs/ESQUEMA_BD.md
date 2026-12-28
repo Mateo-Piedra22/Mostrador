@@ -2,9 +2,9 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Tablas totales**: 46
+- **Tablas totales**: 49
 - **Índices explícitos**: 21
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`
 
 ## Tablas
 
@@ -191,6 +191,18 @@
 ### `respaldo_config`
 - Origen: `004_impresion_y_respaldos.sql`
 - Columnas: `id` (INTEGER), `automatico_habilitado` (INTEGER), `frecuencia_horas` (INTEGER), `retencion_maxima` (INTEGER), `comprimir_gzip` (INTEGER), `ultimo_respaldo_en` (TEXT), `actualizado_en` (TEXT)
+
+### `arca_config`
+- Origen: `005_arca_y_cobros_digitales.sql`
+- Columnas: `id` (INTEGER), `habilitado` (INTEGER), `ambiente` (TEXT), `cuit_emisor` (TEXT), `razon_social` (TEXT), `punto_venta` (INTEGER), `condicion_iva` (TEXT), `inicio_actividades` (TEXT), `ruta_certificado_pem` (TEXT), `ruta_clave_privada_pem` (TEXT), `emitir_nc_automatica` (INTEGER), `actualizado_en` (TEXT)
+
+### `arca_tokens_ta`
+- Origen: `005_arca_y_cobros_digitales.sql`
+- Columnas: `ambiente` (TEXT), `token` (TEXT), `sign` (TEXT), `generado_en` (TEXT), `expira_en` (TEXT)
+
+### `cobro_digital_config`
+- Origen: `005_arca_y_cobros_digitales.sql`
+- Columnas: `id` (INTEGER), `qr_habilitado` (INTEGER), `proveedor` (TEXT), `alias_cbu` (TEXT), `nombre_comercio_qr` (TEXT), `ciudad_qr` (TEXT), `mp_habilitado` (INTEGER), `mp_pos_external_id` (TEXT), `mp_user_id` (TEXT), `actualizado_en` (TEXT)
 
 ## Índices
 

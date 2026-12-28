@@ -4,6 +4,7 @@ import {
   Database,
   FileText,
   HardDriveDownload,
+  Landmark,
   LogOut,
   Moon,
   Printer,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { BannerActualizacion } from "./componentes/BannerActualizacion";
 import { LogoMostrador } from "./componentes/LogoMostrador";
+import { PanelArcaCobros } from "./componentes/PanelArcaCobros";
 import { PanelCaja } from "./componentes/PanelCaja";
 import { PanelCatalogo } from "./componentes/PanelCatalogo";
 import { PanelClientes } from "./componentes/PanelClientes";
@@ -61,6 +63,7 @@ type VistaPrincipal =
   | "compras"
   | "reportes"
   | "impresion"
+  | "arca"
   | "seguridad"
   | "fundacion";
 
@@ -419,13 +422,14 @@ export function App() {
               <Database size={18} aria-hidden="true" />
               <span>Fundación</span>
             </button>
-          </div>
-
-          <div className="sb-grupo">
-            <div className="sb-grupo-titulo">Próximas fases</div>
-            <button type="button" className="sb-item" disabled>
-              <span>ARCA / AFIP</span>
-              <span className="sb-item-badge">F5</span>
+            <button
+              type="button"
+              className={`sb-item ${vista === "arca" ? "activo" : ""}`}
+              aria-current={vista === "arca" ? "page" : undefined}
+              onClick={() => setVista("arca")}
+            >
+              <Landmark size={18} aria-hidden="true" />
+              <span>ARCA y Cobros</span>
             </button>
           </div>
         </nav>
@@ -510,6 +514,8 @@ export function App() {
             <PanelReportes />
           ) : vista === "impresion" ? (
             <PanelImpresionEtiquetas />
+          ) : vista === "arca" ? (
+            <PanelArcaCobros />
           ) : vista === "seguridad" ? (
             <PanelSeguridad />
           ) : (

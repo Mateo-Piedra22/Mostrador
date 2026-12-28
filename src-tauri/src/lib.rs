@@ -1,6 +1,7 @@
 //! Biblioteca principal de Mostrador — ArgenPOS Lite Local (Tauri v2 + SQLite WAL).
 
 pub mod actualizador;
+pub mod arca;
 pub mod catalogo;
 pub mod comandos;
 pub mod core;
@@ -124,6 +125,15 @@ pub fn run() {
             comandos::reportes_impresion::guardar_config_respaldo,
             comandos::reportes_impresion::crear_respaldo_comprimido,
             comandos::reportes_impresion::listar_respaldos,
+            comandos::arca::obtener_config_arca,
+            comandos::arca::guardar_config_arca,
+            comandos::arca::cargar_credencial_arca,
+            comandos::arca::listar_cola_arca,
+            comandos::arca::encolar_venta_arca,
+            comandos::arca::procesar_cola_arca,
+            comandos::arca::obtener_config_cobro_digital,
+            comandos::arca::guardar_config_cobro_digital,
+            comandos::arca::generar_qr_cobro,
             actualizador::verificar_actualizacion,
             actualizador::instalar_actualizacion,
         ])

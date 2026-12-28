@@ -1,5 +1,6 @@
 //! Comandos IPC de Tauri expuestos por Mostrador (Fase 0 + Fase 1 RBAC).
 
+pub mod arca;
 pub mod catalogo;
 pub mod reportes_impresion;
 pub mod seguridad;

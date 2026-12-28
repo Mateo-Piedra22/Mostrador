@@ -4,6 +4,15 @@
 
 | Comando | Tipo | Origen | Descripción |
 | --- | --- | --- | --- |
+| `obtener_config_arca` | Sync | `src-tauri/src/comandos/arca.rs` | Obtiene la configuración ARCA (nunca retorna la clave privada). |
+| `guardar_config_arca` | Sync | `src-tauri/src/comandos/arca.rs` | Guarda la configuración ARCA validando el CUIT emisor (Módulo 11). |
+| `cargar_credencial_arca` | Sync | `src-tauri/src/comandos/arca.rs` | Carga y valida el certificado X.509 PEM y/o la clave privada PEM en `<data_dir>/certificados/`. |
+| `listar_cola_arca` | Sync | `src-tauri/src/comandos/arca.rs` | Lista los comprobantes recientes en la cola outbox offline `cola_arca`. |
+| `encolar_venta_arca` | Sync | `src-tauri/src/comandos/arca.rs` | Encola una venta existente para facturación electrónica ARCA. |
+| `procesar_cola_arca` | Sync | `src-tauri/src/comandos/arca.rs` | Procesa los comprobantes pendientes en `cola_arca`. |
+| `obtener_config_cobro_digital` | Sync | `src-tauri/src/comandos/arca.rs` | Obtiene la configuración de cobros digitales (QR interoperable y Mercado Pago). |
+| `guardar_config_cobro_digital` | Sync | `src-tauri/src/comandos/arca.rs` | Guarda la configuración de cobros digitales. |
+| `generar_qr_cobro` | Sync | `src-tauri/src/comandos/arca.rs` | Genera un payload QR interoperable EMVCo con CRC-16/CCITT-FALSE exacto. |
 | `listar_categorias` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista categorías de productos. |
 | `guardar_categoria` | Sync | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una categoría. |
 | `listar_unidades` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista unidades de medida. |

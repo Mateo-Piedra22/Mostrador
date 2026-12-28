@@ -358,6 +358,26 @@ pub fn registrar_devolucion(
         }
     }
 
+    // Nota de crédito automática en cola outbox ARCA si la venta original está fiscalizada
+    if let Ok(cfg_arca) = crate::arca::wsfe::obtener_config_arca(&tx) {
+        if cfg_arca.habilitado && cfg_arca.emitir_nc_automatica {
+            let tiene_factura: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM cola_arca WHERE venta_id = ?1 AND devolucion_id IS NULL",
+                    [entrada.venta_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if tiene_factura > 0 {
+                let _ = crate::arca::wsfe::encolar_nota_credito_devolucion(
+                    &tx,
+                    dev_id,
+                    entrada.venta_id,
+                );
+            }
+        }
+    }
+
     seguridad::registrar_auditoria(
         &tx,
         Some(actor),

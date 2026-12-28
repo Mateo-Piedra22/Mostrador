@@ -4,13 +4,13 @@ Sistema de **punto de venta (POS) y gestión comercial local-first** para comerc
 
 Reconstruido en **Tauri v2 (Rust) + SQLite WAL + React 19 + TypeScript + Vite**, con aritmética monetaria y fiscal exacta, perfiles multirubro activables dinámicamente, migrador desde el prototipo Blood (`mostrador.json` v1–v7), actualizador automático firmado y documentación/CI/CD automatizados **100% en español**.
 
-## Estado actual: Fase 0 — Fundación completada
-- Núcleo Rust seguro (`unsafe_code = "forbid"`, sin `unwrap`/`expect` en producción).
-- Base SQLite **WAL** con `foreign_keys = ON`, búsqueda instantánea **FTS5**, respaldo en caliente y checkpoint limpio antes de actualizar.
-- Esquema completo multirubro y preparado para **ARCA (ex-AFIP)** (Fase 5), incluyendo alícuotas reales en basis points (`0%`, `2,5%`, `5%`, `10,5%`, `21%`, `27%`) y validador de **CUIT Módulo 11**.
-- Migrador transaccional desde `mostrador.json` (prototipo Blood v1–v7, resguardado en `legacy/blood-prototype/`).
-- Frontend base accesible (**WCAG 2.2 AA+**), temas **Papel** y **Obsidiana**, y banner de actualizaciones firmadas.
-- Automatización completa de docs (`docs/ESQUEMA_BD.md`, `docs/COMANDOS_IPC.md`), `CHANGELOG.md` (`git-cliff`) y pipelines de GitHub Actions.
+## Estado actual: Fases 0–5 completadas (MVP de producción local-first)
+- **Fase 0 — Fundación**: Núcleo Rust seguro (`unsafe_code = "forbid"`, sin `unwrap`/`expect` en producción), SQLite **WAL** con **FTS5**, migrador desde `mostrador.json` (v1–v7), actualizador firmado (`tauri-plugin-updater`) y CI/CD completo.
+- **Fase 1 — Seguridad y RBAC dinámico**: Argon2id, sesiones CSPRNG revocables, rate-limiting, matriz de 25 permisos granulares, PIN de supervisor y auditoría inmutable.
+- **Fase 2 — Core transaccional ACID**: POS con carritos/esperas persistidos, pagos N-mixtos con vuelto exacto, devoluciones parciales prorrateadas (`FIN-01`/`02`/`03`), caja con arqueo por billetes ARS, cuenta corriente bidireccional (`FIN-08`) y presupuestos con vencimiento real (`FIN-09`).
+- **Fase 3 — Catálogo dinámico, balanzas y compras**: Categorías, unidades, alícuotas IVA, listas de precios, multi-código/bulto, kardex, aumento masivo con vista previa e historial, parser EAN-13 (`20–29`), lector USB HID en POS, compras multi-ítem y cuenta corriente de proveedores.
+- **Fase 4 — UX *Operate*, impresión y reportes P&L**: Responsive + `@media print`, motor ESC/POS PC858 (58mm/80mm, TCP 9100, Windows Spooler, cajón `ESC p`, QR nativo), etiquetas SVG EAN-13/Code 128B, reporte P&L real con ranking ABC y respaldos `.sqlite.gz` con retención.
+- **Fase 5 — ARCA/AFIP y cobros digitales**: Certificados X.509 PEM fuera del repo, WSAA/WSFEv1 (A/B/C y NC automáticas en devoluciones), cola outbox offline `cola_arca`, QR oficial ARCA v1, QR interoperable EMVCo (CRC-16/CCITT-FALSE) y configuración Mercado Pago POS.
 
 ## Comandos principales
 ```powershell

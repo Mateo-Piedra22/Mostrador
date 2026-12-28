@@ -61,7 +61,12 @@
 - [x] Documentación generada y verificada (`docs/ESQUEMA_BD.md`, `docs/COMANDOS_IPC.md`)
 - [x] Commit limpio en rama `main`
 
-## Fase 5 — ARCA/AFIP y Cobros Digitales (ACTUAL)
-- [ ] Certificados X.509, WSAA y WSFEv1 con cola outbox offline
-- [ ] Emisión Factura A/B/C, Notas de Crédito y QR obligatorio
-- [ ] Integración local QR / Mercado Pago
+## Fase 5 — ARCA/AFIP y Cobros Digitales (COMPLETADA)
+- [x] Certificados X.509 PEM fuera del repo, WSAA (TRA XML y cache TA 12h) y WSFEv1 con cola outbox offline (`cola_arca`)
+- [x] Emisión Factura A/B/C, Notas de Crédito automáticas en devoluciones y QR fiscal oficial Base64
+- [x] Integración local QR interoperable (EMVCo TLV + CRC-16/CCITT-FALSE) y configuración Mercado Pago POS
+
+### Checkpoint: Fase 5 (PROYECTO COMPLETO Fases 0–5)
+- [x] Todos los tests Rust y Vitest pasan con cero warnings
+- [x] Documentación generada y verificada (`docs/ESQUEMA_BD.md`, `docs/COMANDOS_IPC.md`)
+- [x] Commit limpio en rama `main`

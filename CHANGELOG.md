@@ -12,6 +12,10 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 - **fase-1:** Auditoría inmutable con actor, rol, entidad y detalle en todas las acciones sensibles.
 
 ### ✨ Funcionalidades
+- **fase-5:** Facturación electrónica ARCA/AFIP (`arca/{certificados,wsaa,wsfe,cobros_digitales}.rs`) con migración SQL `005_arca_y_cobros_digitales` (`arca_config`, `arca_tokens_ta`, `cobro_digital_config`).
+- **fase-5:** Validación y resguardo seguro de certificados X.509/claves PEM fuera del repositorio, constructor/parser WSAA con cache TA (12 h) y determinación automática de Factura/Nota de Crédito A, B y C.
+- **fase-5:** Cola outbox offline `cola_arca` con encolado automático en ventas y Notas de Crédito automáticas en devoluciones, además de generador oficial del QR fiscal ARCA v1 (`https://www.afip.gob.ar/fe/qr/?p=...`).
+- **fase-5:** Cobros digitales locales con QR interoperable argentino EMVCo TLV + CRC-16/CCITT-FALSE y configuración de punto de venta Mercado Pago (`PanelArcaCobros`).
 - **fase-4:** Motor térmico ESC/POS (`impresion/escpos.rs`) con codificación PC858/CP850, anchos 58mm/80mm, TCP 9100, Windows Print Spooler, apertura de cajón `ESC p` y QR nativo `GS ( k`.
 - **fase-4:** Generador vectorial SVG de etiquetas EAN-13 (cálculo automático de dígito verificador) y Code 128B (`impresion/etiquetas.rs`, `PanelImpresionEtiquetas`).
 - **fase-4:** Reporte P&L real exacto en centavos (Ventas netas − CMV neto − Gastos operativos), ranking ABC de rotación, alertas de stock/vencimientos y valorización de inventario (`reportes/pnl.rs`, `PanelReportes`).

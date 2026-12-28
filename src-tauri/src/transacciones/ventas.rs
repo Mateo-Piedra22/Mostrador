@@ -820,6 +820,13 @@ pub fn confirmar_venta(
         ),
     )?;
 
+    // Encolado automático en outbox offline ARCA si la facturación electrónica está habilitada
+    if let Ok(cfg_arca) = crate::arca::wsfe::obtener_config_arca(&tx) {
+        if cfg_arca.habilitado {
+            let _ = crate::arca::wsfe::encolar_venta_arca(&tx, venta_id);
+        }
+    }
+
     tx.commit()?;
     obtener_venta_detalle(conn, actor, venta_id)
 }

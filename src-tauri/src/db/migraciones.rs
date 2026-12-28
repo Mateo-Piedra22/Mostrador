@@ -33,6 +33,11 @@ const MIGRACIONES: &[Migracion] = &[
         nombre: "impresion_y_respaldos",
         sql: include_str!("sql/004_impresion_y_respaldos.sql"),
     },
+    Migracion {
+        version: 5,
+        nombre: "arca_y_cobros_digitales",
+        sql: include_str!("sql/005_arca_y_cobros_digitales.sql"),
+    },
 ];
 
 /// Aplica todas las migraciones pendientes en orden dentro de transacciones atómicas.
