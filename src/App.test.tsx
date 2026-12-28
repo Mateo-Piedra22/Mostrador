@@ -1,15 +1,18 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { BannerActualizacion } from "./componentes/BannerActualizacion";
 
 describe("App y BannerActualizacion", () => {
-  it("arranca directo en Vender con navegación limpia y aviso honesto de vista previa", async () => {
+  it("arranca directo en Vender con botón compacto de alertas sin franja horizontal invasiva", async () => {
     render(<App />);
     expect(
       await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Vista previa sin base local/i)).toBeInTheDocument();
+    expect(document.querySelector(".franja-alerta")).toBeNull();
+    const btnAlertas = screen.getByRole("button", { name: /Alertas del sistema\s*1/i });
+    fireEvent.click(btnAlertas);
+    expect(await screen.findByText(/Vista previa sin base local/i)).toBeInTheDocument();
     expect(screen.queryByText(/Integridad: OK/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Fundación/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Buscar…/i })).toBeInTheDocument();

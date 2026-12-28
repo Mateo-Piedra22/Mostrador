@@ -9,6 +9,7 @@ import { BadgeEstado } from "./ui/BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "./ui/CodigoQr";
 import { DateRangePicker } from "./ui/DateRangePicker";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { Select } from "./ui/Select";
@@ -236,7 +237,7 @@ export function PanelVentas() {
         <p>Historial unificado, comprobantes 58/80/A4, ticket de cambio, anulación y devoluciones.</p>
       </div>
 
-      {aviso && (
+      {!detalle && aviso && (
         <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
           <span>{aviso.texto}</span>
         </div>
@@ -351,12 +352,24 @@ export function PanelVentas() {
         />
       </section>
 
-      {detalle && (
-        <section className="card form-stack" aria-label={`Detalle de venta #${detalle.id}`}>
-          <div className="card-head">
-            <h2>
-              Ticket #{detalle.id} · {detalle.cliente_nombre}
-            </h2>
+      <Drawer
+        abierto={detalle !== null}
+        lado="derecha"
+        ancho="amplio"
+        titulo={detalle ? `Ticket #${detalle.id} · ${detalle.cliente_nombre}` : "Detalle de venta"}
+        onCerrar={() => setDetalle(null)}
+      >
+        {detalle && (
+          <div
+            className="form-stack"
+            role="region"
+            aria-label={`Detalle de venta #${detalle.id}`}
+          >
+            {aviso && (
+              <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
+                <span>{aviso.texto}</span>
+              </div>
+            )}
             <div className="acciones-fila">
               <button
                 type="button"
@@ -440,179 +453,202 @@ export function PanelVentas() {
                   );
                 })()}
             </div>
-          </div>
 
-          <div className="metric-grid" aria-label="Resumen económico del comprobante">
-            <div className="metric-cell">
-              <div className="metric-lbl">Subtotal / Descuento</div>
-              <div className="metric-val" style={{ fontSize: "1.05rem" }}>
-                {formatearCentavosEs(detalle.subtotal_centavos)}
+            <div className="metric-grid" aria-label="Resumen económico del comprobante">
+              <div className="metric-cell">
+                <div className="metric-lbl">Subtotal / Descuento</div>
+                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                  {formatearCentavosEs(detalle.subtotal_centavos)}
+                </div>
+                <div className="metric-sub">
+                  {detalle.descuento_centavos !== 0
+                    ? `Desc. (${formatearBpsEs(detalle.descuento_bps)}): -${formatearCentavosEs(Math.abs(detalle.descuento_centavos))}`
+                    : "Sin descuento"}
+                </div>
               </div>
-              <div className="metric-sub">
-                Desc. ({formatearBpsEs(detalle.descuento_bps)}):{" "}
-                -{formatearCentavosEs(Math.abs(detalle.descuento_centavos))}
+              <div className="metric-cell">
+                <div className="metric-lbl">Ajuste medio / IVA incl.</div>
+                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                  {detalle.ajuste_pago_centavos !== 0
+                    ? formatearCentavosEs(detalle.ajuste_pago_centavos)
+                    : "Sin ajuste"}
+                </div>
+                <div className="metric-sub">
+                  {detalle.ajuste_pago_etiqueta || "Sin ajuste"} · IVA:{" "}
+                  {formatearCentavosEs(detalle.iva_centavos)}
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-lbl">Total / Abonado / Vuelto</div>
+                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                  {formatearCentavosEs(detalle.total_centavos)}
+                </div>
+                <div className="metric-sub">
+                  Abonado: {formatearCentavosEs(detalle.abonado_centavos)} · Vuelto:{" "}
+                  {formatearCentavosEs(detalle.vuelto_centavos)}
+                </div>
               </div>
             </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Ajuste medio / IVA incl.</div>
-              <div className="metric-val" style={{ fontSize: "1.05rem" }}>
-                {formatearCentavosEs(detalle.ajuste_pago_centavos)}
-              </div>
-              <div className="metric-sub">
-                {detalle.ajuste_pago_etiqueta || "Sin ajuste"} · IVA:{" "}
-                {formatearCentavosEs(detalle.iva_centavos)}
-              </div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Total / Abonado / Vuelto</div>
-              <div className="metric-val" style={{ fontSize: "1.05rem" }}>
-                {formatearCentavosEs(detalle.total_centavos)}
-              </div>
-              <div className="metric-sub">
-                Abonado: {formatearCentavosEs(detalle.abonado_centavos)} · Vuelto:{" "}
-                {formatearCentavosEs(detalle.vuelto_centavos)}
-              </div>
-            </div>
-          </div>
 
-          {detalle.pagos.length > 0 && (
-            <div className="acciones-fila">
-              {detalle.pagos.map((p) => (
-                <span key={p.id} className="chip info">
-                  {p.medio_pago_nombre}
-                  {p.cuotas > 1 ? ` (${p.cuotas}c)` : ""}: {formatearCentavosEs(p.monto_centavos)}
-                </span>
-              ))}
-            </div>
-          )}
-
-          <div className="table-wrap" tabIndex={0} role="region" aria-label="Ítems de la venta">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Dev.</th>
-                  <th>Producto</th>
-                  <th>Vendido</th>
-                  <th>Devuelto</th>
-                  <th>Precio unit.</th>
-                  {puedeVerCosto && <th>Costo unit.</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {detalle.items.map((it) => {
-                  const disp = it.cantidad_milli - it.devuelto_milli;
-                  return (
-                    <tr key={it.id}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          disabled={disp <= 0 || detalle.anulada || !puedeDevolver}
-                          checked={Boolean(seleccion[it.id])}
-                          onChange={(e) =>
-                            setSeleccion((prev) => ({ ...prev, [it.id]: e.target.checked }))
-                          }
-                          aria-label={`Seleccionar ${it.nombre} para devolución`}
-                        />
-                      </td>
-                      <td dir="auto">{it.nombre}</td>
-                      <td className="mono">{formatearMilesimasEs(it.cantidad_milli)}</td>
-                      <td className="mono">{formatearMilesimasEs(it.devuelto_milli)}</td>
-                      <td className="mono">{formatearCentavosEs(it.precio_unit_centavos)}</td>
-                      {puedeVerCosto && (
-                        <td className="mono">
-                          {it.costo_unit_centavos === null
-                            ? "—"
-                            : formatearCentavosEs(it.costo_unit_centavos)}
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          {!detalle.anulada && puedeDevolver && (
-            <div className="acciones-fila">
-              <select
-                aria-label="Medio de reembolso"
-                value={medioDev}
-                onChange={(e) => setMedioDev(e.target.value)}
-              >
-                {medios.map((m) => (
-                  <option key={m.codigo} value={m.codigo}>
-                    {m.nombre}
-                  </option>
+            {detalle.pagos.length > 0 && (
+              <div className="acciones-fila">
+                {detalle.pagos.map((p) => (
+                  <span key={p.id} className="chip info">
+                    {p.medio_pago_nombre}
+                    {p.cuotas > 1 ? ` (${p.cuotas}c)` : ""}: {formatearCentavosEs(p.monto_centavos)}
+                  </span>
                 ))}
-              </select>
-              <input
-                type="text"
-                placeholder="Motivo de devolución"
-                aria-label="Motivo de devolución"
-                value={motivoDev}
-                onChange={(e) => setMotivoDev(e.target.value)}
-              />
-              <label className="check-inline">
+              </div>
+            )}
+
+            <TablaDatos
+              ariaLabel="Ítems de la venta"
+              filas={detalle.items}
+              obtenerClave={(it) => it.id}
+              columnas={[
+                {
+                  clave: "dev",
+                  titulo: "Dev.",
+                  render: (it) => {
+                    const disp = it.cantidad_milli - it.devuelto_milli;
+                    return (
+                      <input
+                        type="checkbox"
+                        disabled={disp <= 0 || detalle.anulada || !puedeDevolver}
+                        checked={Boolean(seleccion[it.id])}
+                        onChange={(e) =>
+                          setSeleccion((prev) => ({ ...prev, [it.id]: e.target.checked }))
+                        }
+                        aria-label={`Seleccionar ${it.nombre} para devolución`}
+                      />
+                    );
+                  },
+                },
+                {
+                  clave: "nombre",
+                  titulo: "Producto",
+                  render: (it) => <span dir="auto">{it.nombre}</span>,
+                },
+                {
+                  clave: "vendido",
+                  titulo: "Vendido",
+                  alineacion: "right",
+                  render: (it) => (
+                    <span className="mono nowrap">{formatearMilesimasEs(it.cantidad_milli)}</span>
+                  ),
+                },
+                {
+                  clave: "devuelto",
+                  titulo: "Devuelto",
+                  alineacion: "right",
+                  render: (it) => (
+                    <span className="mono nowrap">{formatearMilesimasEs(it.devuelto_milli)}</span>
+                  ),
+                },
+                {
+                  clave: "precio",
+                  titulo: "Precio unit.",
+                  alineacion: "right",
+                  render: (it) => (
+                    <span className="mono nowrap">{formatearCentavosEs(it.precio_unit_centavos)}</span>
+                  ),
+                },
+                ...(puedeVerCosto
+                  ? [
+                      {
+                        clave: "costo",
+                        titulo: "Costo unit.",
+                        alineacion: "right" as const,
+                        render: (it: (typeof detalle.items)[number]) => (
+                          <span className="mono nowrap">
+                            {it.costo_unit_centavos === null
+                              ? "—"
+                              : formatearCentavosEs(it.costo_unit_centavos)}
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+
+            {!detalle.anulada && puedeDevolver && (
+              <div className="acciones-fila">
+                <select
+                  aria-label="Medio de reembolso"
+                  value={medioDev}
+                  onChange={(e) => setMedioDev(e.target.value)}
+                >
+                  {medios.map((m) => (
+                    <option key={m.codigo} value={m.codigo}>
+                      {m.nombre}
+                    </option>
+                  ))}
+                </select>
                 <input
-                  type="checkbox"
-                  checked={reponeStock}
-                  onChange={(e) => setReponeStock(e.target.checked)}
+                  type="text"
+                  placeholder="Motivo de devolución"
+                  aria-label="Motivo de devolución"
+                  value={motivoDev}
+                  onChange={(e) => setMotivoDev(e.target.value)}
                 />
-                <span>Reponer stock</span>
-              </label>
-              <button
-                type="button"
-                className="btn btn-primario btn-sm"
-                onClick={() => void manejarDevolucion()}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                <span>Registrar devolución</span>
-              </button>
-            </div>
-          )}
-        </section>
-      )}
+                <label className="check-inline">
+                  <input
+                    type="checkbox"
+                    checked={reponeStock}
+                    onChange={(e) => setReponeStock(e.target.checked)}
+                  />
+                  <span>Reponer stock</span>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-primario btn-sm"
+                  onClick={() => void manejarDevolucion()}
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  <span>Registrar devolución</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </Drawer>
 
       <section className="card" aria-labelledby="titulo-devoluciones">
         <div className="card-head">
           <h2 id="titulo-devoluciones">Devoluciones recientes ({devoluciones.length})</h2>
         </div>
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Tabla de devoluciones">
-          <table className="data">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Venta</th>
-                <th>Fecha</th>
-                <th>Medio</th>
-                <th>Cant.</th>
-                <th>Reembolso</th>
-                <th>Motivo</th>
-              </tr>
-            </thead>
-            <tbody>
-              {devoluciones.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="texto-suave">
-                    Sin devoluciones registradas.
-                  </td>
-                </tr>
-              ) : (
-                devoluciones.map((d) => (
-                  <tr key={d.id}>
-                    <td className="mono">#{d.id}</td>
-                    <td className="mono">#{d.venta_id}</td>
-                    <td className="mono">{d.fecha}</td>
-                    <td>{d.medio_pago_nombre}</td>
-                    <td className="mono">{formatearMilesimasEs(d.total_milli)}</td>
-                    <td className="mono">{formatearCentavosEs(d.reembolso_centavos)}</td>
-                    <td>{d.motivo}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <TablaDatos
+          ariaLabel="Tabla de devoluciones"
+          filas={devoluciones}
+          obtenerClave={(d) => d.id}
+          vacio="Sin devoluciones registradas."
+          columnas={[
+            { clave: "id", titulo: "#", render: (d) => <span className="mono nowrap">#{d.id}</span> },
+            {
+              clave: "venta",
+              titulo: "Venta",
+              render: (d) => <span className="mono nowrap">#{d.venta_id}</span>,
+            },
+            { clave: "fecha", titulo: "Fecha", render: (d) => <span className="mono nowrap">{d.fecha}</span> },
+            { clave: "medio", titulo: "Medio", render: (d) => d.medio_pago_nombre },
+            {
+              clave: "cant",
+              titulo: "Cant.",
+              alineacion: "right",
+              render: (d) => <span className="mono nowrap">{formatearMilesimasEs(d.total_milli)}</span>,
+            },
+            {
+              clave: "reembolso",
+              titulo: "Reembolso",
+              alineacion: "right",
+              render: (d) => (
+                <span className="mono nowrap">{formatearCentavosEs(d.reembolso_centavos)}</span>
+              ),
+            },
+            { clave: "motivo", titulo: "Motivo", render: (d) => d.motivo },
+          ]}
+        />
       </section>
 
       <ModalComprobante

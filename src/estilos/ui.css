@@ -148,8 +148,26 @@ dialog.drawer {
   transition: transform 240ms var(--ease-drawer);
 }
 
+dialog.drawer[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 dialog.drawer.drawer-derecha {
   margin-left: auto;
+}
+
+dialog.drawer.drawer-amplio {
+  width: min(760px, 95dvw);
+  max-width: 95dvw;
+}
+
+.drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
 }
 
 @starting-style {
@@ -407,6 +425,10 @@ dialog.modal-paleta::backdrop {
   border-bottom: 1px solid var(--line);
 }
 
+.paleta-input-wrap:focus-within {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
 .paleta-input-wrap input {
   border: 0;
   flex: 1;
@@ -451,17 +473,27 @@ dialog.modal-paleta::backdrop {
 .paleta-item:focus-visible {
   background: var(--accent-soft);
   color: var(--accent-text);
-  outline: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 /* POS ergonómico 100dvh — Total y Cobrar (F12) SIEMPRE sobre el fold */
 .pos-shell {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(350px, 430px);
-  height: calc(100dvh - var(--topbar-h));
-  min-height: 520px;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   overflow: hidden;
   background: var(--bg);
+}
+
+.pos-mobile-tabs {
+  display: none;
+}
+
+.pos-mobile-bar {
+  display: none;
 }
 
 .pos-izq {
@@ -596,16 +628,22 @@ dialog.modal-paleta::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: nowrap;
-  overflow-x: auto;
-  padding: 4px 10px;
-  font-size: 0.69rem;
+  overflow: hidden;
+  padding: 4px 8px;
+  font-size: 0.66rem;
   color: var(--ink-muted);
   border-top: 1px solid var(--line);
   background: var(--surface-sub);
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+@media (max-width: 1120px) {
+  .pos-shortcuts .pos-shortcut-sec {
+    display: none;
+  }
 }
 
 kbd {
@@ -646,17 +684,41 @@ kbd {
 
 @media (max-width: 1023px) {
   .pos-shell {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
     height: auto;
     min-height: calc(100dvh - var(--topbar-h));
     overflow: visible;
+    padding-bottom: 68px;
+  }
+  .pos-mobile-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: 12;
+  }
+  .pos-shell.movil-catalogo .pos-der {
+    display: none;
+  }
+  .pos-shell.movil-ticket .pos-izq {
+    display: none;
   }
   .pos-izq {
     border-right: 0;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 0;
+    flex: 1;
+  }
+  .pos-der {
+    flex: 1;
   }
   .pos-productos-scroll {
-    max-height: 38dvh;
+    max-height: none;
+    overflow-y: visible;
   }
   .pos-ticket-footer {
     position: static;
@@ -664,6 +726,21 @@ kbd {
   }
   .pos-shortcuts {
     display: none;
+  }
+  .pos-mobile-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 18;
+    padding: 10px 12px max(10px, env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-md);
   }
 }
 
@@ -744,7 +821,7 @@ kbd {
 
 .btn-filtros-con-activos {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
 }
 
@@ -846,4 +923,171 @@ kbd {
 .pos-linea-row.con-error-stock {
   border-color: var(--err);
   background: var(--err-soft);
+}
+
+/* Popover compacto de alertas en topbar */
+.popover-alertas-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.btn-alertas-trigger {
+  position: relative;
+  gap: 5px;
+  min-width: 34px;
+  padding-inline: 8px;
+}
+
+.btn-alertas-trigger.tono-err {
+  border-color: var(--err);
+  color: var(--err-text);
+  background: var(--err-soft);
+}
+
+.btn-alertas-trigger.tono-warn {
+  border-color: var(--warn);
+  color: var(--warn-text);
+  background: var(--warn-soft);
+}
+
+.btn-alertas-trigger.tono-info {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.alerta-badge-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.alerta-badge-count.tono-err {
+  background: var(--err);
+  color: var(--danger-ink);
+}
+
+.alerta-badge-count.tono-warn {
+  background: var(--warn);
+  color: var(--danger-ink);
+}
+
+.popover-alertas {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(360px, calc(100dvw - 24px));
+  max-height: min(420px, calc(100dvh - 80px));
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  z-index: 60;
+  overflow: hidden;
+}
+
+.popover-alertas-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+
+.popover-alertas-body {
+  padding: 8px 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alerta-popover-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  font-size: 0.84rem;
+}
+
+.alerta-popover-item.tono-err {
+  background: var(--err-soft);
+  border-color: var(--err);
+  color: var(--err-text);
+}
+
+.alerta-popover-item.tono-warn {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--warn-text);
+}
+
+.alerta-popover-item.tono-info {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.alerta-popover-texto {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* Barras HTML/CSS responsivas para Reportes (nunca recortan montos) */
+.barras-reporte-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.barras-reporte-fila {
+  display: grid;
+  grid-template-columns: minmax(90px, 130px) minmax(60px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+}
+
+.barras-reporte-etiqueta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.barras-reporte-pista {
+  height: 12px;
+  background: var(--surface-hover);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.barras-reporte-relleno {
+  height: 100%;
+  min-width: 4px;
+  background: var(--accent);
+  border-radius: var(--radius-full);
+}
+
+.barras-reporte-monto {
+  white-space: nowrap;
+  text-align: right;
+  font-weight: 600;
 }

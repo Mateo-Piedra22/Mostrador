@@ -809,13 +809,13 @@ export async function instalarMockTauriEnPagina(
                 devolucion_id: null,
                 tipo_comprobante: 6,
                 punto_venta: 1,
-                numero_comprobante: null,
-                estado: esWorst ? "error" : "pendiente",
-                cae: "",
-                cae_vencimiento: "",
-                qr_payload: "",
+                numero_comprobante: esWorst ? null : 42,
+                estado: esWorst ? "error" : "emitido",
+                cae: esWorst ? "" : "74123456789012",
+                cae_vencimiento: esWorst ? "" : "20270107",
+                qr_payload: esWorst ? "" : "https://www.arca.gob.ar/fe/qr/?p=eyJ2ZXIiOjF9",
                 error_ultimo: esWorst ? "Error simulado de conexión en homologación." : "",
-                intentos: esWorst ? 3 : 0,
+                intentos: esWorst ? 3 : 1,
                 creado_en: "2026-12-28 09:40",
                 proximo_reintento_en: esWorst ? "2026-12-28 10:40" : null,
                 condicion_iva_receptor_id: 5,
@@ -825,7 +825,17 @@ export async function instalarMockTauriEnPagina(
                 cbte_asoc_pto_vta: null,
                 cbte_asoc_nro: null,
                 observaciones_json: "[]",
-                qr_geometria: null,
+                qr_geometria: esWorst
+                  ? null
+                  : {
+                      size: 21,
+                      rects: [
+                        { x: 0, y: 0, w: 7, h: 1 },
+                        { x: 0, y: 6, w: 7, h: 1 },
+                        { x: 14, y: 0, w: 7, h: 1 },
+                        { x: 2, y: 2, w: 3, h: 3 },
+                      ],
+                    },
               },
             ];
           case "reintentar_item_arca":

@@ -73,7 +73,7 @@ export function PantallaLogin({ onExito }: Props) {
           <LogoMostrador size={44} />
           <div>
             <h1>Mostrador</h1>
-            <p>ArgenPOS Lite · Acceso local protegido</p>
+            <p>Acceso local protegido</p>
           </div>
         </div>
 

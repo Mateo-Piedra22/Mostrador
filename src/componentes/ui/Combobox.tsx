@@ -16,6 +16,7 @@ export interface OpcionCombobox {
 export function Combobox({
   id: idProp,
   etiqueta,
+  ariaLabel,
   opciones,
   valor,
   placeholder = "Buscar…",
@@ -26,6 +27,7 @@ export function Combobox({
 }: {
   id?: string | undefined;
   etiqueta?: string | undefined;
+  ariaLabel?: string | undefined;
   opciones: OpcionCombobox[];
   valor: string;
   placeholder?: string | undefined;
@@ -109,6 +111,7 @@ export function Combobox({
           type="text"
           role="combobox"
           autoComplete="off"
+          aria-label={!etiqueta ? ariaLabel : undefined}
           aria-expanded={abierto}
           aria-controls={listId}
           aria-autocomplete="list"

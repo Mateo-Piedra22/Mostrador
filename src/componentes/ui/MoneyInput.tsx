@@ -7,6 +7,7 @@ import { useId } from "react";
 export function MoneyInput({
   id: idProp,
   etiqueta,
+  ariaLabel,
   valor,
   prefijo = "$",
   placeholder = "0,00",
@@ -16,6 +17,7 @@ export function MoneyInput({
 }: {
   id?: string | undefined;
   etiqueta?: string | undefined;
+  ariaLabel?: string | undefined;
   valor: string;
   prefijo?: string | undefined;
   placeholder?: string | undefined;
@@ -41,6 +43,7 @@ export function MoneyInput({
         className="mono"
         placeholder={placeholder}
         disabled={deshabilitado}
+        aria-label={!etiqueta ? ariaLabel : undefined}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errId : undefined}
         value={valor}
@@ -68,6 +71,7 @@ export function MoneyInput({
 export function QuantityInput({
   id: idProp,
   etiqueta,
+  ariaLabel,
   valor,
   unidad = "un",
   placeholder = "1",
@@ -77,6 +81,7 @@ export function QuantityInput({
 }: {
   id?: string | undefined;
   etiqueta?: string | undefined;
+  ariaLabel?: string | undefined;
   valor: string;
   unidad?: string | undefined;
   placeholder?: string | undefined;
@@ -99,6 +104,7 @@ export function QuantityInput({
         className="mono"
         placeholder={placeholder}
         disabled={deshabilitado}
+        aria-label={!etiqueta ? ariaLabel : undefined}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errId : undefined}
         value={valor}

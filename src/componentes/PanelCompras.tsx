@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Edit3, Plus, Trash2, Truck } from "lucide-react";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
+import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import {
   guardarProveedor,
@@ -385,7 +387,7 @@ export function PanelCompras() {
         <p>Ingreso multi-ítem con último costo, lotes/vencimientos, alertas de suba y pagos parciales.</p>
       </div>
 
-      {mensaje && (
+      {!provDetalle && mensaje && (
         <div className={`alerta ${mensaje.tipo}`} role={mensaje.tipo === "err" ? "alert" : "status"}>
           <span>{mensaje.texto}</span>
         </div>
@@ -697,74 +699,74 @@ export function PanelCompras() {
         </div>
       </section>
 
-      {provDetalle && (
-        <section className="card form-stack">
-          <div className="card-head">
-            <h2>Cuenta corriente — {provDetalle.nombre}</h2>
-            <button type="button" className="btn btn-sm" onClick={() => setProvDetalle(null)}>
-              Cerrar
-            </button>
-          </div>
-          <form className="acciones-fila" onSubmit={(e) => void manejarPagoParcial(e)}>
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder="Monto pago parcial $"
-              aria-label="Monto del pago parcial"
-              value={pagoParcialMonto}
-              onChange={(e) => setPagoParcialMonto(e.target.value)}
-              required
-            />
-            <input
-              type="text"
-              placeholder="Referencia / nota"
-              aria-label="Nota del pago parcial"
-              value={pagoParcialNota}
-              onChange={(e) => setPagoParcialNota(e.target.value)}
-            />
-            <label className="chip">
+      <Drawer
+        abierto={provDetalle !== null}
+        lado="derecha"
+        ancho="amplio"
+        titulo={provDetalle ? `Cuenta corriente — ${provDetalle.nombre}` : "Cuenta corriente"}
+        onCerrar={() => setProvDetalle(null)}
+      >
+        {provDetalle && (
+          <div className="form-stack">
+            {mensaje && (
+              <div className={`alerta ${mensaje.tipo}`} role={mensaje.tipo === "err" ? "alert" : "status"}>
+                <span>{mensaje.texto}</span>
+              </div>
+            )}
+            <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+              <span className={`chip mono ${provDetalle.saldo_centavos > 0 ? "err" : "ok"}`}>
+                Saldo adeudado: {formatearCentavosEs(provDetalle.saldo_centavos)}
+              </span>
+            </div>
+            <form className="acciones-fila" onSubmit={(e) => void manejarPagoParcial(e)}>
               <input
-                type="checkbox"
-                checked={pagoParcialDeCaja}
-                onChange={(e) => setPagoParcialDeCaja(e.target.checked)}
-              />{" "}
-              Pagado de caja
-            </label>
-            <button type="submit" className="btn btn-primario btn-sm">
-              Registrar pago parcial
-            </button>
-          </form>
-          <div className="table-wrap" tabIndex={0} role="region" aria-label="Cuenta corriente proveedor">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Fecha</th>
-                  <th>Tipo</th>
-                  <th>Monto</th>
-                  <th>Nota</th>
-                </tr>
-              </thead>
-              <tbody>
-                {movimientosProv.map((m) => (
-                  <tr key={m.id}>
-                    <td className="mono">{m.fecha}</td>
-                    <td>{m.tipo}</td>
-                    <td className="mono">{formatearCentavosEs(m.monto_centavos)}</td>
-                    <td>{m.nota || "—"}</td>
-                  </tr>
-                ))}
-                {movimientosProv.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="texto-suave">
-                      Sin movimientos registrados.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                type="text"
+                inputMode="decimal"
+                placeholder="Monto pago parcial $"
+                aria-label="Monto del pago parcial"
+                value={pagoParcialMonto}
+                onChange={(e) => setPagoParcialMonto(e.target.value)}
+                required
+              />
+              <input
+                type="text"
+                placeholder="Referencia / nota"
+                aria-label="Nota del pago parcial"
+                value={pagoParcialNota}
+                onChange={(e) => setPagoParcialNota(e.target.value)}
+              />
+              <label className="chip">
+                <input
+                  type="checkbox"
+                  checked={pagoParcialDeCaja}
+                  onChange={(e) => setPagoParcialDeCaja(e.target.checked)}
+                />{" "}
+                Pagado de caja
+              </label>
+              <button type="submit" className="btn btn-primario btn-sm">
+                Registrar pago parcial
+              </button>
+            </form>
+            <TablaDatos
+              ariaLabel="Cuenta corriente proveedor"
+              filas={movimientosProv}
+              obtenerClave={(m) => m.id}
+              vacio="Sin movimientos registrados."
+              columnas={[
+                { clave: "fecha", titulo: "Fecha", render: (m) => <span className="mono nowrap">{m.fecha}</span> },
+                { clave: "tipo", titulo: "Tipo", render: (m) => m.tipo },
+                {
+                  clave: "monto",
+                  titulo: "Monto",
+                  alineacion: "right",
+                  render: (m) => <span className="mono nowrap">{formatearCentavosEs(m.monto_centavos)}</span>,
+                },
+                { clave: "nota", titulo: "Nota", render: (m) => m.nota || "—" },
+              ]}
+            />
           </div>
-        </section>
-      )}
+        )}
+      </Drawer>
 
       <section className="card form-stack">
         <h2>Compras recientes</h2>

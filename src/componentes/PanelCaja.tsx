@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { Printer } from "lucide-react";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
+import { BadgeEstado } from "./ui/BadgeEstado";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearCentavosEs, parsearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
 import { turnoAReporteZ } from "../lib/impresion_helpers";
@@ -268,44 +270,59 @@ export function PanelCaja() {
               </button>
             </form>
 
-            <div className="table-wrap" tabIndex={0} role="region" aria-label="Movimientos del turno">
-              <table className="data">
-                <thead>
-                  <tr>
-                    <th>Fecha</th>
-                    <th>Tipo</th>
-                    <th>Concepto</th>
-                    <th>Monto</th>
-                    <th>Acción</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {turno.movimientos.map((m) => (
-                    <tr key={m.id}>
-                      <td className="mono">{m.fecha}</td>
-                      <td>{m.tipo}</td>
-                      <td>{m.concepto}</td>
-                      <td className="mono">
-                        {m.monto_centavos === null ? "—" : formatearCentavosEs(m.monto_centavos)}
-                      </td>
-                      <td>
-                        {!m.anulado && ["ingreso", "egreso", "retiro"].includes(m.tipo) ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => setMovAAnularId(m.id)}
-                          >
-                            Anular
-                          </button>
-                        ) : (
-                          <span className="texto-suave">{m.anulado ? "Anulado" : "—"}</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <TablaDatos
+              ariaLabel="Movimientos del turno"
+              filas={turno.movimientos}
+              obtenerClave={(m) => m.id}
+              vacio="Sin movimientos en este turno."
+              columnas={[
+                { clave: "fecha", titulo: "Fecha", render: (m) => <span className="mono nowrap">{m.fecha}</span> },
+                {
+                  clave: "tipo",
+                  titulo: "Tipo",
+                  render: (m) => (
+                    <BadgeEstado
+                      tono={
+                        m.tipo === "ingreso" || m.tipo === "cobro_fiado"
+                          ? "ok"
+                          : m.tipo === "egreso" || m.tipo === "retiro" || m.tipo === "devolucion"
+                            ? "err"
+                            : "info"
+                      }
+                    >
+                      {m.tipo.replaceAll("_", " ")}
+                    </BadgeEstado>
+                  ),
+                },
+                { clave: "concepto", titulo: "Concepto", render: (m) => m.concepto },
+                {
+                  clave: "monto",
+                  titulo: "Monto",
+                  alineacion: "right",
+                  render: (m) => (
+                    <span className="mono nowrap">
+                      {m.monto_centavos === null ? "—" : formatearCentavosEs(m.monto_centavos)}
+                    </span>
+                  ),
+                },
+                {
+                  clave: "accion",
+                  titulo: "Acción",
+                  render: (m) =>
+                    !m.anulado && ["ingreso", "egreso", "retiro"].includes(m.tipo) ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setMovAAnularId(m.id)}
+                      >
+                        Anular
+                      </button>
+                    ) : (
+                      <span className="texto-suave">{m.anulado ? "Anulado" : "—"}</span>
+                    ),
+                },
+              ]}
+            />
           </section>
 
           <section className="card form-stack" aria-label="Arqueo por billetes ARS">
@@ -377,49 +394,79 @@ export function PanelCaja() {
 
       <section className="card" aria-label="Historial de turnos">
         <h2>Últimos turnos ({historial.length})</h2>
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Historial de turnos">
-          <table className="data">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Apertura</th>
-                <th>Cierre</th>
-                <th>Esperado</th>
-                <th>Contado</th>
-                <th>Diferencia</th>
-                <th>Reporte Z</th>
-              </tr>
-            </thead>
-            <tbody>
-              {historial.map((h) => (
-                <tr key={h.id}>
-                  <td className="mono">#{h.id}</td>
-                  <td className="mono">{h.abierto_en}</td>
-                  <td className="mono">{h.cerrado_en ?? "Abierto"}</td>
-                  <td className="mono">
-                    {h.esperado_centavos === null ? "—" : formatearCentavosEs(h.esperado_centavos)}
-                  </td>
-                  <td className="mono">{formatearCentavosEs(h.contado_centavos)}</td>
-                  <td className="mono">
-                    {h.diferencia_centavos === null
-                      ? "—"
-                      : formatearCentavosEs(h.diferencia_centavos)}
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setReporteZ(turnoAReporteZ(h, perfil))}
-                    >
-                      <Printer size={14} aria-hidden="true" />
-                      <span>Z</span>
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <TablaDatos
+          ariaLabel="Historial de turnos"
+          filas={historial}
+          obtenerClave={(h) => h.id}
+          vacio="Sin turnos anteriores."
+          columnas={[
+            { clave: "id", titulo: "#", render: (h) => <span className="mono nowrap">#{h.id}</span> },
+            {
+              clave: "apertura",
+              titulo: "Apertura",
+              render: (h) => <span className="mono nowrap">{h.abierto_en}</span>,
+            },
+            {
+              clave: "cierre",
+              titulo: "Cierre",
+              render: (h) => <span className="mono nowrap">{h.cerrado_en ?? "Abierto"}</span>,
+            },
+            {
+              clave: "esperado",
+              titulo: "Esperado",
+              alineacion: "right",
+              render: (h) => (
+                <span className="mono nowrap">
+                  {h.esperado_centavos === null ? "—" : formatearCentavosEs(h.esperado_centavos)}
+                </span>
+              ),
+            },
+            {
+              clave: "contado",
+              titulo: "Contado",
+              alineacion: "right",
+              render: (h) => <span className="mono nowrap">{formatearCentavosEs(h.contado_centavos)}</span>,
+            },
+            {
+              clave: "dif",
+              titulo: "Diferencia",
+              alineacion: "right",
+              render: (h) => (
+                <span
+                  className="mono nowrap"
+                  style={
+                    h.diferencia_centavos === null
+                      ? undefined
+                      : h.diferencia_centavos < 0
+                        ? { color: "var(--err-text)", fontWeight: 600 }
+                        : h.diferencia_centavos > 0
+                          ? { color: "var(--warn-text)", fontWeight: 600 }
+                          : { color: "var(--ok-text)", fontWeight: 600 }
+                  }
+                >
+                  {h.diferencia_centavos === null
+                    ? "—"
+                    : formatearCentavosEs(h.diferencia_centavos)}
+                </span>
+              ),
+            },
+            {
+              clave: "reporte",
+              titulo: "Reporte Z",
+              render: (h) => (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label={`Ver Reporte Z del turno #${h.id}`}
+                  onClick={() => setReporteZ(turnoAReporteZ(h, perfil))}
+                >
+                  <Printer size={14} aria-hidden="true" />
+                  <span>Reporte Z</span>
+                </button>
+              ),
+            },
+          ]}
+        />
       </section>
 
       <ModalComprobante

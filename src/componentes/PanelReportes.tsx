@@ -250,37 +250,46 @@ export function PanelReportes() {
             <section className="card form-stack">
               <h2>Desglose por medio de pago</h2>
               {reporte.medios_pago.length > 0 && (
-                <svg
-                  viewBox={`0 0 360 ${Math.max(40, reporte.medios_pago.length * 34)}`}
-                  width="100%"
-                  role="img"
+                <div
+                  className="barras-reporte-lista"
+                  role="list"
                   aria-label="Gráfico de ventas por medio de pago"
                 >
-                  {reporte.medios_pago.map((m, i) => {
-                    const ancho = Math.max(4, Math.trunc((m.total_centavos / maxMedio) * 180));
-                    const y = i * 34 + 6;
+                  {reporte.medios_pago.map((m) => {
+                    const pct =
+                      maxMedio > 0 ? Math.max(2, Math.min(100, Math.trunc((m.total_centavos * 100) / maxMedio))) : 0;
+                    const etiquetaMedio: Record<string, string> = {
+                      efectivo: "Efectivo",
+                      transferencia: "Transferencia",
+                      qr: "QR / Billetera",
+                      mercado_pago: "Mercado Pago",
+                      mercadopago_qr: "Mercado Pago QR",
+                      mercadopago_point: "Mercado Pago Point",
+                      debito: "Débito",
+                      tarjeta_debito: "Tarjeta Débito",
+                      credito: "Crédito",
+                      tarjeta_credito: "Tarjeta Crédito",
+                      fiado: "Cuenta corriente",
+                    };
+                    const label = etiquetaMedio[m.medio_pago_codigo] ?? m.medio_pago_codigo.replaceAll("_", " ");
                     return (
-                      <g key={m.medio_pago_codigo}>
-                        <title>
-                          {m.medio_pago_codigo}: {formatearCentavosEs(m.total_centavos)}
-                        </title>
-                        <text x={0} y={y + 14} fontSize={11} fill="var(--ink)">
-                          {m.medio_pago_codigo}
-                        </text>
-                        <rect x={95} y={y + 3} width={ancho} height={15} rx={3} fill="var(--accent)" />
-                        <text
-                          x={102 + ancho}
-                          y={y + 14}
-                          fontSize={10.5}
-                          fontFamily="monospace"
-                          fill="var(--ink)"
-                        >
+                      <div
+                        key={m.medio_pago_codigo}
+                        className="barras-reporte-fila"
+                        role="listitem"
+                        title={`${label}: ${formatearCentavosEs(m.total_centavos)}`}
+                      >
+                        <span className="barras-reporte-etiqueta">{label}</span>
+                        <div className="barras-reporte-pista" aria-hidden="true">
+                          <div className="barras-reporte-relleno" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="mono barras-reporte-monto">
                           {formatearCentavosEs(m.total_centavos)}
-                        </text>
-                      </g>
+                        </span>
+                      </div>
                     );
                   })}
-                </svg>
+                </div>
               )}
               <div className="table-wrap" tabIndex={0} role="region" aria-label="Medios de pago">
                 <table className="data">

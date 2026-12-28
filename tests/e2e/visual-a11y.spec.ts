@@ -103,6 +103,8 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
       await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema });
       await page.goto("/#/pos");
       await esperarVistaLista(page);
+      // Fase 12 (UI-010): el menú hamburguesa debe permanecer oculto en desktop 1366x768.
+      await expect(page.locator(".btn-hamburguesa")).toBeHidden();
 
       const hallazgos: string[] = [];
       for (const vista of VISTAS) {
@@ -308,6 +310,130 @@ test.describe("Gate @media print (Comprobante X 58/80/A4 y Ticket de cambio)", (
         path: path.join(DIR_CAPTURAS, "ventas_detalle_1366x768.png"),
         fullPage: false,
       });
+    }
+  });
+});
+
+test.describe("Fase 12 — Topbar compacta, presupuestos reales, drawers/modales y móvil sin overflow", () => {
+  test("worst-case con alerta y filtro activo en Obsidiana: sin franja invasiva, Cobrar en fold y WCAG 0 fallas", async ({
+    page,
+  }) => {
+    for (const vp of [
+      { width: 1366, height: 768, tag: "1366x768" },
+      { width: 1024, height: 768, tag: "1024x768" },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await instalarMockTauriEnPagina(page, { escenario: "worst", rol: "admin", tema: "obsidiana" });
+      await page.goto("/#/pos");
+      await esperarVistaLista(page);
+
+      // Sin franja horizontal ni banner invasivo que empuje el POS hacia abajo.
+      await expect(page.locator(".franja-alerta")).toHaveCount(0);
+      await expect(page.locator(".btn-hamburguesa")).toBeHidden();
+
+      // Botón compacto de alertas con contador en topbar.
+      const btnAlertas = page
+        .locator(".topbar, header")
+        .getByRole("button", { name: /alerta|notificaci/i })
+        .first();
+      await expect(btnAlertas).toBeVisible();
+      await expect(btnAlertas).toContainText(/\d+/);
+
+      // Activar un filtro en POS y cerrarlo para verificar contraste de 'Filtros (1)' en Obsidiana.
+      const btnFiltros = page.getByRole("button", { name: /^Filtros/i }).first();
+      if (await btnFiltros.isVisible()) {
+        await btnFiltros.click();
+        await page.waitForTimeout(150);
+        const toggleStock = page.getByLabel(/ocultar sin stock|solo con stock/i).first();
+        if (await toggleStock.isVisible()) {
+          await toggleStock.click();
+        }
+        await btnFiltros.click();
+        await page.waitForTimeout(150);
+      }
+
+      const btnCobrar = page.getByRole("button", { name: /Confirmar venta|Cobrar/i }).first();
+      await expect(btnCobrar).toBeVisible();
+      const box = await btnCobrar.boundingBox();
+      expect(box, `BoundingBox de Cobrar ausente en worst ${vp.tag}`).not.toBeNull();
+      if (box) {
+        expect(
+          box.y + box.height,
+          `Cobrar quedó bajo el fold con alertas en ${vp.tag} (bottom=${Math.round(box.y + box.height)}, vh=${vp.height})`,
+        ).toBeLessThanOrEqual(vp.height);
+      }
+
+      const erroresWcag: string[] = [];
+      await recolectarAxe(page, `pos worst filtros (${vp.tag})`, erroresWcag);
+      expect(erroresWcag, erroresWcag.join("\n")).toEqual([]);
+    }
+  });
+
+  test("presupuestos imprime ítems reales (cero PRES-) y footer A4 visible en viewport", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+    await page.goto("/#/presupuestos");
+    await esperarVistaLista(page);
+
+    await page.getByRole("button", { name: /Imprimir presupuesto #1/i }).click();
+    const dlg = page.locator("dialog.modal-comprobante[open]");
+    await expect(dlg).toBeVisible();
+    await expect(dlg).toContainText("Yerba Mate Playadito 1kg");
+    await expect(dlg).toContainText("Queso Tybo por Kg");
+    await expect(dlg).not.toContainText("PRES-1");
+
+    await dlg.getByRole("button", { name: /^A4$/i }).click();
+    await page.waitForTimeout(150);
+    const btnImprimirA4 = dlg.getByRole("button", { name: /Imprimir \/ Guardar PDF \(A4\)/i });
+    await expect(btnImprimirA4).toBeVisible();
+    const box = await btnImprimirA4.boundingBox();
+    expect(box, "BoundingBox del footer A4 ausente").not.toBeNull();
+    if (box) {
+      expect(
+        box.y + box.height,
+        `Botón de impresión A4 recortado abajo (bottom=${Math.round(box.y + box.height)}, vh=768)`,
+      ).toBeLessThanOrEqual(768);
+    }
+  });
+
+  test("ventas 'Ver' abre modal/drawer estilizado y 'Ver QR' usa <dialog> modal con Escape", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+    await page.goto("/#/ventas");
+    await esperarVistaLista(page);
+
+    await page.getByRole("button", { name: /^Ver$/i }).first().click();
+    await page.waitForTimeout(200);
+    const contenedorDetalle = page.locator("dialog[open], [role='dialog']").first();
+    await expect(contenedorDetalle).toBeVisible();
+
+    const btnQr = contenedorDetalle.getByRole("button", { name: /Ver QR/i }).first();
+    await expect(btnQr).toBeVisible();
+    await btnQr.click();
+
+    const dlgQr = page.getByRole("dialog", { name: /código qr fiscal/i });
+    await expect(dlgQr).toBeVisible();
+    const esModal = await dlgQr.evaluate((el) => el.matches(":modal"));
+    expect(esModal, "El modal QR debe abrirse con showModal() (:modal)").toBe(true);
+
+    await page.keyboard.press("Escape");
+    await expect(dlgQr).toBeHidden();
+  });
+
+  test("caja, presupuestos, clientes y ventas sin overflow horizontal en 390x844", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+    for (const hash of ["#/caja", "#/presupuestos", "#/clientes", "#/ventas"]) {
+      await page.goto(`/${hash}`);
+      await esperarVistaLista(page);
+      const overflow = await medirOverflowX(page);
+      expect(overflow, `Overflow X en ${hash} @ 390x844: ${overflow}px`).toBeLessThanOrEqual(1);
     }
   });
 });

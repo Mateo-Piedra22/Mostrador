@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { Printer } from "lucide-react";
+import { Eye, Plus, Printer } from "lucide-react";
 import { toast } from "sonner";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
-import { formatearCentavosEs } from "../lib/dinero";
+import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
 import { presupuestoDetalleAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
 import {
@@ -17,15 +19,17 @@ import {
   obtenerPresupuesto,
   prepararConversionPresupuesto,
   reabrirPresupuesto,
+  type PresupuestoDetalle,
   type PresupuestoResumen,
 } from "../lib/transacciones";
 
 interface Props {
   onCargadoEnPos: () => void;
+  onNuevo?: () => void;
 }
 
-/** Listado de presupuestos con vencimiento real, impresión X, confirmación al vencer y carga al POS. */
-export function PanelPresupuestos({ onCargadoEnPos }: Props) {
+/** Listado de presupuestos con vencimiento real, detalle en drawer, impresión X y carga al POS. */
+export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
   const { perfil } = usePerfil();
   const [lista, setLista] = useState<PresupuestoResumen[]>([]);
   const [filtro, setFiltro] = useState<"todos" | "abiertos" | "vencidos" | "convertidos">("todos");
@@ -33,9 +37,29 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
   const [aBorrar, setABorrar] = useState<PresupuestoResumen | null>(null);
   const [vencidoAConvertir, setVencidoAConvertir] = useState<PresupuestoResumen | null>(null);
   const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
+  const [detalleVer, setDetalleVer] = useState<PresupuestoDetalle | null>(null);
   const [cargandoCompId, setCargandoCompId] = useState<number | null>(null);
+  const [cargandoVerId, setCargandoVerId] = useState<number | null>(null);
   const [procesando, setProcesando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
+
+  async function manejarVerPresupuesto(p: PresupuestoResumen) {
+    if (cargandoVerId !== null) return;
+    setCargandoVerId(p.id);
+    try {
+      const detalle = await obtenerPresupuesto(p.id);
+      setDetalleVer(detalle);
+    } catch (err) {
+      toast.error(
+        extraerMensajeError(
+          err,
+          `No se pudo cargar el detalle del presupuesto #${p.id}.`,
+        ),
+      );
+    } finally {
+      setCargandoVerId(null);
+    }
+  }
 
   async function manejarImprimirPresupuesto(p: PresupuestoResumen) {
     if (cargandoCompId !== null) return;
@@ -144,9 +168,19 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
 
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Presupuestos</h1>
-        <p>Vencimiento real por fecha local, impresión X no fiscal y carga al POS.</p>
+      <div className="encabezado-pagina acciones-fila" style={{ justifyContent: "space-between" }}>
+        <div>
+          <h1>Presupuestos</h1>
+          <p>Vencimiento real por fecha local, impresión X no fiscal y carga al POS.</p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-primario btn-sm"
+          onClick={() => (onNuevo ? onNuevo() : onCargadoEnPos())}
+        >
+          <Plus size={15} aria-hidden="true" />
+          <span>Nuevo presupuesto</span>
+        </button>
       </div>
 
       {aviso && (
@@ -191,95 +225,222 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
           </div>
         </FiltrosColapsables>
 
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de presupuestos">
-          <table className="data">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Fecha</th>
-                <th>Cliente</th>
-                <th>Vencimiento</th>
-                <th>Total</th>
-                <th>Estado</th>
-                <th>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {listaFiltrada.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="texto-suave">
-                    No hay presupuestos para este filtro.
-                  </td>
-                </tr>
-              ) : (
-                listaFiltrada.map((p) => (
-                  <tr key={p.id}>
-                    <td className="mono">#{p.id}</td>
-                    <td className="mono">{p.fecha}</td>
-                    <td dir="auto">{p.cliente_nombre}</td>
-                    <td>
-                      {p.dias_restantes === null
-                        ? "—"
-                        : p.dias_restantes > 0
-                          ? `En ${p.dias_restantes} días`
-                          : p.dias_restantes === 0
-                            ? "Vence hoy"
-                            : `Vencido hace ${Math.abs(p.dias_restantes)} días`}
-                    </td>
-                    <td className="mono">{formatearCentavosEs(p.total_centavos)}</td>
-                    <td>
-                      <span
-                        className={`chip ${p.vencido ? "warn" : p.estado === "convertido" ? "ok" : "info"}`}
-                      >
-                        {p.vencido
-                          ? "Vencido"
-                          : p.estado.charAt(0).toUpperCase() + p.estado.slice(1)}
-                      </span>
-                    </td>
-                    <td className="acciones-fila">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-label={`Imprimir presupuesto #${p.id}`}
-                        disabled={cargandoCompId === p.id}
-                        onClick={() => void manejarImprimirPresupuesto(p)}
-                      >
-                        <Printer size={14} aria-hidden="true" />
-                        <span>{cargandoCompId === p.id ? "Cargando…" : "Imprimir"}</span>
-                      </button>
-                      {p.estado === "abierto" ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primario"
-                          onClick={() => manejarClickConvertir(p)}
-                        >
-                          Cargar en POS
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => void manejarReabrir(p.id)}
-                        >
-                          Reabrir
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={p.estado === "convertido"}
-                        onClick={() => setABorrar(p)}
-                      >
-                        Borrar
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <TablaDatos
+          ariaLabel="Listado de presupuestos"
+          filas={listaFiltrada}
+          obtenerClave={(p) => p.id}
+          vacio="No hay presupuestos para este filtro."
+          columnas={[
+            { clave: "id", titulo: "#", render: (p) => <span className="mono nowrap">#{p.id}</span> },
+            { clave: "fecha", titulo: "Fecha", render: (p) => <span className="mono nowrap">{p.fecha}</span> },
+            { clave: "cliente", titulo: "Cliente", render: (p) => <span dir="auto">{p.cliente_nombre}</span> },
+            {
+              clave: "venc",
+              titulo: "Vencimiento",
+              render: (p) => (
+                <span
+                  className="nowrap"
+                  style={
+                    p.dias_restantes !== null && p.dias_restantes < 0
+                      ? { color: "var(--err-text)", fontWeight: 600 }
+                      : p.dias_restantes === 0
+                        ? { color: "var(--warn-text)", fontWeight: 600 }
+                        : undefined
+                  }
+                >
+                  {p.dias_restantes === null
+                    ? "—"
+                    : p.dias_restantes > 0
+                      ? `En ${p.dias_restantes} días`
+                      : p.dias_restantes === 0
+                        ? "Vence hoy"
+                        : `Vencido hace ${Math.abs(p.dias_restantes)} días`}
+                </span>
+              ),
+            },
+            {
+              clave: "total",
+              titulo: "Total",
+              alineacion: "right",
+              render: (p) => <span className="mono nowrap">{formatearCentavosEs(p.total_centavos)}</span>,
+            },
+            {
+              clave: "estado",
+              titulo: "Estado",
+              render: (p) => (
+                <span
+                  className={`chip ${p.vencido ? "warn" : p.estado === "convertido" ? "ok" : "info"}`}
+                >
+                  {p.vencido
+                    ? "Vencido"
+                    : p.estado.charAt(0).toUpperCase() + p.estado.slice(1)}
+                </span>
+              ),
+            },
+            {
+              clave: "acciones",
+              titulo: "Acciones",
+              render: (p) => (
+                <div className="acciones-fila">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    aria-label={`Ver presupuesto #${p.id}`}
+                    disabled={cargandoVerId === p.id}
+                    onClick={() => void manejarVerPresupuesto(p)}
+                  >
+                    <Eye size={14} aria-hidden="true" />
+                    <span>{cargandoVerId === p.id ? "Cargando…" : "Ver"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    aria-label={`Imprimir presupuesto #${p.id}`}
+                    disabled={cargandoCompId === p.id}
+                    onClick={() => void manejarImprimirPresupuesto(p)}
+                  >
+                    <Printer size={14} aria-hidden="true" />
+                    <span>{cargandoCompId === p.id ? "Cargando…" : "Imprimir"}</span>
+                  </button>
+                  {p.estado === "abierto" ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primario"
+                      onClick={() => manejarClickConvertir(p)}
+                    >
+                      Cargar en POS
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void manejarReabrir(p.id)}
+                    >
+                      Reabrir
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={p.estado === "convertido"}
+                    onClick={() => setABorrar(p)}
+                  >
+                    Borrar
+                  </button>
+                </div>
+              ),
+            },
+          ]}
+        />
       </section>
+
+      <Drawer
+        abierto={detalleVer !== null}
+        lado="derecha"
+        ancho="amplio"
+        titulo={detalleVer ? `Presupuesto #${detalleVer.resumen.id} · ${detalleVer.resumen.cliente_nombre}` : "Presupuesto"}
+        onCerrar={() => setDetalleVer(null)}
+      >
+        {detalleVer && (
+          <div className="form-stack">
+            <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+              <span className="texto-suave">
+                {detalleVer.cliente_documento ? `Doc.: ${detalleVer.cliente_documento} · ` : ""}
+                {detalleVer.cliente_condicion_iva ? detalleVer.cliente_condicion_iva.replaceAll("_", " ") : "Consumidor final"}
+              </span>
+              <div className="acciones-fila">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setComprobante(presupuestoDetalleAComprobante(detalleVer, perfil));
+                    setDetalleVer(null);
+                  }}
+                >
+                  <Printer size={14} aria-hidden="true" />
+                  <span>Imprimir</span>
+                </button>
+                {detalleVer.resumen.estado === "abierto" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primario"
+                    onClick={() => {
+                      const res = detalleVer.resumen;
+                      setDetalleVer(null);
+                      manejarClickConvertir(res);
+                    }}
+                  >
+                    Cargar en POS
+                  </button>
+                )}
+              </div>
+            </div>
+            <TablaDatos
+              ariaLabel="Productos del presupuesto"
+              filas={detalleVer.items}
+              obtenerClave={(it, idx) => `${it.sku}-${idx}`}
+              vacio="Sin productos en este presupuesto."
+              columnas={[
+                { clave: "sku", titulo: "SKU", render: (it) => <span className="mono nowrap">{it.sku}</span> },
+                { clave: "nombre", titulo: "Producto", render: (it) => <span dir="auto">{it.nombre}</span> },
+                {
+                  clave: "cant",
+                  titulo: "Cant.",
+                  alineacion: "right",
+                  render: (it) => (
+                    <span className="mono nowrap">
+                      {formatearMilesimasEs(it.cantidad_milli)} {it.unidad}
+                    </span>
+                  ),
+                },
+                {
+                  clave: "precio",
+                  titulo: "Precio unit.",
+                  alineacion: "right",
+                  render: (it) => <span className="mono nowrap">{formatearCentavosEs(it.precio_unit_centavos)}</span>,
+                },
+                {
+                  clave: "iva",
+                  titulo: "IVA",
+                  alineacion: "right",
+                  render: (it) => <span className="mono nowrap">{formatearBpsEs(it.alicuota_iva_bps)}</span>,
+                },
+                {
+                  clave: "subtotal",
+                  titulo: "Subtotal",
+                  alineacion: "right",
+                  render: (it) => <span className="mono nowrap">{formatearCentavosEs(it.total_linea_centavos)}</span>,
+                },
+              ]}
+            />
+            <div className="metric-grid">
+              <div className="metric-cell">
+                <div className="metric-lbl">Subtotal</div>
+                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                  {formatearCentavosEs(detalleVer.subtotal_centavos)}
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-lbl">Descuento</div>
+                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                  {detalleVer.descuento_centavos > 0
+                    ? `-${formatearCentavosEs(detalleVer.descuento_centavos)}`
+                    : "Sin desc."}
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-lbl">Total</div>
+                <div className="metric-val" style={{ fontSize: "1.1rem" }}>
+                  {formatearCentavosEs(detalleVer.resumen.total_centavos)}
+                </div>
+              </div>
+            </div>
+            {detalleVer.resumen.nota && (
+              <p className="texto-suave">Nota: {detalleVer.resumen.nota}</p>
+            )}
+          </div>
+        )}
+      </Drawer>
 
       <ModalComprobante
         abierto={comprobante !== null}

@@ -9,12 +9,14 @@ export function Drawer({
   abierto,
   titulo,
   lado = "izquierda",
+  ancho = "normal",
   onCerrar,
   children,
 }: {
   abierto: boolean;
   titulo: string;
   lado?: "izquierda" | "derecha" | undefined;
+  ancho?: "normal" | "amplio" | undefined;
   onCerrar: () => void;
   children: ReactNode;
 }) {
@@ -30,7 +32,7 @@ export function Drawer({
   return (
     <dialog
       ref={ref}
-      className={`drawer ${lado === "derecha" ? "drawer-derecha" : ""}`}
+      className={`drawer ${lado === "derecha" ? "drawer-derecha" : ""} ${ancho === "amplio" ? "drawer-amplio" : ""}`}
       aria-label={titulo}
       onCancel={(e) => {
         e.preventDefault();
@@ -51,9 +53,7 @@ export function Drawer({
           <X size={18} aria-hidden="true" />
         </button>
       </div>
-      <div style={{ padding: 12, overflowY: "auto", maxHeight: "calc(100dvh - 60px)" }}>
-        {children}
-      </div>
+      <div className="drawer-body">{children}</div>
     </dialog>
   );
 }

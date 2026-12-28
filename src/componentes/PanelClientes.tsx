@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Download, Edit3, FileSpreadsheet, UserX } from "lucide-react";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { Select } from "./ui/Select";
+import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
@@ -26,6 +28,13 @@ import {
   type MedioPago,
 } from "../lib/transacciones";
 import { formatearCuitEnVivo } from "../lib/validacion";
+
+const ETIQUETAS_IVA_CLIENTE: Record<string, string> = {
+  consumidor_final: "Cons. Final",
+  responsable_inscripto: "Resp. Inscripto",
+  monotributo: "Monotributo",
+  exento: "Exento",
+};
 
 /** Panel de clientes con edición completa, filtros, exportación CSV y derechos Ley 25.326. */
 export function PanelClientes() {
@@ -299,7 +308,7 @@ export function PanelClientes() {
         </div>
       )}
 
-      {aviso && (
+      {!libro && aviso && (
         <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
           <span>{aviso.texto}</span>
         </div>
@@ -467,188 +476,240 @@ export function PanelClientes() {
           />
         </FiltrosColapsables>
 
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de clientes">
-          <table className="data">
-            <thead>
-              <tr>
-                <th>Cliente</th>
-                <th>Documento</th>
-                <th>IVA</th>
-                <th>Saldo</th>
-                <th>Límite</th>
-                <th>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {clientesFiltrados.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="texto-suave">
-                    Sin clientes para este filtro.
-                  </td>
-                </tr>
-              ) : (
-                clientesFiltrados.map((c) => (
-                  <tr key={c.id}>
-                    <td dir="auto">
-                      <strong>{c.nombre}</strong>
-                      {c.anonimizado && (
-                        <>
-                          {" "}
-                          <span className="chip warn">Anonimizado</span>
-                        </>
-                      )}
-                    </td>
-                    <td className="mono">{c.documento || "—"}</td>
-                    <td>{c.condicion_iva.replaceAll("_", " ")}</td>
-                    <td className="mono">{formatearCentavosEs(c.saldo_centavos)}</td>
-                    <td className="mono">
-                      {c.limite_centavos > 0 ? formatearCentavosEs(c.limite_centavos) : "Sin tope"}
-                    </td>
-                    <td className="acciones-fila">
+        <TablaDatos
+          ariaLabel="Listado de clientes"
+          filas={clientesFiltrados}
+          obtenerClave={(c) => c.id}
+          vacio="Sin clientes para este filtro."
+          columnas={[
+            {
+              clave: "cliente",
+              titulo: "Cliente",
+              render: (c) => (
+                <span dir="auto">
+                  <strong>{c.nombre}</strong>
+                  {c.anonimizado && (
+                    <>
+                      {" "}
+                      <span className="chip warn">Anonimizado</span>
+                    </>
+                  )}
+                </span>
+              ),
+            },
+            {
+              clave: "doc",
+              titulo: "Documento",
+              render: (c) => <span className="mono nowrap">{c.documento || "—"}</span>,
+            },
+            {
+              clave: "iva",
+              titulo: "IVA",
+              render: (c) => (
+                <span className="nowrap">
+                  {ETIQUETAS_IVA_CLIENTE[c.condicion_iva] ?? c.condicion_iva.replaceAll("_", " ")}
+                </span>
+              ),
+            },
+            {
+              clave: "saldo",
+              titulo: "Saldo",
+              alineacion: "right",
+              render: (c) => (
+                <span
+                  className="mono nowrap"
+                  style={
+                    c.saldo_centavos > 0
+                      ? { color: "var(--err-text)", fontWeight: 600 }
+                      : c.saldo_centavos < 0
+                        ? { color: "var(--ok-text)", fontWeight: 600 }
+                        : undefined
+                  }
+                >
+                  {formatearCentavosEs(c.saldo_centavos)}
+                </span>
+              ),
+            },
+            {
+              clave: "limite",
+              titulo: "Límite",
+              alineacion: "right",
+              render: (c) => (
+                <span className="mono nowrap">
+                  {c.limite_centavos > 0 ? formatearCentavosEs(c.limite_centavos) : "Sin tope"}
+                </span>
+              ),
+            },
+            {
+              clave: "acciones",
+              titulo: "Acciones",
+              render: (c) => (
+                <div className="acciones-fila">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      void obtenerLibroCliente(c.id)
+                        .then(setLibro)
+                        .catch((err) =>
+                          setAviso({
+                            tipo: "err",
+                            texto: extraerMensajeError(err, "No se pudo abrir el libro."),
+                          }),
+                        )
+                    }
+                  >
+                    Ver libro
+                  </button>
+                  {puedeGestionar && (
+                    <>
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() =>
-                          void obtenerLibroCliente(c.id)
-                            .then(setLibro)
-                            .catch((err) =>
-                              setAviso({
-                                tipo: "err",
-                                texto: extraerMensajeError(err, "No se pudo abrir el libro."),
-                              }),
-                            )
-                        }
+                        aria-label={`Editar ${c.nombre}`}
+                        onClick={() => cargarParaEdicion(c)}
                       >
-                        Ver libro
+                        <Edit3 size={14} aria-hidden="true" />
+                        <span>Editar</span>
                       </button>
-                      {puedeGestionar && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            aria-label={`Editar ${c.nombre}`}
-                            onClick={() => cargarParaEdicion(c)}
-                          >
-                            <Edit3 size={14} aria-hidden="true" />
-                            <span>Editar</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            aria-label={`JSON de ${c.nombre}`}
-                            title={`Exportar datos personales de ${c.nombre} en JSON`}
-                            onClick={() => void manejarExportarDatos(c)}
-                          >
-                            <Download size={14} aria-hidden="true" />
-                            <span>JSON</span>
-                          </button>
-                          {!c.anonimizado && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              aria-label={`Anonimizar ${c.nombre}`}
-                              onClick={() => setClienteAAnonimizar(c)}
-                            >
-                              <UserX size={14} aria-hidden="true" />
-                              <span>Anonimizar</span>
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {libro && (
-        <section className="card form-stack" aria-label="Libro de cuenta corriente">
-          <div className="card-head">
-            <h2>Libro de {libro.cliente.nombre}</h2>
-            <span className="chip info mono">
-              Saldo actual: {formatearCentavosEs(libro.cliente.saldo_centavos)}
-            </span>
-          </div>
-
-          {puedeGestionar && ctaCteActiva && (
-            <form onSubmit={(e) => void manejarPago(e)} className="acciones-fila">
-              <select
-                aria-label="Tipo de registro"
-                value={pagoTipo}
-                onChange={(e) => setPagoTipo(e.target.value as "cobro" | "sena")}
-              >
-                <option value="cobro">Cobro</option>
-                <option value="sena">Seña / Saldo a favor</option>
-              </select>
-              <select
-                aria-label="Medio de cobro"
-                value={pagoMedio}
-                onChange={(e) => setPagoMedio(e.target.value)}
-              >
-                {medios.map((m) => (
-                  <option key={m.codigo} value={m.codigo}>
-                    {m.nombre}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                inputMode="decimal"
-                placeholder="Monto $"
-                aria-label="Monto del movimiento"
-                value={pagoMonto}
-                onChange={(e) => setPagoMonto(e.target.value)}
-                required
-              />
-              <button type="submit" className="btn btn-primario btn-sm">
-                Registrar
-              </button>
-            </form>
-          )}
-
-          <div className="table-wrap" tabIndex={0} role="region" aria-label="Movimientos del cliente">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Fecha</th>
-                  <th>Tipo</th>
-                  <th>Detalle</th>
-                  <th>Importe</th>
-                  <th>Saldo corrido</th>
-                  <th>Acción</th>
-                </tr>
-              </thead>
-              <tbody>
-                {libro.movimientos.map((m) => (
-                  <tr key={m.id}>
-                    <td className="mono">{m.fecha}</td>
-                    <td>{m.tipo}</td>
-                    <td>{m.nota}</td>
-                    <td className="mono">{formatearCentavosEs(m.monto_centavos)}</td>
-                    <td className="mono">{formatearCentavosEs(m.saldo_corrido_centavos)}</td>
-                    <td>
-                      {puedeGestionar && (m.tipo === "cobro" || m.tipo === "sena") && !m.anulado ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`JSON de ${c.nombre}`}
+                        title={`Exportar datos personales de ${c.nombre} en JSON`}
+                        onClick={() => void manejarExportarDatos(c)}
+                      >
+                        <Download size={14} aria-hidden="true" />
+                        <span>JSON</span>
+                      </button>
+                      {!c.anonimizado && (
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={() => setPagoAAnularId(m.id)}
+                          aria-label={`Anonimizar ${c.nombre}`}
+                          onClick={() => setClienteAAnonimizar(c)}
                         >
-                          Anular
+                          <UserX size={14} aria-hidden="true" />
+                          <span>Anonimizar</span>
                         </button>
-                      ) : (
-                        "—"
                       )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </>
+                  )}
+                </div>
+              ),
+            },
+          ]}
+        />
+      </section>
+
+      <Drawer
+        abierto={libro !== null}
+        lado="derecha"
+        ancho="amplio"
+        titulo={libro ? `Libro de ${libro.cliente.nombre}` : "Libro de cuenta corriente"}
+        onCerrar={() => setLibro(null)}
+      >
+        {libro && (
+          <div className="form-stack" aria-label="Libro de cuenta corriente">
+            {aviso && (
+              <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
+                <span>{aviso.texto}</span>
+              </div>
+            )}
+            <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+              <span
+                className={`chip mono ${
+                  libro.cliente.saldo_centavos > 0
+                    ? "err"
+                    : libro.cliente.saldo_centavos < 0
+                      ? "ok"
+                      : "info"
+                }`}
+              >
+                Saldo actual: {formatearCentavosEs(libro.cliente.saldo_centavos)}
+              </span>
+            </div>
+
+            {puedeGestionar && ctaCteActiva && (
+              <form onSubmit={(e) => void manejarPago(e)} className="acciones-fila">
+                <select
+                  aria-label="Tipo de registro"
+                  value={pagoTipo}
+                  onChange={(e) => setPagoTipo(e.target.value as "cobro" | "sena")}
+                >
+                  <option value="cobro">Cobro</option>
+                  <option value="sena">Seña / Saldo a favor</option>
+                </select>
+                <select
+                  aria-label="Medio de cobro"
+                  value={pagoMedio}
+                  onChange={(e) => setPagoMedio(e.target.value)}
+                >
+                  {medios.map((m) => (
+                    <option key={m.codigo} value={m.codigo}>
+                      {m.nombre}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Monto $"
+                  aria-label="Monto del movimiento"
+                  value={pagoMonto}
+                  onChange={(e) => setPagoMonto(e.target.value)}
+                  required
+                />
+                <button type="submit" className="btn btn-primario btn-sm">
+                  Registrar
+                </button>
+              </form>
+            )}
+
+            <TablaDatos
+              ariaLabel="Movimientos del cliente"
+              filas={libro.movimientos}
+              obtenerClave={(m) => m.id}
+              vacio="Sin movimientos registrados."
+              columnas={[
+                { clave: "fecha", titulo: "Fecha", render: (m) => <span className="mono nowrap">{m.fecha}</span> },
+                { clave: "tipo", titulo: "Tipo", render: (m) => m.tipo },
+                { clave: "nota", titulo: "Detalle", render: (m) => m.nota || "—" },
+                {
+                  clave: "importe",
+                  titulo: "Importe",
+                  alineacion: "right",
+                  render: (m) => <span className="mono nowrap">{formatearCentavosEs(m.monto_centavos)}</span>,
+                },
+                {
+                  clave: "saldo",
+                  titulo: "Saldo corrido",
+                  alineacion: "right",
+                  render: (m) => (
+                    <span className="mono nowrap">{formatearCentavosEs(m.saldo_corrido_centavos)}</span>
+                  ),
+                },
+                {
+                  clave: "accion",
+                  titulo: "Acción",
+                  render: (m) =>
+                    puedeGestionar && (m.tipo === "cobro" || m.tipo === "sena") && !m.anulado ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setPagoAAnularId(m.id)}
+                      >
+                        Anular
+                      </button>
+                    ) : (
+                      "—"
+                    ),
+                },
+              ]}
+            />
           </div>
-        </section>
-      )}
+        )}
+      </Drawer>
 
       <DialogoConfirmacion
         abierto={pagoAAnularId !== null}

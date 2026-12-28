@@ -158,6 +158,7 @@ export function PanelPos() {
 
   const [cobrando, setCobrando] = useState(false);
   const cobrandoRef = useRef(false);
+  const [vistaMovilPos, setVistaMovilPos] = useState<"catalogo" | "ticket">("catalogo");
 
   const lineasRef = useRef<LineaCarrito[]>(lineas);
   lineasRef.current = lineas;
@@ -1011,7 +1012,29 @@ export function PanelPos() {
   }
 
   return (
-    <div className="pos-shell">
+    <div className={`pos-shell movil-${vistaMovilPos}`}>
+      {/* Selector móvil Catálogo / Ticket (< 1024px) */}
+      <div className="pos-mobile-tabs" role="tablist" aria-label="Vista del punto de venta">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={vistaMovilPos === "catalogo"}
+          className={`btn btn-sm ${vistaMovilPos === "catalogo" ? "btn-primario" : ""}`}
+          onClick={() => setVistaMovilPos("catalogo")}
+        >
+          Catálogo
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={vistaMovilPos === "ticket"}
+          className={`btn btn-sm ${vistaMovilPos === "ticket" ? "btn-primario" : ""}`}
+          onClick={() => setVistaMovilPos("ticket")}
+        >
+          Ticket ({lineas.length})
+        </button>
+      </div>
+
       {/* Columna izquierda: búsqueda, filtros agrupados colapsables y grilla scrollable */}
       <section className="pos-izq" aria-label="Catálogo de productos">
         <FiltrosColapsables
@@ -1385,6 +1408,7 @@ export function PanelPos() {
           <div className="acciones-fila" style={{ flexWrap: "nowrap" }}>
             <div ref={clienteRef} style={{ flex: 1, minWidth: 0 }}>
               <Combobox
+                ariaLabel="Cliente"
                 opciones={opcionesClientes}
                 valor={clienteId ? String(clienteId) : ""}
                 placeholder="Consumidor final (F4)"
@@ -1480,6 +1504,7 @@ export function PanelPos() {
                   <>
                     <div style={{ width: 108 }}>
                       <MoneyInput
+                        ariaLabel={`Monto para medio de pago ${idx + 1}`}
                         placeholder="0,00"
                         valor={t.montoTexto}
                         onChange={(v) =>
@@ -1605,6 +1630,7 @@ export function PanelPos() {
             <div style={{ flex: 1, minWidth: 0 }}>
               <MoneyInput
                 id="pos-abonado"
+                ariaLabel="Abona con"
                 placeholder="Abona con…"
                 valor={abonadoTexto}
                 onChange={setAbonadoTexto}
@@ -1681,10 +1707,10 @@ export function PanelPos() {
           <span>
             <kbd>F2</kbd> Buscar
           </span>
-          <span>
+          <span className="pos-shortcut-sec">
             <kbd>F4</kbd> Cliente
           </span>
-          <span>
+          <span className="pos-shortcut-sec">
             <kbd>F6</kbd> Espera
           </span>
           <span>
@@ -1698,6 +1724,36 @@ export function PanelPos() {
           </span>
         </div>
       </section>
+
+      {/* Barra fija inferior solo en móvil (< 1024px) para que Total y Cobrar estén siempre visibles */}
+      <div className="pos-mobile-bar">
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: "0.72rem", color: "var(--ink-muted)", fontWeight: 600 }}>
+            Total ({lineas.length})
+          </div>
+          <div className="mono" style={{ fontSize: "1.12rem", fontWeight: 800 }}>
+            {formatearCentavosEs(totalNeto)}
+          </div>
+        </div>
+        {vistaMovilPos === "catalogo" ? (
+          <button
+            type="button"
+            className="btn btn-primario btn-sm"
+            onClick={() => setVistaMovilPos("ticket")}
+          >
+            Ver ticket / Cobrar
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primario btn-sm"
+            disabled={cobrando || lineasConExcesoStock.size > 0 || lineas.length === 0}
+            onClick={() => void manejarCobrar()}
+          >
+            {cobrando ? "Cobrando…" : "Cobrar"}
+          </button>
+        )}
+      </div>
 
       <ModalComprobante
         abierto={modalCompAbierto}

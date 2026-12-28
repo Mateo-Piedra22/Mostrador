@@ -109,6 +109,23 @@ describe("Presupuestos reales y Reporte Z honesto", () => {
     expect(within(dialog).queryByText(/PRES-7/)).not.toBeInTheDocument();
   });
 
+  it("PanelPresupuestos abre Drawer al pulsar Ver con los ítems reales", async () => {
+    const ctrl = instalarMockTauri(
+      {
+        listar_presupuestos: () => [RESUMEN_DEMO],
+        obtener_presupuesto: () => DETALLE_DEMO,
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(<PanelPresupuestos onCargadoEnPos={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Ver presupuesto #7/i }));
+    await waitFor(() => expect(ctrl.llamadasDe("obtener_presupuesto")).toHaveLength(1));
+    const drawer = await screen.findByRole("dialog", { name: /Presupuesto #7/i });
+    expect(within(drawer).getByText("Yerba Playadito 1kg")).toBeInTheDocument();
+    expect(within(drawer).getByText("Pan lactal integral")).toBeInTheDocument();
+  });
+
   it("turnoAReporteZ no inventa cantidad 1, devoluciones 0 ni Caja #id", () => {
     const turnoConDatos: TurnoCaja = {
       id: 9,

@@ -172,8 +172,9 @@ describe("Core transaccional (Fase 2)", () => {
 
     // Agregar 2 unidades (tope exacto de stock_milli = 2000).
     const cardYerba = screen.getByRole("button", { name: /Yerba Playadito 1kg/i });
+    const ticketRegion = screen.getByRole("region", { name: /Ticket actual/i });
     fireEvent.click(cardYerba);
-    await waitFor(() => expect(screen.getByText(/Ticket \(1\)/i)).toBeInTheDocument());
+    await waitFor(() => expect(within(ticketRegion).getByText(/Ticket \(1\)/i)).toBeInTheDocument());
 
     fireEvent.click(cardYerba);
     await waitFor(() => expect(screen.getByText(/Tope \(2\)/i)).toBeInTheDocument());
@@ -192,7 +193,7 @@ describe("Core transaccional (Fase 2)", () => {
     const cardAgotado = await screen.findByRole("button", { name: /Café Agotado 250g/i });
     expect(cardAgotado).toBeDisabled();
     expect(screen.getByText(/^Sin stock$/i)).toBeInTheDocument();
-    expect(screen.getByText(/Ticket \(1\)/i)).toBeInTheDocument();
+    expect(within(ticketRegion).getByText(/Ticket \(1\)/i)).toBeInTheDocument();
     expect(ctrl.llamadasDe("obtener_carrito_y_esperas").length).toBe(llamadasIniciales);
 
     // Filtrar por categoría Bebidas oculta Almacén del catálogo (mientras el ticket conserva su ítem).
@@ -278,8 +279,9 @@ describe("Core transaccional (Fase 2)", () => {
       </ProveedorPerfil>,
     );
     const cardYerba = await screen.findByRole("button", { name: /Yerba Playadito 1kg/i });
+    const ticketRegion = screen.getByRole("region", { name: /Ticket actual/i });
     fireEvent.click(cardYerba);
-    await waitFor(() => expect(screen.getByText(/Ticket \(1\)/i)).toBeInTheDocument());
+    await waitFor(() => expect(within(ticketRegion).getByText(/Ticket \(1\)/i)).toBeInTheDocument());
     expect(document.querySelector(".pos-total-monto")?.textContent).toBe("$4.500,00");
 
     // Cambiar lista de precios a Mayorista (-10%) recalcula tarjeta, línea y total en vivo.

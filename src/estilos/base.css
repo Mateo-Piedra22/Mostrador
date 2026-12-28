@@ -308,8 +308,13 @@ textarea {
   text-overflow: ellipsis;
 }
 
-.btn-hamburguesa {
-  display: none;
+.nowrap {
+  white-space: nowrap;
+}
+
+.workspace-pos {
+  height: 100dvh;
+  overflow: hidden;
 }
 
 .contenido {
@@ -479,6 +484,10 @@ textarea {
 .btn-tactil {
   min-width: 40px;
   min-height: 40px;
+}
+
+.vista-header .btn-hamburguesa {
+  display: none;
 }
 
 label.btn:focus-within {
@@ -663,9 +672,24 @@ dialog.modal {
   box-shadow: var(--shadow-lg);
   max-width: 540px;
   width: calc(100% - 24px);
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
   opacity: 1;
   transform: scale(1);
   transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+}
+
+dialog.modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.modal[open] > form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 @starting-style {
@@ -691,6 +715,7 @@ dialog.modal::backdrop {
   justify-content: space-between;
   padding: 12px 16px;
   border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
 .modal-head h2 {
@@ -700,6 +725,9 @@ dialog.modal::backdrop {
 
 .modal-body {
   padding: 14px 16px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .modal-foot {
@@ -708,6 +736,7 @@ dialog.modal::backdrop {
   gap: 8px;
   padding: 10px 16px;
   border-top: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
 /* Formularios */
@@ -864,18 +893,27 @@ table.data thead th {
 }
 
 .check-inline {
-  display: flex;
-  align-items: flex-start;
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
+  min-height: 28px;
   cursor: pointer;
 }
 
 .check-inline input[type="checkbox"] {
-  width: 17px;
-  height: 17px;
-  margin-top: 2px;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  margin: 2px;
   accent-color: var(--accent);
   flex-shrink: 0;
+}
+
+input[type="checkbox"] {
+  min-width: 20px;
+  min-height: 20px;
+  accent-color: var(--accent);
 }
 
 .check-inline span {
@@ -972,8 +1010,13 @@ tr.item-recien-agregado {
   .sidebar.sidebar-desktop {
     display: none;
   }
-  .btn-hamburguesa {
+  .vista-header .btn-hamburguesa {
     display: inline-flex;
+  }
+  .workspace-pos {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
   }
   .contenido {
     padding: 14px 16px;

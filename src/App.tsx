@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle,
   BarChart3,
   ChevronLeft,
   ChevronRight,
@@ -18,7 +17,6 @@ import {
   Wallet,
 } from "lucide-react";
 import { Toaster, toast } from "sonner";
-import { BannerActualizacion } from "./componentes/BannerActualizacion";
 import { LogoMostrador } from "./componentes/LogoMostrador";
 import { PanelPos } from "./componentes/PanelPos";
 import { PantallaLogin } from "./componentes/PantallaLogin";
@@ -28,6 +26,7 @@ import { MenuUsuario } from "./componentes/ui/MenuUsuario";
 import { ModalAtajos } from "./componentes/ui/ModalAtajos";
 import { ModalReautenticacion } from "./componentes/ui/ModalReautenticacion";
 import { PaletaComandos, type ItemNavPaleta } from "./componentes/ui/PaletaComandos";
+import { PopoverAlertas } from "./componentes/ui/PopoverAlertas";
 import { Skeleton } from "./componentes/ui/Skeleton";
 
 const PanelArcaCobros = lazy(() =>
@@ -369,44 +368,6 @@ function AppInterna() {
     </nav>
   );
 
-  // Alerta contextual real (solo si existe condición operativa real)
-  const franjaAlerta = enVistaPrevia
-    ? {
-        texto: "Vista previa sin base local. Los cambios no se guardan en esta sesión web.",
-        accion: null,
-      }
-    : alertas?.turno_dia_anterior
-      ? {
-          texto: `Tenés un turno de caja abierto desde ${alertas.turno_abierto_desde ?? "ayer"}.`,
-          accion: () => irAVista("caja"),
-          etiquetaAccion: "Ir a Caja",
-        }
-      : alertas && alertas.lotes_vencidos > 0
-        ? {
-            texto: `Hay ${alertas.lotes_vencidos} ${alertas.lotes_vencidos === 1 ? "lote vencido" : "lotes vencidos"} para revisar.`,
-            accion: () => irAVista("reportes"),
-            etiquetaAccion: "Revisar",
-          }
-        : alertas &&
-            alertas.cert_arca_vence_dias !== null &&
-            alertas.cert_arca_vence_dias !== undefined &&
-            alertas.cert_arca_vence_dias <= 30
-          ? {
-              texto:
-                alertas.cert_arca_vence_dias < 0
-                  ? "El certificado de facturación electrónica está vencido."
-                  : `El certificado de facturación electrónica vence en ${alertas.cert_arca_vence_dias} ${alertas.cert_arca_vence_dias === 1 ? "día" : "días"}.`,
-              accion: () => irAVista("facturacion"),
-              etiquetaAccion: "Renovar",
-            }
-        : alertas && alertas.comprobantes_arca_error > 0
-          ? {
-              texto: `Hay ${alertas.comprobantes_arca_error} ${alertas.comprobantes_arca_error === 1 ? "comprobante pendiente" : "comprobantes pendientes"} con error.`,
-              accion: () => irAVista("facturacion"),
-              etiquetaAccion: "Ver",
-            }
-          : null;
-
   return (
     <ProveedorSesion sesion={sesion}>
       <Toaster
@@ -459,7 +420,7 @@ function AppInterna() {
           </div>
         </aside>
 
-        <div className="workspace">
+        <div className={`workspace ${vista === "pos" ? "workspace-pos" : ""}`}>
           <header className="vista-header no-print">
             <div className="vista-header-izq">
               <button
@@ -473,6 +434,15 @@ function AppInterna() {
               <span className="vista-header-titulo">{TITULOS_VISTA[vista]}</span>
             </div>
             <div className="vista-header-der">
+              <PopoverAlertas
+                enVistaPrevia={enVistaPrevia}
+                alertas={alertas}
+                actualizacion={actualizacion}
+                instalandoUpd={instalandoUpd}
+                onIrAVista={irAVista}
+                onInstalarActualizacion={() => void manejarInstalarActualizacion()}
+                onDescartarActualizacion={() => setActualizacion(null)}
+              />
               <button
                 type="button"
                 className="btn btn-sm"
@@ -486,27 +456,6 @@ function AppInterna() {
               </button>
             </div>
           </header>
-
-          {franjaAlerta && (
-            <div className="franja-alerta no-print" role="status">
-              <span className="acciones-fila" style={{ gap: 6 }}>
-                <AlertTriangle size={15} aria-hidden="true" />
-                <span>{franjaAlerta.texto}</span>
-              </span>
-              {franjaAlerta.accion && (
-                <button type="button" className="btn btn-sm" onClick={franjaAlerta.accion}>
-                  {franjaAlerta.etiquetaAccion}
-                </button>
-              )}
-            </div>
-          )}
-
-          <BannerActualizacion
-            estado={actualizacion}
-            instalando={instalandoUpd}
-            onInstalar={() => void manejarInstalarActualizacion()}
-            onDescartar={() => setActualizacion(null)}
-          />
 
           <main
             id="main-area"

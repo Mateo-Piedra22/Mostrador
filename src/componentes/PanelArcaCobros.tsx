@@ -42,6 +42,7 @@ import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
   formatearCentavosEs,
+  hoyArgentinaYmd,
   parsearCentavosEs,
   parsearEnteroNoNegativo,
 } from "../lib/dinero";
@@ -73,6 +74,33 @@ function tonoCola(estado: string): TonoEstado {
   if (estado === "emitido" || estado === "aprobado") return "ok";
   if (estado === "error" || estado === "rechazado") return "err";
   return "warn";
+}
+
+function diasHastaFechaYmd(fechaYmd: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(fechaYmd.trim());
+  if (!m) return null;
+  const hoy = /^(\d{4})-(\d{2})-(\d{2})/.exec(hoyArgentinaYmd());
+  if (!hoy) return null;
+  const msVenc = Date.UTC(
+    parsearEnteroNoNegativo(m[1] ?? "") ?? 0,
+    (parsearEnteroNoNegativo(m[2] ?? "") ?? 1) - 1,
+    parsearEnteroNoNegativo(m[3] ?? "") ?? 1,
+  );
+  const msHoy = Date.UTC(
+    parsearEnteroNoNegativo(hoy[1] ?? "") ?? 0,
+    (parsearEnteroNoNegativo(hoy[2] ?? "") ?? 1) - 1,
+    parsearEnteroNoNegativo(hoy[3] ?? "") ?? 1,
+  );
+  return Math.trunc((msVenc - msHoy) / 86_400_000);
+}
+
+function estadoVencimientoCert(fechaYmd: string): { tono: TonoEstado; texto: string } {
+  const dias = diasHastaFechaYmd(fechaYmd);
+  if (dias === null) return { tono: "info", texto: `Vence el ${fechaYmd}` };
+  if (dias < 0) return { tono: "err", texto: `Vencido el ${fechaYmd}` };
+  if (dias <= 15) return { tono: "err", texto: `Vence en ${dias} ${dias === 1 ? "día" : "días"} (${fechaYmd})` };
+  if (dias <= 45) return { tono: "warn", texto: `Vence en ${dias} días (${fechaYmd})` };
+  return { tono: "ok", texto: `Vigente hasta ${fechaYmd}` };
 }
 
 function etiquetaProveedor(p: string): string {
@@ -315,6 +343,12 @@ export function PanelArcaCobros() {
   }
 
   const cbuValido = cobrosCfg.cbu_cvu ? validarCbuCvu(cobrosCfg.cbu_cvu) : null;
+  const tieneCredenciales =
+    arca.certificado_cargado ||
+    arca.clave_cargada ||
+    Boolean((cobrosCfg.cbu_cvu ?? "").trim()) ||
+    cobrosCfg.mp_token_configurado;
+  const certEstado = arca.cert_vencimiento ? estadoVencimientoCert(arca.cert_vencimiento) : null;
 
   return (
     <div className="form-stack">
@@ -326,21 +360,16 @@ export function PanelArcaCobros() {
         </p>
       </div>
 
-      {!arcaActiva && (
-        <div className="alerta info" role="status">
-          <span>
-            La facturación electrónica está desactivada en Configuración. Podés cargar tus datos y
-            certificados antes de activarla.
-          </span>
+      {(!arcaActiva || !tieneCredenciales) && (
+        <div className="acciones-fila" role="status" style={{ gap: 6 }}>
+          {!arcaActiva && (
+            <BadgeEstado tono="info">Facturación electrónica desactivada</BadgeEstado>
+          )}
+          {!tieneCredenciales && (
+            <BadgeEstado tono="warn">Faltan credenciales propias del comercio</BadgeEstado>
+          )}
         </div>
       )}
-
-      <div className="alerta warn" role="status">
-        <span>
-          Para emitir facturas reales o cobrar en vivo necesitás tus credenciales propias del
-          comercio (certificado y clave ARCA, CBU/CVU verificado o token de Mercado Pago).
-        </span>
-      </div>
 
       <Tabs<PestanaArca>
         ariaLabel="Secciones de facturación y cobros"
@@ -614,8 +643,8 @@ export function PanelArcaCobros() {
             <BadgeEstado tono={arca.clave_cargada ? "ok" : "warn"}>
               Clave privada: {arca.clave_cargada ? "Configurada" : "Faltante"}
             </BadgeEstado>
-            {arca.cert_vencimiento && (
-              <BadgeEstado tono="info">Vence el {arca.cert_vencimiento}</BadgeEstado>
+            {certEstado && (
+              <BadgeEstado tono={certEstado.tono}>{certEstado.texto}</BadgeEstado>
             )}
           </div>
           {arca.cert_subject && (
