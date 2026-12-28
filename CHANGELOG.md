@@ -3,9 +3,8 @@
 Todas las modificaciones notables de este proyecto se documentan en este archivo (generado automáticamente con `git-cliff` en cada release).
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Versionado Semántico](https://semver.org/lang/es/).
 
-## [Sin publicar] — Preparado para `v0.5.0` (Fases 6–10)
+## [0.5.0] — 2026-12-28
 
-> El bump numérico de versión `0.5.0` en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` (más `pnpm docs:generar`) se ejecuta al cerrar el release.
 > Las integraciones externas (**ARCA WSAA/WSFEv1**, **Transferencias 3.0 EMVCo**, **Mercado Pago Orders/Point**) y la impresión USB física (**`winspool.drv`**) están implementadas en código y verificadas mediante pruebas automatizadas (`TransporteMock`); requieren validación final con credenciales y hardware reales de cada comercio.
 
 ### ✨ Funcionalidades (Fases 7–10)
