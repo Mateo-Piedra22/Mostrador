@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Minus, Pause, Plus, Printer, ShieldCheck, ShoppingCart, Trash2 } from "lucide-react";
+import { Minus, Pause, Plus, Printer, ShieldCheck, ShoppingCart, StickyNote, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { MiniaturaProducto } from "./catalogo/SelectorImagenProducto";
 import { type DatosComprobante } from "./comprobantes/ComprobanteImprimible";
@@ -7,6 +7,7 @@ import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { ModalSupervisor } from "./ModalSupervisor";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { Combobox } from "./ui/Combobox";
+import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { EmptyState } from "./ui/EmptyState";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { ModalCobroDigital } from "./ui/ModalCobroDigital";
@@ -76,6 +77,13 @@ interface TramoPagoUi {
   referencia: string;
 }
 
+function quitarClaveDraft(
+  mapa: Record<string, string>,
+  clave: string,
+): Record<string, string> {
+  return Object.fromEntries(Object.entries(mapa).filter(([k]) => k !== clave));
+}
+
 function aplicarListaPrecio(precioBase: number, lista: ListaPrecio | null): number {
   if (!lista || lista.ajuste_bps === 0) return precioBase;
   return Math.max(0, precioBase + aplicarBpsHalfUp(precioBase, lista.ajuste_bps));
@@ -139,15 +147,22 @@ export function PanelPos() {
     payload: string;
     geo: GeometriaQr | null;
     cobro: CobroDigital | null;
+    tramoId?: string;
   } | null>(null);
+  const [confirmarVaciar, setConfirmarVaciar] = useState(false);
+  const [notaAbierta, setNotaAbierta] = useState(false);
+  const [cantidadesDraft, setCantidadesDraft] = useState<Record<string, string>>({});
   const [lineaFlashId, setLineaFlashId] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const thumbsPedidosRef = useRef<Set<string>>(new Set());
 
-  // Refs para atajos F2 / F4 / F8
+  // Refs para atajos F2 / F4 / F8 y foco pos-cobro
   const searchRef = useRef<HTMLInputElement>(null);
   const clienteRef = useRef<HTMLDivElement>(null);
   const descRef = useRef<HTMLInputElement>(null);
+  const cobrarBtnRef = useRef<HTMLButtonElement>(null);
+  const descTimerRef = useRef<number | null>(null);
+  const notaTimerRef = useRef<number | null>(null);
 
   // Alta rápida cuando un código escaneado no existe
   const [altaCodigo, setAltaCodigo] = useState<string | null>(null);
@@ -163,11 +178,30 @@ export function PanelPos() {
   const lineasRef = useRef<LineaCarrito[]>(lineas);
   lineasRef.current = lineas;
 
-  const descuentoBps = useMemo(() => {
-    const parsed = parsearBpsEs(descuentoTexto, false);
-    if (parsed === null) return 0;
-    return Math.min(10_000, Math.max(0, parsed));
+  const errorDescuento = useMemo(() => {
+    const limpio = descuentoTexto.trim();
+    if (!limpio) return null;
+    const parsed = parsearBpsEs(limpio, false);
+    if (parsed === null) return "Ingresá un porcentaje válido (ej. 10 o 5,5).";
+    if (parsed > 10_000) return "El descuento no puede superar el 100%.";
+    return null;
   }, [descuentoTexto]);
+
+  const descuentoBps = useMemo(() => {
+    const limpio = descuentoTexto.trim();
+    if (!limpio) return 0;
+    const parsed = parsearBpsEs(limpio, false);
+    if (parsed === null || parsed > 10_000) return 0;
+    return Math.max(0, parsed);
+  }, [descuentoTexto]);
+
+  useEffect(
+    () => () => {
+      if (descTimerRef.current !== null) window.clearTimeout(descTimerRef.current);
+      if (notaTimerRef.current !== null) window.clearTimeout(notaTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     try {
@@ -515,12 +549,24 @@ export function PanelPos() {
     [lineasConLista],
   );
 
+  const hayTramoInvalido = useMemo(() => {
+    if (tramos.length <= 1) return false;
+    return tramos.some((t) => {
+      const txt = t.montoTexto.trim();
+      return txt !== "" && parsearCentavosEs(txt) === null;
+    });
+  }, [tramos]);
+
   const sumaTramosMulti = useMemo(() => {
     if (tramos.length <= 1) return totalNeto;
     return tramos.reduce((acc, t) => acc + (parsearCentavosEs(t.montoTexto) ?? 0), 0);
   }, [tramos, totalNeto]);
 
-  const faltanteMulti = Math.max(0, totalNeto - sumaTramosMulti);
+  const diferenciaMulti = totalNeto - sumaTramosMulti;
+  const faltanteMulti = Math.max(0, diferenciaMulti);
+  const excedenteMulti = Math.max(0, -diferenciaMulti);
+  const pagoMixtoDescuadrado =
+    tramos.length > 1 && (hayTramoInvalido || diferenciaMulti !== 0);
 
   const abonadoCentavos = useMemo(
     () => (abonadoTexto.trim() ? parsearCentavosEs(abonadoTexto) : null),
@@ -654,6 +700,46 @@ export function PanelPos() {
     void persistir(nuevas);
   }
 
+  function fijarCantidadLinea(lineaId: string, entradaTexto: string) {
+    setCantidadesDraft((prev) => quitarClaveDraft(prev, lineaId));
+    const linea = lineasRef.current.find((l) => l.linea_id === lineaId);
+    if (!linea) return;
+    const prod = linea.producto_id !== null ? productosPorId.get(linea.producto_id) : undefined;
+    const cantMilli = parsearMilesimas(entradaTexto, false);
+    if (cantMilli === null) {
+      toast.error("Ingresá una cantidad válida mayor a cero.");
+      return;
+    }
+    if (prod && !prod.permite_decimales && cantMilli % 1000 !== 0) {
+      toast.error(`“${prod.nombre}” solo admite unidades enteras.`);
+      return;
+    }
+    let cantFinal = cantMilli;
+    if (prod && !prod.permitir_stock_negativo && prod.controla_stock && !prod.es_combo) {
+      const otras = lineasRef.current.reduce(
+        (acc, l) =>
+          l.linea_id !== lineaId && l.producto_id === prod.id ? acc + l.cantidad_milli : acc,
+        0,
+      );
+      const maxDisponible = Math.max(0, prod.stock_milli - otras);
+      if (maxDisponible <= 0) {
+        toast.error(`Sin stock disponible para “${prod.nombre}”.`);
+        return;
+      }
+      if (cantFinal > maxDisponible) {
+        cantFinal = maxDisponible;
+        toast.warning(
+          `Cantidad ajustada al stock disponible de “${prod.nombre}” (${formatearMilesimasEs(maxDisponible)} ${prod.unidad}).`,
+        );
+      }
+    }
+    if (cantFinal === linea.cantidad_milli) return;
+    const nuevas = lineasRef.current.map((l) =>
+      l.linea_id === lineaId ? { ...l, cantidad_milli: cantFinal } : l,
+    );
+    void persistir(nuevas);
+  }
+
   function ajustarLineaAStock(lineaId: string, maxMilli: number) {
     const nuevas =
       maxMilli <= 0
@@ -776,6 +862,21 @@ export function PanelPos() {
       toast.error("Hay productos en el ticket que superan el stock disponible. Ajustalos antes de cobrar.");
       return;
     }
+    if (errorDescuento) {
+      toast.error(errorDescuento);
+      descRef.current?.focus();
+      return;
+    }
+    if (pagoMixtoDescuadrado) {
+      toast.error(
+        hayTramoInvalido
+          ? "Revisá los importes de los medios de pago."
+          : excedenteMulti > 0
+            ? `Los pagos exceden el total por ${formatearCentavosEs(excedenteMulti)}.`
+            : `Falta cubrir ${formatearCentavosEs(faltanteMulti)} en los medios de pago.`,
+      );
+      return;
+    }
     if (descuentoBps > 0 && !puedeDescuento && !tokenAutorizacion) {
       setModalSupAbierto(true);
       toast.info("Necesitás autorización de un supervisor para aplicar el descuento.");
@@ -868,12 +969,17 @@ export function PanelPos() {
     cargarInicial,
     clienteId,
     descuentoBps,
+    errorDescuento,
+    excedenteMulti,
+    faltanteMulti,
+    hayTramoInvalido,
     lineasConExcesoStock,
     listaActiva,
     listaPrecioId,
     listasActivas,
     medios,
     nota,
+    pagoMixtoDescuadrado,
     perfil,
     presupuestoId,
     puedeDescuento,
@@ -939,6 +1045,7 @@ export function PanelPos() {
   // Atajos del mostrador: F2, F4, F6, F8, F9, F10, F12
   useEffect(() => {
     function onKey(ev: KeyboardEvent) {
+      if (document.querySelector("dialog[open]")) return;
       if (ev.key === "F2") {
         ev.preventDefault();
         searchRef.current?.focus();
@@ -1178,11 +1285,16 @@ export function PanelPos() {
                   !p.es_combo &&
                   (restante ?? p.stock_milli) <= umbralBajo;
                 const enTicket = cantidadEnTicketPorId.get(p.id) ?? 0;
+                const claseEstado = sinStockInicial
+                  ? "estado-err"
+                  : agotadoEnTicket || stockBajo
+                    ? "estado-warn"
+                    : "estado-ok";
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    className="pos-prod-card"
+                    className={`pos-prod-card ${claseEstado}`}
                     disabled={bloqueado}
                     aria-disabled={bloqueado}
                     title={
@@ -1198,47 +1310,35 @@ export function PanelPos() {
                       src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
                       alt={p.imagen_alt || p.nombre}
                       nombre={p.nombre}
-                      tamano={40}
+                      tamano={36}
                     />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div className="pos-prod-nombre" dir="auto">
+                    <div className="pos-prod-body">
+                      <div className="pos-prod-nombre" dir="auto" title={p.nombre}>
                         {p.nombre}
                       </div>
-                      <div
-                        className="mono sku-wrap"
-                        style={{ fontSize: "0.74rem", color: "var(--ink-muted)" }}
-                        title={p.sku}
-                      >
-                        {truncarMedio(p.sku, 16)}
-                        {p.controla_stock && !p.es_combo && !sinStockInicial && (
-                          <span style={{ display: "block", whiteSpace: "nowrap" }}>
-                            Disp. {formatearMilesimasEs(Math.max(0, restante ?? p.stock_milli))}{" "}
-                            {p.unidad}
-                          </span>
-                        )}
+                      <div className="pos-prod-meta mono" title={p.sku}>
+                        {truncarMedio(p.sku, 10)}
+                        {p.controla_stock && !p.es_combo && !sinStockInicial
+                          ? ` · ${formatearMilesimasEs(Math.max(0, restante ?? p.stock_milli))} ${p.unidad}`
+                          : ""}
                       </div>
-                      <div className="acciones-fila" style={{ justifyContent: "space-between", marginTop: 3, gap: 4 }}>
-                        <strong className="mono" style={{ fontSize: "0.9rem" }}>
+                      <div className="pos-prod-pie">
+                        <strong className="mono pos-prod-precio">
                           {formatearCentavosEs(
                             aplicarListaPrecio(p.precio_centavos, listaActiva),
                           )}
                         </strong>
                         {sinStockInicial ? (
-                          <BadgeEstado tono="err">Sin stock</BadgeEstado>
+                          <span className="pos-stk-pill err">Sin stock</span>
                         ) : agotadoEnTicket ? (
-                          <BadgeEstado tono="warn">Tope ({formatearMilesimasEs(enTicket)})</BadgeEstado>
+                          <span className="pos-stk-pill warn">
+                            Tope {formatearMilesimasEs(enTicket)}
+                          </span>
                         ) : stockBajo ? (
-                          <BadgeEstado tono="warn">Bajo</BadgeEstado>
+                          <span className="pos-stk-pill warn">Bajo</span>
                         ) : null}
                       </div>
                     </div>
-                    {!bloqueado && (
-                      <Plus
-                        size={15}
-                        aria-hidden="true"
-                        style={{ flexShrink: 0, color: "var(--ink-muted)" }}
-                      />
-                    )}
                   </button>
                 );
               })}
@@ -1280,6 +1380,27 @@ export function PanelPos() {
             <strong style={{ fontSize: "0.94rem" }}>Ticket ({lineas.length})</strong>
           </div>
           <div className="acciones-fila" style={{ gap: 4 }}>
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm ${notaAbierta ? "btn-filtros-con-activos" : ""}`}
+              title={nota.trim() ? `Nota: ${nota}` : "Agregar nota al ticket"}
+              aria-expanded={notaAbierta}
+              onClick={() => setNotaAbierta((v) => !v)}
+            >
+              <StickyNote size={14} aria-hidden="true" />
+              <span>Nota</span>
+              {nota.trim() && <span className="pos-nota-dot" aria-label="con nota" />}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              title="Vaciar ticket"
+              disabled={lineas.length === 0}
+              onClick={() => setConfirmarVaciar(true)}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              <span>Vaciar</span>
+            </button>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -1324,6 +1445,15 @@ export function PanelPos() {
               const restante = prod ? stockRestanteDe(prod, lineas) : null;
               const maxExcedido = lineasConExcesoStock.get(l.linea_id);
               const sinMasStock = restante !== null && restante <= 0;
+              const paso = prod && prod.paso_milli > 0 ? prod.paso_milli : 1000;
+              const labelRestar =
+                paso === 1000
+                  ? `Restar uno de ${l.nombre}`
+                  : `Restar ${formatearMilesimasEs(paso)} ${l.unidad} de ${l.nombre}`;
+              const labelSumar =
+                paso === 1000
+                  ? `Sumar uno de ${l.nombre}`
+                  : `Sumar ${formatearMilesimasEs(paso)} ${l.unidad} de ${l.nombre}`;
               return (
                 <div
                   key={l.linea_id}
@@ -1367,11 +1497,32 @@ export function PanelPos() {
                       <button
                         type="button"
                         className="btn btn-sm btn-icon"
-                        aria-label={`Restar uno de ${l.nombre}`}
-                        onClick={() => cambiarCantidadLinea(l.linea_id, -1000)}
+                        aria-label={labelRestar}
+                        onClick={() => cambiarCantidadLinea(l.linea_id, -paso)}
                       >
                         <Minus size={13} aria-hidden="true" />
                       </button>
+                      <input
+                        type="text"
+                        inputMode={prod?.permite_decimales ? "decimal" : "numeric"}
+                        className="pos-linea-cant mono"
+                        aria-label={`Cantidad de ${l.nombre}`}
+                        value={cantidadesDraft[l.linea_id] ?? formatearMilesimasEs(l.cantidad_milli)}
+                        onChange={(e) =>
+                          setCantidadesDraft((prev) => ({
+                            ...prev,
+                            [l.linea_id]: e.target.value,
+                          }))
+                        }
+                        onBlur={(e) => fijarCantidadLinea(l.linea_id, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.currentTarget.blur();
+                          } else if (e.key === "Escape") {
+                            setCantidadesDraft((prev) => quitarClaveDraft(prev, l.linea_id));
+                          }
+                        }}
+                      />
                       <button
                         type="button"
                         className="btn btn-sm btn-icon"
@@ -1379,10 +1530,10 @@ export function PanelPos() {
                         title={
                           sinMasStock
                             ? "No queda más stock disponible para agregar."
-                            : `Sumar uno de ${l.nombre}`
+                            : labelSumar
                         }
-                        aria-label={`Sumar uno de ${l.nombre}`}
-                        onClick={() => cambiarCantidadLinea(l.linea_id, 1000)}
+                        aria-label={labelSumar}
+                        onClick={() => cambiarCantidadLinea(l.linea_id, paso)}
                       >
                         <Plus size={13} aria-hidden="true" />
                       </button>
@@ -1405,6 +1556,37 @@ export function PanelPos() {
         </div>
 
         <div className="pos-ticket-footer">
+          {notaAbierta && (
+            <div className="pos-nota-popover">
+              <label htmlFor="pos-nota-ticket" style={{ fontSize: "0.76rem", fontWeight: 600 }}>
+                Nota del ticket
+              </label>
+              <input
+                id="pos-nota-ticket"
+                type="text"
+                maxLength={240}
+                placeholder="Ej.: envío a domicilio, seña, referencia…"
+                value={nota}
+                onChange={(e) => {
+                  const txt = e.target.value;
+                  setNota(txt);
+                  if (notaTimerRef.current !== null) window.clearTimeout(notaTimerRef.current);
+                  notaTimerRef.current = window.setTimeout(() => {
+                    void persistir(lineasRef.current, descuentoBps, clienteId, txt);
+                  }, 300);
+                }}
+                onBlur={() => {
+                  if (notaTimerRef.current !== null) {
+                    window.clearTimeout(notaTimerRef.current);
+                    notaTimerRef.current = null;
+                  }
+                  void persistir(lineasRef.current, descuentoBps, clienteId, nota);
+                }}
+                style={{ minHeight: 32, fontSize: "0.82rem" }}
+              />
+            </div>
+          )}
+
           <div className="acciones-fila" style={{ flexWrap: "nowrap" }}>
             <div ref={clienteRef} style={{ flex: 1, minWidth: 0 }}>
               <Combobox
@@ -1430,11 +1612,28 @@ export function PanelPos() {
                   title="Descuento % (F8)"
                   placeholder="0"
                   disabled={!puedeDescuento && !tokenAutorizacion}
+                  aria-invalid={errorDescuento ? true : undefined}
+                  aria-describedby={errorDescuento ? "pos-desc-err" : undefined}
                   value={descuentoTexto}
                   onChange={(e) => {
                     const txt = e.target.value;
                     setDescuentoTexto(txt);
-                    const bps = parsearBpsEs(txt, false);
+                    if (descTimerRef.current !== null) window.clearTimeout(descTimerRef.current);
+                    const limpio = txt.trim();
+                    const bps = limpio === "" ? 0 : parsearBpsEs(limpio, false);
+                    if (bps !== null && bps <= 10_000) {
+                      descTimerRef.current = window.setTimeout(() => {
+                        void persistir(lineasRef.current, bps, clienteId, nota);
+                      }, 280);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (descTimerRef.current !== null) {
+                      window.clearTimeout(descTimerRef.current);
+                      descTimerRef.current = null;
+                    }
+                    const limpio = descuentoTexto.trim();
+                    const bps = limpio === "" ? 0 : parsearBpsEs(limpio, false);
                     if (bps !== null && bps <= 10_000) {
                       void persistir(lineasRef.current, bps, clienteId, nota);
                     }
@@ -1457,6 +1656,12 @@ export function PanelPos() {
               )}
             </div>
           </div>
+
+          {errorDescuento && (
+            <span id="pos-desc-err" className="texto-err" role="alert">
+              {errorDescuento}
+            </span>
+          )}
 
           {listasActivas && listasPrecios.length > 0 && (
             <select
@@ -1591,6 +1796,7 @@ export function PanelPos() {
                             payload: cobro.qr_payload,
                             geo: cobro.qr_geometria,
                             cobro,
+                            tramoId: tramo.id,
                           });
                         } else if (tramo.codigo.includes("mercado") || tramo.codigo.includes("mp")) {
                           const cobro = await crearOrdenMercadopagoQr({
@@ -1604,6 +1810,7 @@ export function PanelPos() {
                             payload: cobro.qr_payload,
                             geo: cobro.qr_geometria,
                             cobro,
+                            tramoId: tramo.id,
                           });
                         } else {
                           const qr = await generarQrCobro(monto, ref);
@@ -1613,6 +1820,7 @@ export function PanelPos() {
                             payload: qr.payload,
                             geo: qr.qr_geometria,
                             cobro: null,
+                            tramoId: tramo.id,
                           });
                         }
                       } catch (err) {
@@ -1624,6 +1832,34 @@ export function PanelPos() {
                   </button>
                 )}
             </div>
+            {tramos.length > 1 && totalNeto > 0 && (
+              <div
+                className="acciones-fila"
+                role="status"
+                style={{
+                  justifyContent: "space-between",
+                  fontSize: "0.78rem",
+                  color: pagoMixtoDescuadrado ? "var(--err-text)" : "var(--ok-text)",
+                }}
+              >
+                <span>
+                  {hayTramoInvalido
+                    ? "Importe inválido en medio de pago"
+                    : excedenteMulti > 0
+                      ? "Excede el total"
+                      : faltanteMulti > 0
+                        ? "Falta asignar"
+                        : "Pagos cubiertos"}
+                </span>
+                {!hayTramoInvalido && (
+                  <strong className="mono">
+                    {formatearCentavosEs(
+                      excedenteMulti > 0 ? excedenteMulti : faltanteMulti > 0 ? faltanteMulti : totalNeto,
+                    )}
+                  </strong>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="acciones-fila" style={{ gap: 4, flexWrap: "nowrap" }}>
@@ -1683,23 +1919,37 @@ export function PanelPos() {
           </div>
 
           <button
+            ref={cobrarBtnRef}
             type="button"
             className="btn btn-primario pos-cobrar-btn"
-            disabled={cobrando || lineasConExcesoStock.size > 0}
+            disabled={
+              cobrando ||
+              lineasConExcesoStock.size > 0 ||
+              Boolean(errorDescuento) ||
+              pagoMixtoDescuadrado
+            }
             title={
               cobrando
                 ? "Confirmando la venta…"
-                : lineasConExcesoStock.size > 0
-                  ? "Ajustá las cantidades que superan el stock disponible."
-                  : "Confirmar venta (F12)"
+                : errorDescuento
+                  ? errorDescuento
+                  : pagoMixtoDescuadrado
+                    ? "Los medios de pago deben sumar exactamente el total."
+                    : lineasConExcesoStock.size > 0
+                      ? "Ajustá las cantidades que superan el stock disponible."
+                      : "Confirmar venta (F12)"
             }
             onClick={() => void manejarCobrar()}
           >
             {cobrando
               ? "Cobrando…"
-              : lineasConExcesoStock.size > 0
-                ? "Revisar stock antes de cobrar"
-                : "Confirmar venta (F12)"}
+              : errorDescuento
+                ? "Revisar descuento"
+                : pagoMixtoDescuadrado
+                  ? "Ajustar medios de pago"
+                  : lineasConExcesoStock.size > 0
+                    ? "Revisar stock antes de cobrar"
+                    : "Confirmar venta (F12)"}
           </button>
         </div>
 
@@ -1936,7 +2186,47 @@ export function PanelPos() {
         payload={cobroModal?.payload ?? ""}
         geometria={cobroModal?.geo ?? null}
         cobroInicial={cobroModal?.cobro ?? null}
+        onAprobado={(cobroAprobado) => {
+          const tramoDestino = cobroModal?.tramoId;
+          if (tramoDestino) {
+            setTramos((prev) =>
+              prev.map((x) =>
+                x.id === tramoDestino
+                  ? {
+                      ...x,
+                      referencia: cobroAprobado.external_reference || String(cobroAprobado.id),
+                    }
+                  : x,
+              ),
+            );
+          }
+          toast.success(
+            `Pago digital aprobado (${formatearCentavosEs(cobroAprobado.monto_centavos)}). Listo para confirmar la venta.`,
+          );
+          setCobroModal(null);
+          window.setTimeout(() => cobrarBtnRef.current?.focus(), 0);
+        }}
         onCerrar={() => setCobroModal(null)}
+      />
+
+      <DialogoConfirmacion
+        abierto={confirmarVaciar}
+        titulo="Vaciar ticket"
+        descripcion={`Se quitarán ${lineas.length} ${lineas.length === 1 ? "producto" : "productos"} del ticket actual.`}
+        etiquetaConfirmar="Vaciar ticket"
+        onConfirmar={() => {
+          setConfirmarVaciar(false);
+          setDescuentoTexto("0");
+          setClienteId(null);
+          setNota("");
+          setNotaAbierta(false);
+          setPresupuestoId(null);
+          setAbonadoTexto("");
+          setCantidadesDraft({});
+          void persistir([], 0, null, "", null);
+          toast.info("Ticket vaciado.");
+        }}
+        onCancelar={() => setConfirmarVaciar(false)}
       />
 
       <ModalSupervisor

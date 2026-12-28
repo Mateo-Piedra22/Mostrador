@@ -437,3 +437,80 @@ test.describe("Fase 12 — Topbar compacta, presupuestos reales, drawers/modales
     }
   });
 });
+
+test.describe("Fase 13 — Tarjetas POS uniformes, Vaciar ticket, Filtros en fold y cero scroll extra", () => {
+  test("tarjetas POS uniformes (<=4px), Vaciar con confirmación, Filtros en fold y sin scrollbar extra", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+    await page.goto("/#/pos");
+    await esperarVistaLista(page);
+
+    // 1. Todas las .pos-prod-card de la misma fila tienen altura uniforme (diff <= 4px).
+    const tarjetas = page.locator(".pos-prod-card");
+    const cantidad = await tarjetas.count();
+    expect(cantidad, "Se esperaban tarjetas de producto visibles en POS demo").toBeGreaterThanOrEqual(2);
+    const cajas = await tarjetas.evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { top: Math.round(r.top), height: r.height, texto: (el.textContent ?? "").slice(0, 40) };
+      }),
+    );
+    const filas = new Map<number, typeof cajas>();
+    for (const c of cajas) {
+      const clave = Math.round(c.top / 16) * 16;
+      const arr = filas.get(clave) ?? [];
+      arr.push(c);
+      filas.set(clave, arr);
+    }
+    for (const [top, fila] of filas.entries()) {
+      if (fila.length < 2) continue;
+      const alturas = fila.map((x) => x.height);
+      const diff = Math.max(...alturas) - Math.min(...alturas);
+      expect(
+        diff,
+        `Altura desigual en fila y=${top}: ${JSON.stringify(fila)} (diff=${diff.toFixed(1)}px)`,
+      ).toBeLessThanOrEqual(4);
+    }
+
+    // 4. Con 4 productos en demo 1366x768, .pos-productos-scroll no tiene scrollbar vertical innecesario.
+    const scrollInfo = await page.locator(".pos-productos-scroll").first().evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(
+      scrollInfo.scrollHeight - scrollInfo.clientHeight,
+      `Scrollbar vertical innecesario en .pos-productos-scroll: ${JSON.stringify(scrollInfo)}`,
+    ).toBeLessThanOrEqual(2);
+
+    // 3. Con el panel Filtros desplegado en 1366x768, Confirmar venta (F12) sigue dentro del fold.
+    const btnFiltros = page.getByRole("button", { name: /^Filtros/i }).first();
+    await expect(btnFiltros).toBeVisible();
+    await btnFiltros.click();
+    await page.waitForTimeout(150);
+    const btnCobrar = page.getByRole("button", { name: /Confirmar venta|Cobrar/i }).first();
+    await expect(btnCobrar).toBeVisible();
+    const boxCobrar = await btnCobrar.boundingBox();
+    expect(boxCobrar, "BoundingBox de Cobrar ausente con Filtros desplegado").not.toBeNull();
+    if (boxCobrar) {
+      expect(
+        boxCobrar.y + boxCobrar.height,
+        `Cobrar salió del fold con Filtros abierto (bottom=${Math.round(boxCobrar.y + boxCobrar.height)}, vh=768)`,
+      ).toBeLessThanOrEqual(768);
+    }
+    await btnFiltros.click();
+    await page.waitForTimeout(100);
+
+    // 2. Botón Vaciar visible en el ticket y abre DialogoConfirmacion.
+    const btnVaciar = page.getByRole("button", { name: /^Vaciar/i }).first();
+    await expect(btnVaciar).toBeVisible();
+    await expect(btnVaciar).toBeEnabled();
+    await btnVaciar.click();
+    const dlgConfirm = page.locator("dialog[open]").first();
+    await expect(dlgConfirm).toBeVisible();
+    await dlgConfirm.getByRole("button", { name: /Cancelar/i }).click();
+    await expect(dlgConfirm).toBeHidden();
+    await expect(page.locator(".pos-cart, .ticket-panel, body")).toContainText("Yerba Mate Playadito 1kg");
+  });
+});

@@ -44,6 +44,8 @@ export function ModalCobroDigital({
   onCerrar: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const onAprobadoRef = useRef(onAprobado);
+  onAprobadoRef.current = onAprobado;
   const [cobro, setCobro] = useState<CobroDigital | null>(cobroInicial);
   const [cancelando, setCancelando] = useState(false);
 
@@ -67,7 +69,7 @@ export function ModalCobroDigital({
           setCobro(actual);
           if (actual.estado === "aprobado") {
             toast.success("Cobro aprobado.");
-            onAprobado?.(actual);
+            onAprobadoRef.current?.(actual);
           } else if (actual.estado === "rechazado") {
             toast.error("El cobro fue rechazado.");
           } else if (actual.estado === "vencido") {
@@ -79,7 +81,7 @@ export function ModalCobroDigital({
         });
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [abierto, cobro, onAprobado]);
+  }, [abierto, cobro]);
 
   async function manejarCancelar() {
     if (!cobro) {

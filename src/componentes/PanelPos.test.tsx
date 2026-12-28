@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PanelCaja } from "./PanelCaja";
 import { PanelClientes } from "./PanelClientes";
@@ -177,7 +177,7 @@ describe("Core transaccional (Fase 2)", () => {
     await waitFor(() => expect(within(ticketRegion).getByText(/Ticket \(1\)/i)).toBeInTheDocument());
 
     fireEvent.click(cardYerba);
-    await waitFor(() => expect(screen.getByText(/Tope \(2\)/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Tope 2/i)).toBeInTheDocument());
 
     expect(cardYerba).toBeDisabled();
     expect(screen.getByRole("button", { name: /Sumar uno de Yerba Playadito 1kg/i })).toBeDisabled();
@@ -337,6 +337,246 @@ describe("Core transaccional (Fase 2)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /Confirmar venta \(F12\)/i })).toBeEnabled(),
     );
+  });
+
+  it("cubre Vaciar con confirmación, paso_milli pesable, cantidad editable con tope, descuento >100% y pago mixto", async () => {
+    const pesable: ProductoPos = {
+      id: 9,
+      sku: "QUE-TYB",
+      codigo_barras: "2000009005001",
+      nombre: "Queso Tybo",
+      variante: "",
+      unidad: "kg",
+      permite_decimales: true,
+      paso_milli: 250,
+      precio_centavos: 1_000_000,
+      costo_centavos: 700_000,
+      stock_milli: 2_000,
+      stock_min_milli: 500,
+      controla_stock: true,
+      alicuota_iva_bps: 1050,
+      favorito: true,
+      categoria_id: 2,
+      categoria_nombre: "Fiambrería",
+      es_combo: false,
+      es_pesable: true,
+      tiene_variantes: false,
+      permitir_stock_negativo: false,
+      imagen_hash: "",
+      imagen_alt: "",
+    };
+
+    instalarMockTauri(
+      {
+        listar_productos_pos: () => [pesable],
+        listar_medios_pago: () => [
+          {
+            id: 1,
+            codigo: "efectivo",
+            nombre: "Efectivo",
+            tipo: "efectivo",
+            ajuste_bps: 0,
+            impacta_caja_fisica: true,
+            requiere_cliente: false,
+            permite_cuotas: false,
+            cuotas_csv: "1",
+            orden: 1,
+            activo: true,
+          },
+          {
+            id: 2,
+            codigo: "qr",
+            nombre: "QR / Transferencia",
+            tipo: "billetera",
+            ajuste_bps: 0,
+            impacta_caja_fisica: false,
+            requiere_cliente: false,
+            permite_cuotas: false,
+            cuotas_csv: "1",
+            orden: 2,
+            activo: true,
+          },
+        ],
+        listar_clientes: () => [],
+        obtener_carrito_y_esperas: () => ({
+          activo: {
+            lineas: [],
+            descuento_bps: 0,
+            cliente_id: null,
+            nota: "",
+            presupuesto_origen_id: null,
+          },
+          esperas: [],
+        }),
+        guardar_carrito_activo: () => undefined,
+        listar_listas_precios: () => [],
+        listar_categorias: () => [],
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(<PanelPos />);
+    const cardQueso = await screen.findByRole("button", { name: /Queso Tybo/i });
+    const ticketRegion = screen.getByRole("region", { name: /Ticket actual/i });
+
+    // Agrega paso_milli real (0,25 kg) y suma otro paso -> 0,5 kg.
+    fireEvent.click(cardQueso);
+    const inputCant = await within(ticketRegion).findByLabelText(/Cantidad de Queso Tybo/i);
+    expect(inputCant).toHaveValue("0,25");
+    fireEvent.click(within(ticketRegion).getByRole("button", { name: /Sumar 0,25 kg de Queso Tybo/i }));
+    await waitFor(() => expect(inputCant).toHaveValue("0,5"));
+
+    // Editar cantidad inline por encima del stock (2 kg) ajusta al tope.
+    fireEvent.change(inputCant, { target: { value: "5" } });
+    fireEvent.blur(inputCant);
+    await waitFor(() => expect(inputCant).toHaveValue("2"));
+
+    // Descuento > 100% muestra error inline y bloquea el cobro.
+    const inputDesc = screen.getByLabelText(/Descuento porcentaje/i);
+    fireEvent.change(inputDesc, { target: { value: "150" } });
+    expect(await screen.findByText(/no puede superar el 100%/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Revisar descuento/i })).toBeDisabled();
+
+    // Limpiar descuento restaura el botón.
+    fireEvent.change(inputDesc, { target: { value: "" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Confirmar venta \(F12\)/i })).toBeEnabled(),
+    );
+
+    // Pago mixto: descuadrado bloquea cobro; completar resto lo habilita.
+    fireEvent.click(screen.getByRole("button", { name: /\+ Agregar medio de pago/i }));
+    expect(await screen.findByText(/Falta asignar/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Ajustar medios de pago/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Completar resto/i }));
+    expect(await screen.findByText(/Pagos cubiertos/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Confirmar venta \(F12\)/i })).toBeEnabled();
+
+    // Exceder total bloquea cobro.
+    const pago1 = screen.getByLabelText(/Monto para medio de pago 1/i);
+    fireEvent.change(pago1, { target: { value: "50000" } });
+    expect(await screen.findByText(/Excede el total/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Ajustar medios de pago/i })).toBeDisabled();
+
+    // Vaciar pide confirmación: cancelar conserva línea; confirmar vacía.
+    fireEvent.click(within(ticketRegion).getByRole("button", { name: /^Vaciar$/i }));
+    const dlg = await screen.findByRole("dialog", { name: /Vaciar ticket/i });
+    fireEvent.click(within(dlg).getByRole("button", { name: /Cancelar/i }));
+    expect(within(ticketRegion).getByText(/Ticket \(1\)/i)).toBeInTheDocument();
+
+    fireEvent.click(within(ticketRegion).getByRole("button", { name: /^Vaciar$/i }));
+    const dlg2 = await screen.findByRole("dialog", { name: /Vaciar ticket/i });
+    fireEvent.click(within(dlg2).getByRole("button", { name: /Vaciar ticket/i }));
+    await waitFor(() => expect(within(ticketRegion).getByText(/Ticket \(0\)/i)).toBeInTheDocument());
+  });
+
+  it("conecta onAprobado de ModalCobroDigital y autocompleta referencia en confirmarVenta", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const ctrl = instalarMockTauri(
+        {
+          listar_productos_pos: () => PRODUCTOS_PRUEBA.slice(0, 1),
+          listar_medios_pago: () => [
+            {
+              id: 2,
+              codigo: "mercadopago_qr",
+              nombre: "Mercado Pago QR",
+              tipo: "billetera",
+              ajuste_bps: 0,
+              impacta_caja_fisica: false,
+              requiere_cliente: false,
+              permite_cuotas: false,
+              cuotas_csv: "1",
+              orden: 1,
+              activo: true,
+            },
+          ],
+          listar_clientes: () => [],
+          obtener_carrito_y_esperas: () => ({
+            activo: {
+              lineas: [],
+              descuento_bps: 0,
+              cliente_id: null,
+              nota: "",
+              presupuesto_origen_id: null,
+            },
+            esperas: [],
+          }),
+          guardar_carrito_activo: () => undefined,
+          listar_listas_precios: () => [],
+          listar_categorias: () => [],
+          crear_orden_mercadopago_qr: () => ({
+            id: 55,
+            proveedor: "mercadopago_qr",
+            external_reference: "MP-POS-55",
+            monto_centavos: 450000,
+            estado: "pendiente",
+            qr_payload: "000201TEST",
+            qr_geometria: { size: 21, rects: [{ x: 0, y: 0, w: 7, h: 1 }] },
+            ultimo_error: "",
+          }),
+          consultar_estado_cobro_digital: () => ({
+            id: 55,
+            proveedor: "mercadopago_qr",
+            external_reference: "MP-POS-55",
+            monto_centavos: 450000,
+            estado: "aprobado",
+            qr_payload: "000201TEST",
+            qr_geometria: { size: 21, rects: [{ x: 0, y: 0, w: 7, h: 1 }] },
+            ultimo_error: "",
+          }),
+          confirmar_venta: () => ({
+            id: 100,
+            fecha: "2026-12-28 12:30",
+            turno_id: 1,
+            vendedor_nombre: "Admin",
+            cliente_id: null,
+            cliente_nombre: "Consumidor Final",
+            subtotal_centavos: 450000,
+            descuento_bps: 0,
+            descuento_centavos: 0,
+            ajuste_pago_etiqueta: "",
+            ajuste_pago_centavos: 0,
+            redondeo_centavos: 0,
+            iva_centavos: 78099,
+            total_centavos: 450000,
+            costo_total_centavos: 310000,
+            abonado_centavos: 450000,
+            vuelto_centavos: 0,
+            ya_devuelto_centavos: 0,
+            nota: "",
+            anulada: false,
+            anulada_en: null,
+            items: [],
+            pagos: [],
+          }),
+          obtener_comprobante_venta: () => {
+            throw new Error("Sin dto");
+          },
+        },
+        { sesion: SESION_ADMIN_MOCK },
+      );
+
+      render(<PanelPos />);
+      fireEvent.click(await screen.findByRole("button", { name: /Yerba Playadito 1kg/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /Generar cobro/i }));
+      await screen.findByRole("dialog", { name: /Cobro con Mercado Pago QR/i });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: /Cobro con Mercado Pago QR/i })).not.toBeInTheDocument(),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /Confirmar venta \(F12\)/i }));
+      await waitFor(() => expect(ctrl.llamadasDe("confirmar_venta")).toHaveLength(1));
+      const entrada = ctrl.llamadasDe("confirmar_venta")[0]?.args as
+        | { entrada?: { pagos?: Array<{ referencia: string }> } }
+        | undefined;
+      expect(entrada?.entrada?.pagos?.[0]?.referencia).toBe("MP-POS-55");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renderiza Caja con botón para abrir turno", async () => {
