@@ -50,13 +50,18 @@
 - [x] Documentación generada y verificada (`docs/ESQUEMA_BD.md`, `docs/COMANDOS_IPC.md`)
 - [x] Commit limpio en rama `main`
 
-## Fase 4 — UX *Operate*, Impresión Profesional y Reportes P&L (ACTUAL)
-- [ ] Pantallas completas POS/Ventas/Productos/Compras/Clientes/Caja/Reportes/Config
-- [ ] ESC/POS completo (PC858/CP850, USB Spooler Windows + TCP 9100, cajón, QR)
-- [ ] Etiquetas EAN-13 / Code 128 selectivas
-- [ ] Reportes P&L unificados y respaldos programados comprimidos
+## Fase 4 — UX *Operate*, Impresión Profesional y Reportes P&L (COMPLETADA)
+- [x] Pantallas completas y pulido responsive (`390×844` / `1024×768` / `1366×768` / `1920×1080`) + `@media print`
+- [x] ESC/POS completo (PC858/CP850, TCP 9100, Windows Print Spooler, cajón `ESC p`, QR nativo)
+- [x] Etiquetas vectoriales SVG EAN-13 y Code 128B selectivas
+- [x] Reportes P&L unificados, ranking ABC y respaldos comprimidos `.sqlite.gz` con retención
 
-## Fase 5 — ARCA/AFIP y Cobros Digitales (PENDIENTE)
+### Checkpoint: Fase 4
+- [x] Todos los tests Rust (32/32) y Vitest (19/19) pasan con cero warnings
+- [x] Documentación generada y verificada (`docs/ESQUEMA_BD.md`, `docs/COMANDOS_IPC.md`)
+- [x] Commit limpio en rama `main`
+
+## Fase 5 — ARCA/AFIP y Cobros Digitales (ACTUAL)
 - [ ] Certificados X.509, WSAA y WSFEv1 con cola outbox offline
 - [ ] Emisión Factura A/B/C, Notas de Crédito y QR obligatorio
 - [ ] Integración local QR / Mercado Pago

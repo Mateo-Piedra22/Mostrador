@@ -29,6 +29,7 @@ rand = "0.8"
 sha2 = "0.10"
 subtle = "2"
 hex = "0.4"
+flate2 = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

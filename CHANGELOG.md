@@ -12,6 +12,11 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 - **fase-1:** Auditoría inmutable con actor, rol, entidad y detalle en todas las acciones sensibles.
 
 ### ✨ Funcionalidades
+- **fase-4:** Motor térmico ESC/POS (`impresion/escpos.rs`) con codificación PC858/CP850, anchos 58mm/80mm, TCP 9100, Windows Print Spooler, apertura de cajón `ESC p` y QR nativo `GS ( k`.
+- **fase-4:** Generador vectorial SVG de etiquetas EAN-13 (cálculo automático de dígito verificador) y Code 128B (`impresion/etiquetas.rs`, `PanelImpresionEtiquetas`).
+- **fase-4:** Reporte P&L real exacto en centavos (Ventas netas − CMV neto − Gastos operativos), ranking ABC de rotación, alertas de stock/vencimientos y valorización de inventario (`reportes/pnl.rs`, `PanelReportes`).
+- **fase-4:** Respaldos SQLite en caliente comprimidos con gzip (`.sqlite.gz`) y política de retención configurable (`reportes/respaldos.rs`).
+- **fase-4:** Pulido responsive (`390×844` / `1024×768`+) y reglas `@media print` limpias para tickets, reportes A4 y planchas de etiquetas.
 - **fase-3:** Catálogo dinámico multirubro (`catalogo/{auxiliares,productos,precios,balanza,compras}.rs`) con migración SQL `003_catalogo_precios_y_balanza` (`historial_precios` y `balanza_config`).
 - **fase-3:** CRUD completo de categorías, unidades de medida, alícuotas IVA ARCA, listas de precios, productos (multi-código, variantes, lotes/vencimientos, combos), promociones y kardex de stock.
 - **fase-3:** Aumento masivo de precios/costos con vista previa exacta en centavos, redondeo configurable e historial inmutable.

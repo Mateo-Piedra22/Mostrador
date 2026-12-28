@@ -36,6 +36,16 @@
 | `obtener_preset_rubro` | Sync | `src-tauri/src/comandos/mod.rs` | Devuelve la configuración de módulos sugerida para un perfil de rubro. |
 | `migrar_desde_legacy_json` | Sync | `src-tauri/src/comandos/mod.rs` | Importa un respaldo `mostrador.json` (prototipo Blood v1–v7) dentro de SQLite (requiere `backup.manage`). |
 | `crear_respaldo_manual` | Sync | `src-tauri/src/comandos/mod.rs` | Genera un respaldo SQLite consistente en caliente en la carpeta `backups/` (requiere `backup.manage`). |
+| `obtener_config_impresora` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Obtiene la configuración de la impresora térmica. |
+| `guardar_config_impresora` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Guarda la configuración de la impresora térmica. |
+| `imprimir_ticket_prueba` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Imprime un ticket térmico de prueba usando la configuración activa. |
+| `abrir_cajon_dinero` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Envía el pulso de apertura al cajón de dinero conectado a la impresora térmica. |
+| `generar_etiqueta_svg` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Genera un código de barras vectorial SVG (EAN-13 o Code 128B). |
+| `generar_reporte_pnl` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Genera el reporte P&L real, ranking ABC y alertas operativas para un rango de fechas. |
+| `obtener_config_respaldo` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Obtiene la configuración de respaldos comprimidos. |
+| `guardar_config_respaldo` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Guarda la configuración de respaldos comprimidos. |
+| `crear_respaldo_comprimido` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Crea un respaldo SQLite comprimido `.sqlite.gz` aplicando retención. |
+| `listar_respaldos` | Sync | `src-tauri/src/comandos/reportes_impresion.rs` | Lista los respaldos guardados en disco. |
 | `listar_catalogo_permisos` | Sync | `src-tauri/src/comandos/seguridad.rs` | Devuelve el catálogo oficial de permisos granulares en español. |
 | `listar_usuarios_login` | Sync | `src-tauri/src/comandos/seguridad.rs` | Devuelve la lista mínima de usuarios activos con PIN para la pantalla de ingreso. |
 | `obtener_sesion_actual` | Sync | `src-tauri/src/comandos/seguridad.rs` | Resuelve el contexto de sesión efectivo a partir del token guardado en el cliente. |

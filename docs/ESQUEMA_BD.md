@@ -2,9 +2,9 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Tablas totales**: 44
+- **Tablas totales**: 46
 - **Índices explícitos**: 21
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`
 
 ## Tablas
 
@@ -183,6 +183,14 @@
 ### `balanza_config`
 - Origen: `003_catalogo_precios_historial.sql`
 - Columnas: `id` (INTEGER), `habilitada` (INTEGER), `prefijo_peso` (TEXT), `prefijo_precio` (TEXT), `largo_codigo` (INTEGER), `largo_valor` (INTEGER), `decimales_peso` (INTEGER), `decimales_precio` (INTEGER), `actualizado_en` (TEXT)
+
+### `impresora_config`
+- Origen: `004_impresion_y_respaldos.sql`
+- Columnas: `id` (INTEGER), `tipo_conexion` (TEXT), `ancho_mm` (INTEGER), `host_tcp` (TEXT), `puerto_tcp` (INTEGER), `nombre_spooler` (TEXT), `abrir_cajon_efectivo` (INTEGER), `cortar_papel` (INTEGER), `copias` (INTEGER), `actualizado_en` (TEXT)
+
+### `respaldo_config`
+- Origen: `004_impresion_y_respaldos.sql`
+- Columnas: `id` (INTEGER), `automatico_habilitado` (INTEGER), `frecuencia_horas` (INTEGER), `retencion_maxima` (INTEGER), `comprimir_gzip` (INTEGER), `ultimo_respaldo_en` (TEXT), `actualizado_en` (TEXT)
 
 ## Índices
 

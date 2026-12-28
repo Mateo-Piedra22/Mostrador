@@ -6,6 +6,8 @@ pub mod comandos;
 pub mod core;
 pub mod db;
 pub mod error;
+pub mod impresion;
+pub mod reportes;
 pub mod seguridad;
 pub mod transacciones;
 
@@ -112,6 +114,16 @@ pub fn run() {
             comandos::catalogo::listar_compras,
             comandos::catalogo::registrar_pago_proveedor,
             comandos::catalogo::listar_movimientos_proveedor,
+            comandos::reportes_impresion::obtener_config_impresora,
+            comandos::reportes_impresion::guardar_config_impresora,
+            comandos::reportes_impresion::imprimir_ticket_prueba,
+            comandos::reportes_impresion::abrir_cajon_dinero,
+            comandos::reportes_impresion::generar_etiqueta_svg,
+            comandos::reportes_impresion::generar_reporte_pnl,
+            comandos::reportes_impresion::obtener_config_respaldo,
+            comandos::reportes_impresion::guardar_config_respaldo,
+            comandos::reportes_impresion::crear_respaldo_comprimido,
+            comandos::reportes_impresion::listar_respaldos,
             actualizador::verificar_actualizacion,
             actualizador::instalar_actualizacion,
         ])

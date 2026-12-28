@@ -1971,6 +1971,7 @@ dependencies = [
  "argon2",
  "chrono",
  "directories",
+ "flate2",
  "hex",
  "rand",
  "rusqlite",

@@ -1,10 +1,12 @@
 import { useEffect, useState, type ChangeEvent } from "react";
 import {
+  BarChart3,
   Database,
   FileText,
   HardDriveDownload,
   LogOut,
   Moon,
+  Printer,
   Receipt,
   RefreshCw,
   ShieldCheck,
@@ -22,8 +24,10 @@ import { PanelCaja } from "./componentes/PanelCaja";
 import { PanelCatalogo } from "./componentes/PanelCatalogo";
 import { PanelClientes } from "./componentes/PanelClientes";
 import { PanelCompras } from "./componentes/PanelCompras";
+import { PanelImpresionEtiquetas } from "./componentes/PanelImpresionEtiquetas";
 import { PanelPos } from "./componentes/PanelPos";
 import { PanelPresupuestos } from "./componentes/PanelPresupuestos";
+import { PanelReportes } from "./componentes/PanelReportes";
 import { PanelSeguridad } from "./componentes/PanelSeguridad";
 import { PanelVentas } from "./componentes/PanelVentas";
 import { PantallaLogin } from "./componentes/PantallaLogin";
@@ -55,6 +59,8 @@ type VistaPrincipal =
   | "presupuestos"
   | "catalogo"
   | "compras"
+  | "reportes"
+  | "impresion"
   | "seguridad"
   | "fundacion";
 
@@ -373,6 +379,24 @@ export function App() {
               <Truck size={18} aria-hidden="true" />
               <span>Compras y Prov.</span>
             </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "reportes" ? "activo" : ""}`}
+              aria-current={vista === "reportes" ? "page" : undefined}
+              onClick={() => setVista("reportes")}
+            >
+              <BarChart3 size={18} aria-hidden="true" />
+              <span>Reportes P&amp;L</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "impresion" ? "activo" : ""}`}
+              aria-current={vista === "impresion" ? "page" : undefined}
+              onClick={() => setVista("impresion")}
+            >
+              <Printer size={18} aria-hidden="true" />
+              <span>Impresión y Etiq.</span>
+            </button>
           </div>
 
           <div className="sb-grupo">
@@ -399,10 +423,6 @@ export function App() {
 
           <div className="sb-grupo">
             <div className="sb-grupo-titulo">Próximas fases</div>
-            <button type="button" className="sb-item" disabled>
-              <span>Impresión y P&amp;L</span>
-              <span className="sb-item-badge">F4</span>
-            </button>
             <button type="button" className="sb-item" disabled>
               <span>ARCA / AFIP</span>
               <span className="sb-item-badge">F5</span>
@@ -486,6 +506,10 @@ export function App() {
             <PanelCatalogo />
           ) : vista === "compras" ? (
             <PanelCompras />
+          ) : vista === "reportes" ? (
+            <PanelReportes />
+          ) : vista === "impresion" ? (
+            <PanelImpresionEtiquetas />
           ) : vista === "seguridad" ? (
             <PanelSeguridad />
           ) : (
