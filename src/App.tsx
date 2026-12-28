@@ -10,6 +10,8 @@ import {
   ShieldCheck,
   ShoppingCart,
   Sun,
+  Tag,
+  Truck,
   Upload,
   Users,
   Wallet,
@@ -17,7 +19,9 @@ import {
 import { BannerActualizacion } from "./componentes/BannerActualizacion";
 import { LogoMostrador } from "./componentes/LogoMostrador";
 import { PanelCaja } from "./componentes/PanelCaja";
+import { PanelCatalogo } from "./componentes/PanelCatalogo";
 import { PanelClientes } from "./componentes/PanelClientes";
+import { PanelCompras } from "./componentes/PanelCompras";
 import { PanelPos } from "./componentes/PanelPos";
 import { PanelPresupuestos } from "./componentes/PanelPresupuestos";
 import { PanelSeguridad } from "./componentes/PanelSeguridad";
@@ -49,6 +53,8 @@ type VistaPrincipal =
   | "caja"
   | "clientes"
   | "presupuestos"
+  | "catalogo"
+  | "compras"
   | "seguridad"
   | "fundacion";
 
@@ -349,6 +355,24 @@ export function App() {
               <FileText size={18} aria-hidden="true" />
               <span>Presupuestos</span>
             </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "catalogo" ? "activo" : ""}`}
+              aria-current={vista === "catalogo" ? "page" : undefined}
+              onClick={() => setVista("catalogo")}
+            >
+              <Tag size={18} aria-hidden="true" />
+              <span>Catálogo y Precios</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "compras" ? "activo" : ""}`}
+              aria-current={vista === "compras" ? "page" : undefined}
+              onClick={() => setVista("compras")}
+            >
+              <Truck size={18} aria-hidden="true" />
+              <span>Compras y Prov.</span>
+            </button>
           </div>
 
           <div className="sb-grupo">
@@ -375,10 +399,6 @@ export function App() {
 
           <div className="sb-grupo">
             <div className="sb-grupo-titulo">Próximas fases</div>
-            <button type="button" className="sb-item" disabled>
-              <span>Catálogo y Balanzas</span>
-              <span className="sb-item-badge">F3</span>
-            </button>
             <button type="button" className="sb-item" disabled>
               <span>Impresión y P&amp;L</span>
               <span className="sb-item-badge">F4</span>
@@ -462,6 +482,10 @@ export function App() {
             <PanelClientes />
           ) : vista === "presupuestos" ? (
             <PanelPresupuestos onCargadoEnPos={() => setVista("pos")} />
+          ) : vista === "catalogo" ? (
+            <PanelCatalogo />
+          ) : vista === "compras" ? (
+            <PanelCompras />
           ) : vista === "seguridad" ? (
             <PanelSeguridad />
           ) : (

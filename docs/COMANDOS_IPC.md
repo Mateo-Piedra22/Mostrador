@@ -4,6 +4,33 @@
 
 | Comando | Tipo | Origen | Descripción |
 | --- | --- | --- | --- |
+| `listar_categorias` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista categorías de productos. |
+| `guardar_categoria` | Sync | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una categoría. |
+| `listar_unidades` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista unidades de medida. |
+| `guardar_unidad` | Sync | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una unidad de medida. |
+| `listar_alicuotas_iva` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista alícuotas de IVA oficiales ARCA. |
+| `listar_listas_precios` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista listas de precios. |
+| `guardar_lista_precio` | Sync | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una lista de precios. |
+| `listar_productos_catalogo` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista productos del catálogo con filtros opcionales. |
+| `obtener_producto_detalle` | Sync | `src-tauri/src/comandos/catalogo.rs` | Obtiene el detalle completo de un producto. |
+| `guardar_producto` | Sync | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza un producto con sus códigos, variantes, lotes y combos. |
+| `ajustar_stock` | Sync | `src-tauri/src/comandos/catalogo.rs` | Ajusta manualmente el stock dejando registro en kardex. |
+| `listar_kardex` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista los movimientos de kardex de un producto o globales. |
+| `previsualizar_aumento_masivo` | Sync | `src-tauri/src/comandos/catalogo.rs` | Previsualiza un aumento masivo de precios o costos. |
+| `aplicar_aumento_masivo` | Sync | `src-tauri/src/comandos/catalogo.rs` | Aplica un aumento masivo de precios o costos con registro en historial. |
+| `listar_historial_precios` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista el historial de cambios de precios y costos. |
+| `listar_promociones` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista las promociones comerciales configuradas. |
+| `guardar_promocion` | Sync | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una promoción comercial. |
+| `obtener_config_balanza` | Sync | `src-tauri/src/comandos/catalogo.rs` | Obtiene la configuración de balanzas EAN-13. |
+| `guardar_config_balanza` | Sync | `src-tauri/src/comandos/catalogo.rs` | Guarda la configuración de balanzas EAN-13. |
+| `parsear_etiqueta_balanza` | Sync | `src-tauri/src/comandos/catalogo.rs` | Interpreta una etiqueta EAN-13 de balanza según la configuración activa. |
+| `resolver_codigo_barras_pos` | Sync | `src-tauri/src/comandos/catalogo.rs` | Resuelve un código escaneado en el POS (balanza EAN-13, código de barras/bulto o SKU). |
+| `listar_proveedores` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista proveedores. |
+| `guardar_proveedor` | Sync | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza un proveedor. |
+| `registrar_compra` | Sync | `src-tauri/src/comandos/catalogo.rs` | Registra una compra multi-ítem a proveedor. |
+| `listar_compras` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista las compras recientes. |
+| `registrar_pago_proveedor` | Sync | `src-tauri/src/comandos/catalogo.rs` | Registra un pago a proveedor. |
+| `listar_movimientos_proveedor` | Sync | `src-tauri/src/comandos/catalogo.rs` | Lista movimientos de cuenta corriente de un proveedor. |
 | `obtener_estado_sistema` | Sync | `src-tauri/src/comandos/mod.rs` | Devuelve el estado operativo del sistema: versión, ruta SQLite, modo WAL, integridad y conteos. |
 | `actualizar_modulos_rubro` | Sync | `src-tauri/src/comandos/mod.rs` | Actualiza el perfil multirubro y los módulos activos del comercio (requiere `config.manage`). |
 | `obtener_preset_rubro` | Sync | `src-tauri/src/comandos/mod.rs` | Devuelve la configuración de módulos sugerida para un perfil de rubro. |

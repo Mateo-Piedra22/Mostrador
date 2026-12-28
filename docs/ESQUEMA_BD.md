@@ -2,9 +2,9 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Tablas totales**: 42
-- **Índices explícitos**: 19
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`
+- **Tablas totales**: 44
+- **Índices explícitos**: 21
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`
 
 ## Tablas
 
@@ -176,6 +176,14 @@
 - Origen: `001_esquema_inicial.sql`
 - Columnas: `id` (INTEGER), `fecha` (TEXT), `usuario_id` (INTEGER), `usuario_nombre` (TEXT), `rol_codigo` (TEXT), `accion` (TEXT), `detalle` (TEXT)
 
+### `historial_precios`
+- Origen: `003_catalogo_precios_historial.sql`
+- Columnas: `id` (INTEGER), `fecha` (TEXT), `producto_id` (INTEGER), `sku` (TEXT), `producto_nombre` (TEXT), `campo` (TEXT), `valor_anterior_centavos` (INTEGER), `valor_nuevo_centavos` (INTEGER), `origen` (TEXT), `motivo` (TEXT), `usuario_id` (INTEGER), `usuario_nombre` (TEXT)
+
+### `balanza_config`
+- Origen: `003_catalogo_precios_historial.sql`
+- Columnas: `id` (INTEGER), `habilitada` (INTEGER), `prefijo_peso` (TEXT), `prefijo_precio` (TEXT), `largo_codigo` (INTEGER), `largo_valor` (INTEGER), `decimales_peso` (INTEGER), `decimales_precio` (INTEGER), `actualizado_en` (TEXT)
+
 ## Índices
 
 | Índice | Tabla | Columnas |
@@ -199,3 +207,5 @@
 | `idx_sesiones_usuario` | `sesiones` | `usuario_id, revocada` |
 | `idx_intentos_login_usuario_fecha` | `intentos_login` | `usuario_nombre, fecha` |
 | `idx_auditoria_accion` | `auditoria` | `accion, fecha` |
+| `idx_historial_precios_prod` | `historial_precios` | `producto_id, fecha` |
+| `idx_historial_precios_fecha` | `historial_precios` | `fecha` |

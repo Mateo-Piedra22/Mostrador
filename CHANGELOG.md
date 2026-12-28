@@ -12,6 +12,11 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 - **fase-1:** Auditoría inmutable con actor, rol, entidad y detalle en todas las acciones sensibles.
 
 ### ✨ Funcionalidades
+- **fase-3:** Catálogo dinámico multirubro (`catalogo/{auxiliares,productos,precios,balanza,compras}.rs`) con migración SQL `003_catalogo_precios_y_balanza` (`historial_precios` y `balanza_config`).
+- **fase-3:** CRUD completo de categorías, unidades de medida, alícuotas IVA ARCA, listas de precios, productos (multi-código, variantes, lotes/vencimientos, combos), promociones y kardex de stock.
+- **fase-3:** Aumento masivo de precios/costos con vista previa exacta en centavos, redondeo configurable e historial inmutable.
+- **fase-3:** Parser EAN-13 configurable para balanzas (`20–29`) e interceptor global USB HID (`useEscanerHidGlobal`).
+- **fase-3:** Compras multi-ítem con ingreso atómico de stock/costos, egreso opcional de caja y cuenta corriente de proveedores (`PanelCompras`).
 - **fase-2:** Core transaccional ACID en Rust (`transacciones/{medios_pago,carritos,caja,clientes,ventas,devoluciones,presupuestos}.rs`) con carritos/esperas persistidos en SQLite, pagos N-mixtos dinámicos con vuelto exacto y descuento atómico de stock.
 - **fase-2:** Devoluciones parciales prorrateadas (`FIN-03`) sin doble descuento en caja (`FIN-01`) y bloqueo de anulación de ventas con devoluciones (`FIN-02`).
 - **fase-2:** Turnos de caja con arqueo por billetes ARS, cierre ciego opcional, retiros/ingresos con motivo obligatorio y snapshot inmutable.

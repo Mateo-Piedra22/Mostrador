@@ -38,13 +38,19 @@
 - [x] Documentación generada y verificada (`docs/COMANDOS_IPC.md`, `docs/ESQUEMA_BD.md`)
 - [x] Commit limpio en rama `main`
 
-## Fase 3 — Catálogo Dinámico, Precios, Promos, Balanzas y Compras (ACTUAL)
-- [ ] Listas de precios, combos y promociones
-- [ ] Multi-código de barras, variantes y lotes/vencimientos por rubro
-- [ ] Parser EAN-13 balanzas (`20–29`) e interceptor USB HID global
-- [ ] Compras multi-ítem y cuenta corriente de proveedores
+## Fase 3 — Catálogo Dinámico, Precios, Promos, Balanzas y Compras (COMPLETADA)
+- [x] CRUD de categorías, unidades, alícuotas IVA y listas de precios
+- [x] Productos con multi-código de barras, variantes, lotes/vencimientos y combos
+- [x] Aumento masivo con vista previa e historial inmutable (`historial_precios`)
+- [x] Parser EAN-13 balanzas (`20–29`) configurable e interceptor USB HID global
+- [x] Compras multi-ítem con actualización de stock/costos y cuenta corriente de proveedores
 
-## Fase 4 — UX *Operate*, Impresión Profesional y Reportes P&L (PENDIENTE)
+### Checkpoint: Fase 3
+- [x] Todos los tests Rust (27/27) y Vitest (17/17) pasan con cero warnings
+- [x] Documentación generada y verificada (`docs/ESQUEMA_BD.md`, `docs/COMANDOS_IPC.md`)
+- [x] Commit limpio en rama `main`
+
+## Fase 4 — UX *Operate*, Impresión Profesional y Reportes P&L (ACTUAL)
 - [ ] Pantallas completas POS/Ventas/Productos/Compras/Clientes/Caja/Reportes/Config
 - [ ] ESC/POS completo (PC858/CP850, USB Spooler Windows + TCP 9100, cajón, QR)
 - [ ] Etiquetas EAN-13 / Code 128 selectivas

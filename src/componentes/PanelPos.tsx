@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Pause, Plus, ShoppingCart, Trash2 } from "lucide-react";
+import { resolverCodigoBarrasPos, useEscanerHidGlobal } from "../lib/catalogo";
 import { formatearCentavosEs, formatearMilesimasEs, parsearCentavosEs } from "../lib/dinero";
 import { enEntornoTauri } from "../lib/tauri";
 import {
@@ -118,6 +119,62 @@ export function PanelPos() {
     }
     await persistir(nuevas);
   }
+
+  const manejarCodigoEscaneado = useCallback(
+    async (codigo: string) => {
+      if (!enEntornoTauri()) return;
+      try {
+        const res = await resolverCodigoBarrasPos(codigo);
+        if (!res) {
+          setAviso({ tipo: "err", texto: `No se encontró un producto para el código "${codigo}".` });
+          return;
+        }
+        const existente = lineas.find((l) => l.producto_id === res.producto_id);
+        const nuevas: LineaCarrito[] = existente
+          ? lineas.map((l) =>
+              l.linea_id === existente.linea_id
+                ? { ...l, cantidad_milli: l.cantidad_milli + res.cantidad_milli }
+                : l,
+            )
+          : [
+              ...lineas,
+              {
+                linea_id: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                producto_id: res.producto_id,
+                sku: res.sku,
+                nombre: res.nombre,
+                variante: res.variante,
+                unidad: res.unidad,
+                cantidad_milli: res.cantidad_milli,
+                precio_unit_centavos: res.precio_centavos,
+                precio_orig_centavos: res.precio_centavos,
+                costo_unit_centavos: res.costo_centavos,
+                alicuota_iva_bps: res.alicuota_iva_bps,
+                nota: "",
+              },
+            ];
+        setLineas(nuevas);
+        await guardarCarritoActivo({
+          lineas: nuevas,
+          descuento_bps: descuentoPct * 100,
+          cliente_id: clienteId,
+          nota,
+          presupuesto_origen_id: presupuestoId,
+        });
+        setAviso({
+          tipo: "ok",
+          texto: `Escaneado (${res.origen}): ${res.nombre} (+${formatearMilesimasEs(res.cantidad_milli)} ${res.unidad}).`,
+        });
+      } catch {
+        setAviso({ tipo: "err", texto: `Error al resolver el código "${codigo}".` });
+      }
+    },
+    [lineas, descuentoPct, clienteId, nota, presupuestoId],
+  );
+
+  useEscanerHidGlobal((codigo) => {
+    void manejarCodigoEscaneado(codigo);
+  }, true);
 
   async function manejarBuscar(ev: FormEvent) {
     ev.preventDefault();

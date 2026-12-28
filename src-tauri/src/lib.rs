@@ -1,6 +1,7 @@
 //! Biblioteca principal de Mostrador — ArgenPOS Lite Local (Tauri v2 + SQLite WAL).
 
 pub mod actualizador;
+pub mod catalogo;
 pub mod comandos;
 pub mod core;
 pub mod db;
@@ -84,6 +85,33 @@ pub fn run() {
             comandos::transacciones::reabrir_presupuesto,
             comandos::transacciones::eliminar_presupuesto,
             comandos::transacciones::preparar_conversion_presupuesto,
+            comandos::catalogo::listar_categorias,
+            comandos::catalogo::guardar_categoria,
+            comandos::catalogo::listar_unidades,
+            comandos::catalogo::guardar_unidad,
+            comandos::catalogo::listar_alicuotas_iva,
+            comandos::catalogo::listar_listas_precios,
+            comandos::catalogo::guardar_lista_precio,
+            comandos::catalogo::listar_productos_catalogo,
+            comandos::catalogo::obtener_producto_detalle,
+            comandos::catalogo::guardar_producto,
+            comandos::catalogo::ajustar_stock,
+            comandos::catalogo::listar_kardex,
+            comandos::catalogo::previsualizar_aumento_masivo,
+            comandos::catalogo::aplicar_aumento_masivo,
+            comandos::catalogo::listar_historial_precios,
+            comandos::catalogo::listar_promociones,
+            comandos::catalogo::guardar_promocion,
+            comandos::catalogo::obtener_config_balanza,
+            comandos::catalogo::guardar_config_balanza,
+            comandos::catalogo::parsear_etiqueta_balanza,
+            comandos::catalogo::resolver_codigo_barras_pos,
+            comandos::catalogo::listar_proveedores,
+            comandos::catalogo::guardar_proveedor,
+            comandos::catalogo::registrar_compra,
+            comandos::catalogo::listar_compras,
+            comandos::catalogo::registrar_pago_proveedor,
+            comandos::catalogo::listar_movimientos_proveedor,
             actualizador::verificar_actualizacion,
             actualizador::instalar_actualizacion,
         ])
