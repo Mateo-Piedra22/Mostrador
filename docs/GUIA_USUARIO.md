@@ -100,7 +100,7 @@ Apagado por defecto: solo abre puertos en tu red local cuando lo encendés.
 
 ## 7. Reportes P&L, impresión térmica y respaldos
 
-- **Reportes:** Ventas netas − CMV neto *(excluye mercadería devuelta sin reposición en Fase 16)* − Gastos operativos = Resultado neto; barras horizontales responsivas y tabla con nombres legibles (`Efectivo`, `QR / Billetera`).
+- **Reportes:** Ventas netas − CMV neto *(excluye mercadería devuelta sin reposición)* − Gastos operativos = Resultado neto; barras horizontales responsivas y tabla con nombres legibles (`Efectivo`, `QR / Billetera`).
 - **Impresión:** un único formulario compartido en *Configuración* y *Etiquetas* (Navegador/PDF, Red TCP 9100 o Windows RAW `winspool.drv`). Hacé siempre una prueba física con **Probar ticket** y **Abrir cajón** antes de abrir el local.
 - **Respaldos:** configuración unificada (`1..720 h`, `1..200 copias`, gzip e imágenes `.imagenes.zip`). En **Configuración → Avanzado** podés exportar el diagnóstico JSON sin secretos.
 
@@ -110,7 +110,7 @@ Apagado por defecto: solo abre puertos en tu red local cuando lo encendés.
 
 Desde **Facturación** (también embebido en **Configuración → Cobros y Facturación**):
 - **Comprobantes pendientes:** cola offline con backoff (`1m`–`6h`), `Reintentar`, `Ver QR` y `Procesar pendientes` (no congela el POS porque corre fuera del lock de base de datos).
-- **Regímenes vigentes:** `CondicionIVAReceptorId` (**RG 5616**), **Transparencia Fiscal** (**RG 5614 / Ley 27.743**: IVA contenido + *Otros Impuestos Nacionales Indirectos*) y tope **$10.000.000** para Consumidor Final sin DNI/CUIT (**RG 5700/2025**, integrado en Fase 16).
+- **Regímenes vigentes:** `CondicionIVAReceptorId` (**RG 5616**), **Transparencia Fiscal** (**RG 5614 / Ley 27.743**: IVA contenido + *Otros Impuestos Nacionales Indirectos*) y tope **$10.000.000** para Consumidor Final sin DNI/CUIT (**RG 5700/2025**).
 - **Certificados y Mercado Pago:** clave `.key` ARCA y Access Token de Mercado Pago se cifran con **DPAPI `CurrentUser`** en Windows (atados a tu usuario de Windows: si mudás la base a otra PC, volvé a cargarlos).
 - **Validaciones recomendadas antes de operar en vivo:** emitir un comprobante real en **Homologación ARCA**, cobrar y cancelar en **sandbox de Mercado Pago** y probar una transferencia mínima real con una billetera digital sobre tu **CBU/CVU**.
 

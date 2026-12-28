@@ -13,7 +13,7 @@ Este archivo define las reglas obligatorias y permanentes para cualquier desarro
 
 ## 2. Arquitectura y Stack Oficial (Opción A1)
 - **Desktop runtime**: Tauri v2 (Rust `edition = 2021`, `rust-version = "1.89"`).
-- **Base de datos local-first**: SQLite en modo **WAL**, `foreign_keys = ON`, `busy_timeout = 5000`, `rusqlite 0.44` (`bundled`), esquema `001–009` (+ `010_indices_y_integridad.sql` en Fase 16).
+- **Base de datos local-first**: SQLite en modo **WAL**, `foreign_keys = ON`, `busy_timeout = 5000`, `rusqlite 0.44` (`bundled`), esquema `001–010` (**55 tablas**, **60/60 FKs con índice líder**).
 - **Ubicación real de datos en Windows**: `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db` (por `ProjectDirs::from("ar", "Mostrador", "Mostrador")`, sobrescribible con `MOSTRADOR_DATA_DIR`). Nunca guardar la base activa dentro de OneDrive. Respaldos en `<dir_datos>\respaldos\`; CA TLS de escáner móvil en `<dir_datos>\escaner_tls\`.
 - **Frontend**: React 19 + TypeScript estricto + Vite + Vitest (`pnpm`, **Node.js `>= 22.22.2`**).
 - **Diseño**: Modo *Operate*, temas **Papel** (claro) y **Obsidiana** (oscuro), accesibilidad **WCAG 2.2 AA+**, paleta Cobalto `#1D4ED8` / Celeste `#60A5FA` / Grafito `#0F172A`, tokens únicos en `src/estilos/tokens.css`.

@@ -24,19 +24,19 @@ describe("App y BannerActualizacion", () => {
     render(
       <BannerActualizacion
         estado={{
-          version_actual: "0.5.0",
+          version_actual: "0.6.0",
           disponible: true,
-          version_nueva: "0.6.0",
+          version_nueva: "0.7.0",
           fecha: "2027-01-10",
           notas: "Incluye seguridad y roles granulares.",
-          mensaje: "Nueva versión 0.6.0 disponible.",
+          mensaje: "Nueva versión 0.7.0 disponible.",
         }}
         instalando={false}
         onInstalar={onInstalar}
         onDescartar={onDescartar}
       />,
     );
-    expect(screen.getByText(/Nueva versión disponible: Mostrador v0.6.0/i)).toBeInTheDocument();
+    expect(screen.getByText(/Nueva versión disponible: Mostrador v0.7.0/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Actualizar y reiniciar/i })).toBeInTheDocument();
   });
 });

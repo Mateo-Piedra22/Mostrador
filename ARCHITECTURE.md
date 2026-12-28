@@ -30,7 +30,7 @@ Mostrador/
         ├── catalogo/             # Auxiliares, FTS5, productos, variantes/lotes/series, WebP, CSV, balanzas, compras
         ├── comandos/             # 147 comandos #[tauri::command] con RBAC explícito (incl. comandos/escaner.rs)
         ├── core/                 # Dinero exacto (i64/i128), fechas locales AR y validaciones SSOT
-        ├── db/                   # SQLite WAL, migraciones 001–009 (010 en Fase 16), perfil_comercio y migrador legacy
+        ├── db/                   # SQLite WAL, migraciones 001–010 (55 tablas), perfil_comercio y migrador legacy
         ├── escaner/              # Servidor LAN opt-in (mod.rs, certificados.rs, servidor.rs, webapp_movil.rs)
         ├── impresion/            # ESC/POS PC858, winspool.drv RAW Unicode, comprobante.rs y etiquetas.rs
         ├── reportes/             # P&L, ranking ABC, diagnóstico soporte y respaldos/restauración .sqlite.gz
@@ -112,7 +112,7 @@ flowchart LR
   7. `007_perfil_imagenes_sku_series.sql` — Ampliaciones de `perfil_comercio`, imágenes WebP, SKU configurable y `producto_series`.
   8. `008_arca_y_mercadopago_real.sql` — `cobros_digitales`, columnas de reintento/RG 5616/certificado/Mercado Pago.
   9. `009_escaner_movil.sql` — `conteos_moviles` (borradores idempotentes con `idempotency_key UNIQUE` sin mutar stock vivo hasta `aplicar_conteo_movil`).
-  10. `010_indices_y_integridad.sql` *(Fase 16)* — Índices para las **38 claves foráneas** sin índice líder detectadas por `scripts/generar-docs.mjs`.
+  10. `010_indices_y_integridad.sql` — Índices para las 38 claves foráneas previas sin índice líder y tabla `venta_item_lotes` (**`60/60` FKs indexadas, `0` sin índice líder**).
 
 *(Detalle exacto autogenerado en [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md); duplicaciones de configuración conocidas marcadas allí bajo estado SSOT.)*
 

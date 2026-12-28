@@ -216,7 +216,7 @@ describe("Core transaccional (Fase 2)", () => {
       {
         obtener_perfil_comercio: () => ({ ...PERFIL_PREVIEW_DEFAULT, mod_listas_precios: true }),
         obtener_estado_sistema: () => ({
-          version: "0.5.0",
+          version: "0.6.0",
           perfil_rubro: "general",
           modulos: { ...MODULOS_DEFAULT, mod_listas_precios: true },
         }),

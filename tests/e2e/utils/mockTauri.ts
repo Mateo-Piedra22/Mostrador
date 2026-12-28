@@ -667,7 +667,7 @@ export async function instalarMockTauriEnPagina(
             };
           case "obtener_estado_sistema":
             return {
-              version_app: "0.4.0",
+              version_app: "0.6.0",
               version_esquema: 7,
               ruta_bd: esAdmin ? "C:\\Users\\Demo\\AppData\\Local\\Mostrador\\mostrador.sqlite" : null,
               modo_journal: "wal",
@@ -1156,11 +1156,11 @@ export async function instalarMockTauriEnPagina(
           case "plugin:event|unlisten":
             return null;
           case "verificar_actualizacion":
-            return { version_actual: "0.5.0", disponible: false, version_nueva: null, fecha: null, notas: null, mensaje: "Tenés la última versión." };
+            return { version_actual: "0.6.0", disponible: false, version_nueva: null, fecha: null, notas: null, mensaje: "Tenés la última versión." };
           case "previsualizar_proximo_sku":
             return "ART-1006";
           case "exportar_diagnostico_soporte":
-            return { nombre_archivo: "diagnostico-mostrador.json", contenido_json: JSON.stringify({ version: "0.5.0", integridad: "ok" }) };
+            return { nombre_archivo: "diagnostico-mostrador.json", contenido_json: JSON.stringify({ version: "0.6.0", integridad: "ok" }) };
           default:
             return null;
         }

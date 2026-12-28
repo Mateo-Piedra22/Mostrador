@@ -1,6 +1,6 @@
 # Sistema de Diseño — Mostrador (Modo *Operate*)
 
-Documentación del sistema visual vigente en `v0.5.0` + Fases 12–15 ([src/estilos/tokens.css](src/estilos/tokens.css), [src/estilos/base.css](src/estilos/base.css), [src/estilos/ui.css](src/estilos/ui.css), [src/estilos/impresion.css](src/estilos/impresion.css)), la biblioteca `src/componentes/ui/` y los gates automáticos de calidad visual y accesibilidad WCAG 2.2 AA+.
+Documentación del sistema visual vigente en **`v0.6.0`** ([src/estilos/tokens.css](src/estilos/tokens.css), [src/estilos/base.css](src/estilos/base.css), [src/estilos/ui.css](src/estilos/ui.css), [src/estilos/impresion.css](src/estilos/impresion.css)), la biblioteca `src/componentes/ui/` y los gates automáticos de calidad visual y accesibilidad WCAG 2.2 AA+.
 
 ---
 

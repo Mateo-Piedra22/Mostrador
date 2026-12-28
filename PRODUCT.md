@@ -5,16 +5,16 @@ Construir un sistema de **punto de venta (POS) y gestión comercial local-first*
 
 ---
 
-## Los 19 mandatos del producto (estado honesto `v0.5.0` + ciclo `v0.6.0`)
+## Los 19 mandatos del producto (estado honesto `v0.6.0`)
 
-Los estados distinguen con rigor entre **Implementado y verificado** (código + tests automatizados/E2E), **En endurecimiento** (correcciones de Fase 16 en curso) y **Validación física/externa pendiente** (requiere credenciales o hardware real fuera de CI).
+Los estados distinguen con rigor entre **Implementado y verificado** (código + tests automatizados/E2E) y **Validación física/externa pendiente** (requiere credenciales o hardware real fuera de CI).
 
 | # | Mandato | Estado real |
 | --- | --- | :---: |
-| 1 | **Comprobantes completos (`X`, `A`, `B`, `C`)** en `58 mm`, `80 mm` y `A4` con `@page`, presupuestos con ítems reales (cero `PRES-`), footer A4 siempre visible y cero QR falso FNV-1a. | Implementado (`ModalComprobante` + presupuestos reales verificados en E2E); bloque RG 5614 ampliado en Fase 16 |
-| 2 | **Imágenes de producto locales en WebP** con limpieza completa de EXIF/GPS/XMP/ICC y validación MIME/10 MB en variantes. | Implementado (`image::Limits` pre-decode en Fase 16) |
+| 1 | **Comprobantes completos (`X`, `A`, `B`, `C`)** en `58 mm`, `80 mm` y `A4` con `@page`, presupuestos con ítems reales (cero `PRES-`), footer A4 siempre visible, bloque RG 5614/Ley 27.743 y cero QR falso FNV-1a. | Implementado y verificado (`ModalComprobante` + RG 5614 + presupuestos reales) |
+| 2 | **Imágenes de producto locales en WebP** con limpieza completa de EXIF/GPS/XMP/ICC, validación MIME/10 MB e `image::Limits` pre-decode. | Implementado y verificado |
 | 3 | **Generador automático de SKU** configurable (5 modos) y sin colisiones. | Implementado y verificado |
-| 4 | **Validaciones y automatizaciones reales**: CUIT Módulo 11, CBU/CVU doble DV BCRA, EAN-13/EAN-8 GS1, fechas locales `es-AR`, tope RG 5700 (`$10.000.000`). | Implementado (`vectores_paridad.json`); validación RG 5700 integrada en Fase 16 |
+| 4 | **Validaciones y automatizaciones reales**: CUIT Módulo 11, CBU/CVU doble DV BCRA, EAN-13/EAN-8 GS1, fechas locales `es-AR`, tope RG 5700 (`$10.000.000`). | Implementado y verificado (`vectores_paridad.json` + RG 5700) |
 | 5 | **SSOT y cumplimiento normativo** (IRAM/ISO, BCP 47, OWASP ASVS L2, WCAG 2.2 AA+, Leyes 25.326/24.240/27.743). | Parcial — ver brechas y estado honesto en [docs/MATRIZ_CUMPLIMIENTO_NORMAS.md](docs/MATRIZ_CUMPLIMIENTO_NORMAS.md) |
 | 6 | **Controles modernos accesibles**: `Combobox`, `Select`, `MultiSelect`, `DateRangePicker`, `Switch`, `Tabs`, `TablaDatos`, `Drawer`, `PopoverAlertas`, `CodigoQr`. | Implementado y verificado con `axe-core` (WCAG 2.2 AA+, `0` fallas críticas/serias) |
 | 7 | **Arranque orientado a vender**: abre directo en **Vender (POS)** (o asistente inicial guiado). | Implementado y verificado |
@@ -27,9 +27,9 @@ Los estados distinguen con rigor entre **Implementado y verificado** (código + 
 | 14 | **Pistola scanner USB HID v2 + Escáner móvil por QR**: cola FIFO, limpieza `data-scanner-ok`, mapa US `ev.code`, GS1-128, QR interno/ARCA, calibrador y servidor LAN opt-in HTTPS (`48731`) + HTTP fallback (`48732`) con SAS 4 dígitos y conteos idempotentes. | Código listo y probado con mocks *(prueba física con pistola y celulares reales pendiente)* |
 | 15 | **Feedback claro y confirmaciones seguras**: `Sonner`, `<DialogoConfirmacion>` (incluyendo `Vaciar`, Aumento Masivo y sobrescritura CSV) y Drawers amplios en `Ver` de Ventas, Clientes, Compras, Presupuestos y Productos. | Implementado y verificado |
 | 16 | **Importación y exportación CSV (`es-AR`)** en UTF-8 BOM + `;` con protección anti *formula injection*, tope `15 MB`, invalidación de vista previa y lock anti doble clic. | Implementado y verificado |
-| 17 | **Respaldos confiables**: scheduler automático `.sqlite.gz` + `.imagenes.zip` con límites unificados (`1..720 h`, `1..200 copias`), `integrity_check` y restauración atómica. | Implementado (restauración de `.imagenes.zip` anti zip-slip añadida en Fase 16) |
-| 18 | **Hardware Windows nativo**: `winspool.drv` RAW Unicode, TCP 9100, reimpresión desde Ventas y etiquetas JSX por lote. | Código listo *(timeouts/whitelist en Fase 16; validación física USB pendiente)* |
-| 19 | **ARCA y cobros digitales reales**: WSAA CMS/PKCS#7, WSFEv1 (RG 5700/5616/5614), comandos `async` sin retener `Mutex<Connection>`, QR v1 `arca.gob.ar`, Transferencias 3.0 EMVCo (`ar.com.coelsa`) y Mercado Pago Orders/Point. | Código listo + `TransporteMock` *(correcciones `BED-003/005/006/014..018` en Fase 16; validación externa real pendiente)* |
+| 17 | **Respaldos confiables**: scheduler automático `.sqlite.gz` + `.imagenes.zip` con límites unificados (`1..720 h`, `1..200 copias`), `integrity_check` + `foreign_key_check` y restauración atómica (incluye `.imagenes.zip` anti *zip-slip*). | Implementado y verificado |
+| 18 | **Hardware Windows nativo**: `winspool.drv` RAW Unicode con timeout, TCP 9100 con timeout/whitelist, reimpresión desde Ventas y etiquetas JSX por lote. | Código listo *(validación física USB pendiente)* |
+| 19 | **ARCA y cobros digitales reales**: WSAA CMS/PKCS#7, WSFEv1 (RG 5700/5616/5614, `FECompConsultar` idempotente), comandos `async` sin retener `Mutex<Connection>`, QR v1 `arca.gob.ar`, Transferencias 3.0 EMVCo (`ar.com.coelsa`) y Mercado Pago Orders/Point. | Código listo + `TransporteMock` *(validación externa real pendiente)* |
 
 ---
 
@@ -60,4 +60,4 @@ Los 8 flags (`mod_*`) de `perfil_comercio` controlan dinámicamente navegación,
 | **Fase 13** | Tarjetas POS uniformes con borde semántico e indicador inline, `Vaciar`, `Nota`, `paso_milli` real, cantidad inline editable, validación descuento `>100%`, `onAprobado` cobro digital y `faltanteMulti`. | Completada |
 | **Fase 14** | Descomposición de los 5 monolitos a `< 490 LOC`, CRUDs en `<Drawer>` (11 campos de producto antes ocultos), buscador server-side en Compras, `SeccionRespaldos` y `FormularioImpresora` SSOT, `src/lib/etiquetas.ts`. | Completada |
 | **Fase 15** | Pistola USB HID v2 (`escanerHid.ts`), servidor LAN opt-in HTTPS (`48731`) + HTTP fallback (`48732`), migración `009_escaner_movil.sql`, `ModalEscanerMovil` y calibrador HID. | Completada |
-| **Fase 16** | Migración `010_indices_y_integridad.sql` (38 índices FK), `BED-003/005/006/014..018` (CMS DER, `FECompConsultar`, NC `AlicIva`, RG 5700/5614), `BED-007..013/021..023` (seguridad nativa, anti zip-slip, CMV/stock/lotes/series) y renovación integral de documentación (`v0.6.0`). | En integración |
+| **Fases 11–16** | `BED-001..025`, `UI-001..031`, `CHW-001..033`, rediseño POS/Drawers, modularización `< 490 LOC`, USB HID v2, Escáner móvil QR LAN y docs (`v0.6.0`). | Completadas |

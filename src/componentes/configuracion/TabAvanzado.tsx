@@ -30,7 +30,7 @@ export function TabAvanzado({
       <div className="metric-grid">
         <div className="metric-cell">
           <div className="metric-lbl">Versión</div>
-          <div className="metric-val">{estadoSistema?.version_app ?? "0.5.0"}</div>
+          <div className="metric-val">{estadoSistema?.version_app ?? "0.6.0"}</div>
         </div>
         <div className="metric-cell">
           <div className="metric-lbl">Esquema / Journal</div>

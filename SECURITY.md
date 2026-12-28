@@ -13,12 +13,12 @@ Mostrador administra dinero real, cuentas corrientes, credenciales fiscales y op
   - RBAC de mínimo privilegio verificado en los **147 comandos** (`docs/COMANDOS_IPC.md`), incluyendo helpers locales (`exigir_operador_escaner`).
   - **Ley 25.326**: `exportar_datos_cliente` exige `audit.view` y `anonimizar_cliente` exige `config.manage` (prohibidos para `cajero`).
   - `costo_centavos: Option<i64>` protegido por `catalog.see_cost` y cierre ciego de caja real sin filtrar subtotales.
-- **Secretos en reposo (`arca/secretos.rs`)**: cifrado **DPAPI `CurrentUser`** en Windows (sin args CLI de secretos, `CREATE_NO_WINDOW`, sin `unsafe`) para clave privada ARCA, tokens TA WSAA y Access Token de Mercado Pago. En SQLite solo se guarda el marcador `'dpapi'`. *(En Fase 16 se añade timeout al subproceso DPAPI y se elimina el fallback en texto plano fuera de Windows para builds de producción.)*
-- **Transporte y criptografía pure-Rust**: `reqwest 0.13` + `rustls 0.23` (`ring`, TLS verificado, solo `https://`, timeouts `15s`/`30s`, cero `danger_accept_invalid_certs`), `quick-xml 0.42`, `rsa 0.10` (cierra **`RUSTSEC-2023-0071`**) y `cms 0.3.0-rc.2` / `x509-cert 0.3` sin OpenSSL C. *(Fase 16 corrige doble `OCTET STRING` DER en CMS WSAA y sanitiza `mp_point_device_id`/`order_id` en URLs de Mercado Pago.)*
+- **Secretos en reposo (`arca/secretos.rs`)**: cifrado **DPAPI `CurrentUser`** en Windows (por `stdin`, sin env/args CLI de secretos, timeout `10 s`, `CREATE_NO_WINDOW`, sin `unsafe`) para clave privada ARCA, tokens TA WSAA y Access Token de Mercado Pago. En SQLite solo se guarda el marcador `'dpapi'`; fuera de Windows en producción se rechaza guardar secretos en texto plano (sin fallback `MST_LOCAL_V1:`).
+- **Transporte y criptografía pure-Rust**: `reqwest 0.13` + `rustls 0.23` (`ring`, TLS verificado, solo `https://`, timeouts `15s`/`30s`, cero `danger_accept_invalid_certs`), `quick-xml 0.42`, `rsa 0.10` (cierra **`RUSTSEC-2023-0071`**) y `cms 0.3.0-rc.2` / `x509-cert 0.3` sin OpenSSL C. CMS WSAA corregido sin doble `OCTET STRING` DER (`BED-003`) y `mp_point_device_id`/`order_id` validados con whitelist estricta `[A-Za-z0-9_-]{1,80}` (`BED-007`).
 - **I/O nativo y archivos (`BED-010`, `BED-021`, `BED-022`, `BED-023`)**:
-  - Imágenes WebP re-codificadas sin EXIF/GPS/XMP/ICC; Fase 16 añade `image::Limits` **antes** de `decode()` contra bombas de descompresión.
-  - TCP 9100 y spooler Windows con timeout explícito y validación de host/puerto en Fase 16.
-  - Restauración de respaldos `.sqlite.gz` (y `.imagenes.zip` en Fase 16 con validación anti *zip-slip* y límite de tamaño descomprimido).
+  - Imágenes WebP re-codificadas sin EXIF/GPS/XMP/ICC con `image::Limits` (`8192×8192`, `64 MiB`) aplicados **antes** de `decode()` contra bombas de descompresión (`BED-021`).
+  - TCP 9100 con timeouts `3 s`, bloqueo de loopback y whitelist de puertos `9100`/`9101`; spooler Windows con timeout `15 s` y enumerador `10 s` (`BED-010`, `BED-022`).
+  - Restauración atómica de `.sqlite.gz` + `.imagenes.zip` con `PRAGMA foreign_key_check`, validación anti *zip-slip*, solo `.webp` y topes `10 MB`/archivo y `256 MB` total (`BED-023`).
   - CSV (`es-AR`) con neutralización anti *formula injection* y tope de `15 MB` en frontend.
 - **Concurrencia sin bloqueo**: comandos HTTPS de ARCA/Mercado Pago y `iniciar_servidor_escaner_movil` se ejecutan en `async`/`spawn_blocking` sin retener `Mutex<Connection>` durante I/O de red (`BED-004`).
 - **Higiene frontend y anti-XSS**:
