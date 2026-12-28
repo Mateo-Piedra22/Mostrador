@@ -26,14 +26,19 @@
 - [x] Documentación generada y verificada (`docs/COMANDOS_IPC.md` sin `desconocido`)
 - [x] Commit limpio en rama `main`
 
-## Fase 2 — Core Transaccional (ACTUAL)
-- [ ] Ventas atómicas con carrito/esperas persistidos en SQLite
-- [ ] Devoluciones parciales prorrateadas sin doble descuento en caja
-- [ ] Pagos N-mixtos dinámicos con vuelto correcto
-- [ ] Caja con arqueo por billetes ARS y cierre ciego
-- [ ] Cuenta corriente bidireccional y presupuestos editables con vencimiento real
+## Fase 2 — Core Transaccional (COMPLETADA)
+- [x] Ventas atómicas con carrito/esperas persistidos en SQLite
+- [x] Devoluciones parciales prorrateadas sin doble descuento en caja (`FIN-01`, `FIN-02`, `FIN-03`)
+- [x] Pagos N-mixtos dinámicos con vuelto correcto
+- [x] Caja con arqueo por billetes ARS y cierre ciego
+- [x] Cuenta corriente bidireccional (`FIN-08`) y presupuestos editables con vencimiento real (`FIN-09`)
 
-## Fase 3 — Catálogo Dinámico, Precios, Promos, Balanzas y Compras (PENDIENTE)
+### Checkpoint: Fase 2
+- [x] Todos los tests Rust y Vitest (15/15) pasan con cero warnings
+- [x] Documentación generada y verificada (`docs/COMANDOS_IPC.md`, `docs/ESQUEMA_BD.md`)
+- [x] Commit limpio en rama `main`
+
+## Fase 3 — Catálogo Dinámico, Precios, Promos, Balanzas y Compras (ACTUAL)
 - [ ] Listas de precios, combos y promociones
 - [ ] Multi-código de barras, variantes y lotes/vencimientos por rubro
 - [ ] Parser EAN-13 balanzas (`20–29`) e interceptor USB HID global

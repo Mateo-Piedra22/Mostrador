@@ -1,6 +1,7 @@
 //! Comandos IPC de Tauri expuestos por Mostrador (Fase 0 + Fase 1 RBAC).
 
 pub mod seguridad;
+pub mod transacciones;
 
 use tauri::{AppHandle, State};
 

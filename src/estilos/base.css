@@ -745,3 +745,17 @@ table.data thead th {
   padding: 12px 18px;
   border-top: 1px solid var(--line);
 }
+
+/* === Layout POS Fase 2 (2 columnas estables desde 1024px) === */
+.pos-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1020px) {
+  .pos-grid {
+    grid-template-columns: 1fr;
+  }
+}

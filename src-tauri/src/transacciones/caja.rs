@@ -1,0 +1,660 @@
+//! Gestión de turnos de caja, movimientos manuales, arqueo por billetes ARS y cierre ciego.
+//!
+//! **Invariante `FIN-01` (cero doble descuento)**:
+//! Las devoluciones en efectivo se registran UNA sola vez como movimiento de egreso
+//! (`tipo = 'devolucion'`) en `movimientos_caja`. `calcular_totales_turno` jamás vuelve
+//! a restarlas sobre `ventas_efectivo_caja`.
+
+use std::collections::HashMap;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::core::fecha::ahora_local_iso;
+use crate::core::validacion::validar_texto_obligatorio;
+use crate::error::ErrorMostrador;
+use crate::seguridad::{self, ContextoSesion};
+
+/// Subtotal recaudado en el turno para un medio de pago.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TotalPorMedio {
+    /// Código del medio de pago.
+    pub medio_codigo: String,
+    /// Nombre visible del medio de pago.
+    pub medio_nombre: String,
+    /// `true` si ingresa dinero físico al cajón.
+    pub impacta_caja_fisica: bool,
+    /// Total recaudado por ventas válidas del turno (centavos).
+    pub monto_centavos: i64,
+}
+
+/// Resumen contable calculado o congelado (snapshot) de un turno de caja.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TotalesTurno {
+    /// Cantidad de ventas válidas del turno.
+    pub cantidad_ventas: i64,
+    /// Cantidad de ventas anuladas del turno.
+    pub cantidad_anuladas: i64,
+    /// Ventas totales netas del turno por medio de pago.
+    pub por_medio: Vec<TotalPorMedio>,
+    /// Total de ventas que ingresaron efectivo físico al cajón.
+    pub ventas_efectivo_centavos: i64,
+    /// Ingresos manuales registrados.
+    pub ingresos_centavos: i64,
+    /// Cobros de cuenta corriente que entraron en efectivo.
+    pub cobros_fiado_centavos: i64,
+    /// Egresos, retiros, anulaciones y devoluciones en efectivo (contados UNA sola vez).
+    pub egresos_centavos: i64,
+    /// Saldo teórico esperado en cajón (`None` cuando aplica arqueo ciego sin permiso).
+    pub esperado_visible_centavos: Option<i64>,
+}
+
+/// Movimiento de caja individual.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MovimientoCaja {
+    /// Identificador único.
+    pub id: i64,
+    /// Turno asociado.
+    pub turno_id: i64,
+    /// Fecha y hora local.
+    pub fecha: String,
+    /// Tipo (`ingreso`, `egreso`, `retiro`, `cobro_fiado`, `devolucion`, `anulacion`).
+    pub tipo: String,
+    /// Concepto o descripción.
+    pub concepto: String,
+    /// Monto en centavos (positivo).
+    pub monto_centavos: i64,
+    /// Tipo de entidad referenciada (opcional).
+    pub referencia_tipo: String,
+    /// ID de referencia exacto (opcional).
+    pub referencia_id: Option<i64>,
+    /// `true` si el movimiento fue anulado.
+    pub anulado: bool,
+}
+
+/// Turno de caja completo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnoCaja {
+    /// Identificador único.
+    pub id: i64,
+    /// Caja física asignada.
+    pub caja_id: i64,
+    /// Fecha de apertura.
+    pub abierto_en: String,
+    /// Fecha de cierre (si corresponde).
+    pub cerrado_en: Option<String>,
+    /// Fondo inicial en centavos.
+    pub fondo_inicial_centavos: i64,
+    /// Saldo esperado congelado al cerrar (o `None` si está en arqueo ciego).
+    pub esperado_centavos: Option<i64>,
+    /// Efectivo contado al cerrar.
+    pub contado_centavos: i64,
+    /// Diferencia (`contado - esperado`).
+    pub diferencia_centavos: Option<i64>,
+    /// Detalle JSON de denominaciones contadas.
+    pub arqueo_denominaciones_json: String,
+    /// Nota de apertura.
+    pub nota_apertura: String,
+    /// Nota de cierre.
+    pub nota_cierre: String,
+    /// `true` si el turno sigue abierto.
+    pub abierto: bool,
+    /// Totales del turno.
+    pub totales: TotalesTurno,
+    /// Movimientos del turno.
+    pub movimientos: Vec<MovimientoCaja>,
+}
+
+/// Entrada para abrir un nuevo turno de caja.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EntradaAbrirTurno {
+    /// Fondo inicial en centavos (`>= 0`).
+    pub fondo_inicial_centavos: i64,
+    /// Nota opcional.
+    #[serde(default)]
+    pub nota: String,
+}
+
+/// Entrada para registrar un movimiento manual de caja.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EntradaMovimientoCaja {
+    /// Tipo permitido (`ingreso`, `egreso`, `retiro`).
+    pub tipo: String,
+    /// Concepto descriptivo.
+    pub concepto: String,
+    /// Monto en centavos (`> 0`).
+    pub monto_centavos: i64,
+}
+
+/// Conteo de billetes/monedas por valor nominal para arqueo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConteoDenominacion {
+    /// Valor unitario en centavos.
+    pub valor_centavos: i64,
+    /// Cantidad de billetes/monedas contados.
+    pub cantidad: i64,
+}
+
+/// Entrada para cerrar el turno de caja activo.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EntradaCerrarTurno {
+    /// Monto contado manual (se usa si `denominaciones` viene vacío).
+    pub contado_centavos: Option<i64>,
+    /// Conteo opcional por denominación de billete/moneda.
+    #[serde(default)]
+    pub denominaciones: Vec<ConteoDenominacion>,
+    /// Nota de cierre opcional.
+    #[serde(default)]
+    pub nota_cierre: String,
+}
+
+fn es_arqueo_ciego(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT valor FROM configuracion WHERE clave = 'arqueo_ciego'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some_and(|v| v == "1")
+}
+
+/// Devuelve el ID del turno abierto actualmente (si existe).
+pub fn obtener_turno_activo_id(conn: &Connection) -> Result<Option<i64>, ErrorMostrador> {
+    conn.query_row(
+        "SELECT id FROM turnos_caja WHERE abierto = 1 ORDER BY id DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(ErrorMostrador::from)
+}
+
+/// Calcula totales de un turno sin descontar dos veces devoluciones en efectivo.
+pub fn calcular_totales_turno(
+    conn: &Connection,
+    turno_id: i64,
+    fondo_inicial: i64,
+    mostrar_esperado: bool,
+) -> Result<(TotalesTurno, i64), ErrorMostrador> {
+    let cantidad_ventas: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM ventas WHERE turno_id = ?1 AND anulada = 0",
+        [turno_id],
+        |r| r.get(0),
+    )?;
+    let cantidad_anuladas: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM ventas WHERE turno_id = ?1 AND anulada = 1",
+        [turno_id],
+        |r| r.get(0),
+    )?;
+
+    // Agrupa pagos de ventas activas por medio de pago
+    let mut stmt_pagos = conn.prepare(
+        "SELECT vp.medio_pago_codigo,
+                COALESCE(mp.nombre, vp.medio_pago_codigo),
+                COALESCE(mp.impacta_caja_fisica, 0),
+                SUM(vp.monto_centavos)
+         FROM venta_pagos vp
+         JOIN ventas v ON v.id = vp.venta_id
+         LEFT JOIN medios_pago mp ON LOWER(mp.codigo) = LOWER(vp.medio_pago_codigo)
+         WHERE v.turno_id = ?1 AND v.anulada = 0
+         GROUP BY vp.medio_pago_codigo
+         ORDER BY COALESCE(mp.orden, 999) ASC",
+    )?;
+    let filas_pagos = stmt_pagos.query_map([turno_id], |r| {
+        Ok(TotalPorMedio {
+            medio_codigo: r.get(0)?,
+            medio_nombre: r.get(1)?,
+            impacta_caja_fisica: r.get::<_, i64>(2)? != 0,
+            monto_centavos: r.get::<_, i64>(3)?,
+        })
+    })?;
+
+    let mut por_medio = Vec::new();
+    let mut ventas_efectivo = 0_i64;
+    for f in filas_pagos {
+        let item = f?;
+        if item.impacta_caja_fisica {
+            ventas_efectivo = ventas_efectivo.saturating_add(item.monto_centavos);
+        }
+        por_medio.push(item);
+    }
+
+    // Suma movimientos no anulados del turno (incluye devoluciones y anulaciones UNA sola vez)
+    let mut stmt_mov = conn.prepare(
+        "SELECT tipo, monto_centavos FROM movimientos_caja WHERE turno_id = ?1 AND anulado = 0",
+    )?;
+    let filas_mov = stmt_mov.query_map([turno_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
+
+    let mut ingresos = 0_i64;
+    let mut cobros_fiado = 0_i64;
+    let mut egresos = 0_i64;
+    for f in filas_mov {
+        let (tipo, monto) = f?;
+        match tipo.as_str() {
+            "ingreso" => ingresos = ingresos.saturating_add(monto),
+            "cobro_fiado" => cobros_fiado = cobros_fiado.saturating_add(monto),
+            "egreso" | "retiro" | "anulacion" | "devolucion" => {
+                egresos = egresos.saturating_add(monto)
+            }
+            _ => {}
+        }
+    }
+
+    let esperado = fondo_inicial
+        .saturating_add(ventas_efectivo)
+        .saturating_add(ingresos)
+        .saturating_add(cobros_fiado)
+        .saturating_sub(egresos);
+
+    Ok((
+        TotalesTurno {
+            cantidad_ventas,
+            cantidad_anuladas,
+            por_medio,
+            ventas_efectivo_centavos: ventas_efectivo,
+            ingresos_centavos: ingresos,
+            cobros_fiado_centavos: cobros_fiado,
+            egresos_centavos: egresos,
+            esperado_visible_centavos: if mostrar_esperado {
+                Some(esperado)
+            } else {
+                None
+            },
+        },
+        esperado,
+    ))
+}
+
+fn listar_movimientos_turno(
+    conn: &Connection,
+    turno_id: i64,
+) -> Result<Vec<MovimientoCaja>, ErrorMostrador> {
+    let mut stmt = conn.prepare(
+        "SELECT id, turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, referencia_id, anulado
+         FROM movimientos_caja
+         WHERE turno_id = ?1
+         ORDER BY id DESC",
+    )?;
+    let filas = stmt.query_map([turno_id], |r| {
+        Ok(MovimientoCaja {
+            id: r.get(0)?,
+            turno_id: r.get(1)?,
+            fecha: r.get(2)?,
+            tipo: r.get(3)?,
+            concepto: r.get(4)?,
+            monto_centavos: r.get(5)?,
+            referencia_tipo: r.get(6)?,
+            referencia_id: r.get(7)?,
+            anulado: r.get::<_, i64>(8)? != 0,
+        })
+    })?;
+    let mut out = Vec::new();
+    for f in filas {
+        out.push(f?);
+    }
+    Ok(out)
+}
+
+type FilaTurnoCaja = (
+    i64,
+    String,
+    Option<String>,
+    i64,
+    i64,
+    i64,
+    i64,
+    String,
+    Option<String>,
+    String,
+    String,
+    i64,
+);
+
+fn armar_turno(
+    conn: &Connection,
+    actor: &ContextoSesion,
+    id: i64,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    let fila: FilaTurnoCaja = conn.query_row(
+        "SELECT caja_id, abierto_en, cerrado_en, fondo_inicial_centavos, esperado_centavos,
+                contado_centavos, diferencia_centavos, arqueo_denominaciones_json, snapshot_json,
+                nota_apertura, nota_cierre, abierto
+         FROM turnos_caja WHERE id = ?1",
+        [id],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+            ))
+        },
+    )?;
+
+    let (
+        caja_id,
+        abierto_en,
+        cerrado_en,
+        fondo_inicial,
+        esperado_db,
+        contado,
+        diferencia_db,
+        arqueo_json,
+        snapshot_json,
+        nota_apertura,
+        nota_cierre,
+        abierto_int,
+    ) = fila;
+    let abierto = abierto_int != 0;
+    let ciego = abierto && es_arqueo_ciego(conn);
+    let mostrar_esperado =
+        !ciego || !actor.seguridad_activa || actor.tiene_permiso("cash.view_expected");
+
+    let totales = if !abierto {
+        if let Some(raw) = snapshot_json {
+            serde_json::from_str::<TotalesTurno>(&raw)
+                .unwrap_or(calcular_totales_turno(conn, id, fondo_inicial, true)?.0)
+        } else {
+            calcular_totales_turno(conn, id, fondo_inicial, true)?.0
+        }
+    } else {
+        calcular_totales_turno(conn, id, fondo_inicial, mostrar_esperado)?.0
+    };
+
+    let movimientos = listar_movimientos_turno(conn, id)?;
+    Ok(TurnoCaja {
+        id,
+        caja_id,
+        abierto_en,
+        cerrado_en,
+        fondo_inicial_centavos: fondo_inicial,
+        esperado_centavos: if abierto {
+            totales.esperado_visible_centavos
+        } else {
+            Some(esperado_db)
+        },
+        contado_centavos: contado,
+        diferencia_centavos: if abierto { None } else { Some(diferencia_db) },
+        arqueo_denominaciones_json: arqueo_json,
+        nota_apertura,
+        nota_cierre,
+        abierto,
+        totales,
+        movimientos,
+    })
+}
+
+/// Obtiene el turno de caja abierto actualmente, si existe.
+pub fn obtener_turno_activo(
+    conn: &Connection,
+    actor: &ContextoSesion,
+) -> Result<Option<TurnoCaja>, ErrorMostrador> {
+    let Some(tid) = obtener_turno_activo_id(conn)? else {
+        return Ok(None);
+    };
+    Ok(Some(armar_turno(conn, actor, tid)?))
+}
+
+/// Abre un nuevo turno de caja verificando que no exista otro abierto.
+pub fn abrir_turno(
+    conn: &Connection,
+    actor: &ContextoSesion,
+    entrada: &EntradaAbrirTurno,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    if obtener_turno_activo_id(conn)?.is_some() {
+        return Err(ErrorMostrador::Validacion(
+            "Ya existe un turno de caja abierto.".to_string(),
+        ));
+    }
+    if entrada.fondo_inicial_centavos < 0 {
+        return Err(ErrorMostrador::Validacion(
+            "El fondo inicial no puede ser negativo.".to_string(),
+        ));
+    }
+    let caja_id: i64 = conn.query_row("SELECT id FROM cajas ORDER BY id ASC LIMIT 1", [], |r| {
+        r.get(0)
+    })?;
+    let ahora = ahora_local_iso();
+    conn.execute(
+        "INSERT INTO turnos_caja
+            (caja_id, usuario_id, abierto_en, fondo_inicial_centavos, nota_apertura, abierto)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+        params![
+            caja_id,
+            actor.usuario_id,
+            ahora,
+            entrada.fondo_inicial_centavos,
+            entrada.nota.trim()
+        ],
+    )?;
+    let tid = conn.last_insert_rowid();
+    seguridad::registrar_auditoria(
+        conn,
+        Some(actor),
+        "caja_abrir",
+        "turno_caja",
+        Some(tid),
+        &format!(
+            "Turno #{tid} abierto con fondo {}",
+            entrada.fondo_inicial_centavos
+        ),
+    )?;
+    armar_turno(conn, actor, tid)
+}
+
+/// Registra un movimiento manual (`ingreso`, `egreso` o `retiro`) en el turno activo.
+pub fn registrar_movimiento_caja(
+    conn: &Connection,
+    actor: &ContextoSesion,
+    entrada: &EntradaMovimientoCaja,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    let tid = obtener_turno_activo_id(conn)?.ok_or_else(|| {
+        ErrorMostrador::Validacion(
+            "Abrí un turno de caja antes de registrar movimientos.".to_string(),
+        )
+    })?;
+    let tipo = match entrada.tipo.trim() {
+        t @ ("ingreso" | "egreso" | "retiro") => t,
+        _ => {
+            return Err(ErrorMostrador::Validacion(
+                "Tipo de movimiento inválido (use ingreso, egreso o retiro).".to_string(),
+            ))
+        }
+    };
+    let concepto = validar_texto_obligatorio(&entrada.concepto, "Concepto", 100)?;
+    if entrada.monto_centavos <= 0 {
+        return Err(ErrorMostrador::Validacion(
+            "El monto debe ser mayor a cero.".to_string(),
+        ));
+    }
+
+    conn.execute(
+        "INSERT INTO movimientos_caja (turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, anulado)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'manual', 0)",
+        params![tid, ahora_local_iso(), tipo, concepto, entrada.monto_centavos],
+    )?;
+    let mid = conn.last_insert_rowid();
+    seguridad::registrar_auditoria(
+        conn,
+        Some(actor),
+        "caja_movimiento",
+        "movimiento_caja",
+        Some(mid),
+        &format!(
+            "Movimiento {tipo} '{concepto}': {} centavos",
+            entrada.monto_centavos
+        ),
+    )?;
+    armar_turno(conn, actor, tid)
+}
+
+/// Anula un movimiento manual de un turno todavía abierto.
+pub fn anular_movimiento_caja(
+    conn: &Connection,
+    actor: &ContextoSesion,
+    movimiento_id: i64,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    let fila: Option<(i64, String, String, i64, i64, i64)> = conn
+        .query_row(
+            "SELECT m.turno_id, m.tipo, m.concepto, m.monto_centavos, m.anulado, t.abierto
+             FROM movimientos_caja m
+             JOIN turnos_caja t ON t.id = m.turno_id
+             WHERE m.id = ?1",
+            [movimiento_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((tid, tipo, concepto, monto, ya_anulado, turno_abierto)) = fila else {
+        return Err(ErrorMostrador::NoEncontrado(format!(
+            "Movimiento #{movimiento_id}"
+        )));
+    };
+    if turno_abierto == 0 {
+        return Err(ErrorMostrador::Validacion(
+            "No se puede anular un movimiento de un turno cerrado.".to_string(),
+        ));
+    }
+    if ya_anulado != 0 {
+        return Err(ErrorMostrador::Validacion(
+            "El movimiento ya estaba anulado.".to_string(),
+        ));
+    }
+    if !matches!(tipo.as_str(), "ingreso" | "egreso" | "retiro") {
+        return Err(ErrorMostrador::Validacion(
+            "Solo se pueden anular movimientos manuales.".to_string(),
+        ));
+    }
+    conn.execute(
+        "UPDATE movimientos_caja SET anulado = 1 WHERE id = ?1",
+        [movimiento_id],
+    )?;
+    seguridad::registrar_auditoria(
+        conn,
+        Some(actor),
+        "caja_movimiento_anular",
+        "movimiento_caja",
+        Some(movimiento_id),
+        &format!("Anulado movimiento {tipo} '{concepto}' ({monto} centavos)"),
+    )?;
+    armar_turno(conn, actor, tid)
+}
+
+/// Cierra el turno activo, calcula el contado desde billetes (si se enviaron) y congela el Reporte Z.
+pub fn cerrar_turno(
+    conn: &Connection,
+    actor: &ContextoSesion,
+    entrada: &EntradaCerrarTurno,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    let tid = obtener_turno_activo_id(conn)?.ok_or_else(|| {
+        ErrorMostrador::Validacion("No hay ningún turno abierto para cerrar.".to_string())
+    })?;
+    let fondo_inicial: i64 = conn.query_row(
+        "SELECT fondo_inicial_centavos FROM turnos_caja WHERE id = ?1",
+        [tid],
+        |r| r.get(0),
+    )?;
+
+    let (contado, arqueo_json) = if !entrada.denominaciones.is_empty() {
+        let mut total = 0_i64;
+        let mut mapa: HashMap<String, i64> = HashMap::new();
+        for d in &entrada.denominaciones {
+            if d.valor_centavos <= 0 || d.cantidad < 0 {
+                return Err(ErrorMostrador::Validacion(
+                    "Conteo de billetes inválido.".to_string(),
+                ));
+            }
+            let parcial = d.valor_centavos.saturating_mul(d.cantidad);
+            total = total.saturating_add(parcial);
+            if d.cantidad > 0 {
+                mapa.insert(d.valor_centavos.to_string(), d.cantidad);
+            }
+        }
+        (total, serde_json::to_string(&mapa)?)
+    } else {
+        let c = entrada.contado_centavos.ok_or_else(|| {
+            ErrorMostrador::Validacion(
+                "Ingresá el efectivo contado o el detalle de billetes.".to_string(),
+            )
+        })?;
+        if c < 0 {
+            return Err(ErrorMostrador::Validacion(
+                "El efectivo contado no puede ser negativo.".to_string(),
+            ));
+        }
+        (c, "{}".to_string())
+    };
+
+    let (totales, esperado) = calcular_totales_turno(conn, tid, fondo_inicial, true)?;
+    let diferencia = contado.saturating_sub(esperado);
+    let snapshot_json = serde_json::to_string(&totales)?;
+
+    conn.execute(
+        "UPDATE turnos_caja SET
+            cerrado_en = ?1,
+            esperado_centavos = ?2,
+            contado_centavos = ?3,
+            diferencia_centavos = ?4,
+            arqueo_denominaciones_json = ?5,
+            snapshot_json = ?6,
+            nota_cierre = ?7,
+            abierto = 0
+         WHERE id = ?8",
+        params![
+            ahora_local_iso(),
+            esperado,
+            contado,
+            diferencia,
+            arqueo_json,
+            snapshot_json,
+            entrada.nota_cierre.trim(),
+            tid
+        ],
+    )?;
+
+    seguridad::registrar_auditoria(
+        conn,
+        Some(actor),
+        "caja_cerrar",
+        "turno_caja",
+        Some(tid),
+        &format!("Turno #{tid} cerrado. Esperado={esperado}, Contado={contado}, Dif={diferencia}"),
+    )?;
+    armar_turno(conn, actor, tid)
+}
+
+/// Lista los últimos turnos de caja ordenados del más reciente al más antiguo.
+pub fn listar_turnos(
+    conn: &Connection,
+    actor: &ContextoSesion,
+    limite: Option<i64>,
+) -> Result<Vec<TurnoCaja>, ErrorMostrador> {
+    let lim = limite.unwrap_or(20).clamp(1, 100);
+    let mut stmt = conn.prepare("SELECT id FROM turnos_caja ORDER BY id DESC LIMIT ?1")?;
+    let ids = stmt.query_map([lim], |r| r.get::<_, i64>(0))?;
+    let mut out = Vec::new();
+    for id in ids {
+        out.push(armar_turno(conn, actor, id?)?);
+    }
+    Ok(out)
+}

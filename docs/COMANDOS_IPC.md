@@ -23,5 +23,37 @@
 | `listar_usuarios` | Sync | `src-tauri/src/comandos/seguridad.rs` | Lista todos los usuarios del sistema sin exponer hashes (requiere `users.manage`). |
 | `guardar_usuario` | Sync | `src-tauri/src/comandos/seguridad.rs` | Crea o actualiza un usuario y su PIN Argon2id (requiere `users.manage`). |
 | `listar_auditoria` | Sync | `src-tauri/src/comandos/seguridad.rs` | Consulta el registro inmutable de auditoría (requiere `audit.view`). |
+| `listar_medios_pago` | Sync | `src-tauri/src/comandos/transacciones.rs` | Lista los medios de pago configurados dinámicamente. |
+| `guardar_medio_pago` | Sync | `src-tauri/src/comandos/transacciones.rs` | Crea o actualiza un medio de pago dinámico (requiere `config.manage`). |
+| `listar_denominaciones_efectivo` | Sync | `src-tauri/src/comandos/transacciones.rs` | Lista las denominaciones de billetes/monedas para arqueo. |
+| `listar_productos_pos` | Sync | `src-tauri/src/comandos/transacciones.rs` | Lista productos activos para el catálogo rápido del POS. |
+| `obtener_carrito_y_esperas` | Sync | `src-tauri/src/comandos/transacciones.rs` | Obtiene el carrito activo y los tickets en espera persistidos en SQLite. |
+| `guardar_carrito_activo` | Sync | `src-tauri/src/comandos/transacciones.rs` | Persiste el carrito activo actual. |
+| `aparcar_carrito` | Sync | `src-tauri/src/comandos/transacciones.rs` | Pone en espera el carrito actual y limpia el ticket activo. |
+| `retomar_carrito` | Sync | `src-tauri/src/comandos/transacciones.rs` | Retoma un ticket en espera. |
+| `descartar_espera` | Sync | `src-tauri/src/comandos/transacciones.rs` | Descarta un ticket en espera. |
+| `confirmar_venta` | Sync | `src-tauri/src/comandos/transacciones.rs` | Confirma una venta en una única transacción ACID (requiere `pos.sell`). |
+| `listar_ventas` | Sync | `src-tauri/src/comandos/transacciones.rs` | Lista ventas con filtros combinables (requiere `sales.view`). |
+| `obtener_venta_detalle` | Sync | `src-tauri/src/comandos/transacciones.rs` | Obtiene el detalle completo de un ticket de venta (requiere `sales.view`). |
+| `anular_venta` | Sync | `src-tauri/src/comandos/transacciones.rs` | Anula una venta sin devoluciones previas (requiere `sales.void`). |
+| `registrar_devolucion` | Sync | `src-tauri/src/comandos/transacciones.rs` | Registra una devolución parcial o total prorrateada (requiere `sales.return`). |
+| `listar_devoluciones` | Sync | `src-tauri/src/comandos/transacciones.rs` | Lista el historial de devoluciones (requiere `sales.view`). |
+| `obtener_turno_activo` | Sync | `src-tauri/src/comandos/transacciones.rs` | Obtiene el turno de caja abierto actualmente (si existe). |
+| `abrir_turno` | Sync | `src-tauri/src/comandos/transacciones.rs` | Abre un nuevo turno de caja (requiere `cash.open`). |
+| `registrar_movimiento_caja` | Sync | `src-tauri/src/comandos/transacciones.rs` | Registra un ingreso, egreso o retiro manual en caja (requiere `cash.movement`). |
+| `anular_movimiento_caja` | Sync | `src-tauri/src/comandos/transacciones.rs` | Anula un movimiento manual de un turno abierto (requiere `cash.movement`). |
+| `cerrar_turno` | Sync | `src-tauri/src/comandos/transacciones.rs` | Cierra el turno de caja activo con conteo por billetes o monto directo (requiere `cash.close`). |
+| `listar_turnos` | Sync | `src-tauri/src/comandos/transacciones.rs` | Lista los últimos turnos de caja (requiere `sales.view` o `cash.open`). |
+| `listar_clientes` | Sync | `src-tauri/src/comandos/transacciones.rs` | Lista clientes activos con filtro opcional. |
+| `guardar_cliente` | Sync | `src-tauri/src/comandos/transacciones.rs` | Crea o actualiza un cliente (requiere `customers.manage`). |
+| `obtener_libro_cliente` | Sync | `src-tauri/src/comandos/transacciones.rs` | Obtiene el libro de cuenta corriente conciliado de un cliente. |
+| `registrar_pago_cliente` | Sync | `src-tauri/src/comandos/transacciones.rs` | Registra un cobro o seña a cuenta de un cliente (requiere `customers.manage`). |
+| `anular_pago_cliente` | Sync | `src-tauri/src/comandos/transacciones.rs` | Anula un cobro o seña de cliente por ID exacto (requiere `sales.void`). |
+| `listar_presupuestos` | Sync | `src-tauri/src/comandos/transacciones.rs` | Lista presupuestos con cálculo real de vencimiento (requiere `quotes.manage`). |
+| `obtener_presupuesto` | Sync | `src-tauri/src/comandos/transacciones.rs` | Obtiene el detalle completo de un presupuesto. |
+| `guardar_presupuesto` | Sync | `src-tauri/src/comandos/transacciones.rs` | Crea o actualiza un presupuesto (requiere `quotes.manage`). |
+| `reabrir_presupuesto` | Sync | `src-tauri/src/comandos/transacciones.rs` | Reabre un presupuesto convertido (requiere `quotes.manage`). |
+| `eliminar_presupuesto` | Sync | `src-tauri/src/comandos/transacciones.rs` | Elimina un presupuesto (requiere `quotes.manage`). |
+| `preparar_conversion_presupuesto` | Sync | `src-tauri/src/comandos/transacciones.rs` | Prepara un presupuesto para cargarse en el carrito del POS. |
 | `verificar_actualizacion` | Async | `src-tauri/src/actualizador/mod.rs` | Consulta el endpoint oficial de GitHub Releases (`latest.json`) sin interrumpir la operación. |
 | `instalar_actualizacion` | Async | `src-tauri/src/actualizador/mod.rs` | Descarga, instala la actualización disponible, hace checkpoint WAL y reinicia Mostrador. |

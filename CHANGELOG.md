@@ -12,6 +12,11 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 - **fase-1:** Auditoría inmutable con actor, rol, entidad y detalle en todas las acciones sensibles.
 
 ### ✨ Funcionalidades
+- **fase-2:** Core transaccional ACID en Rust (`transacciones/{medios_pago,carritos,caja,clientes,ventas,devoluciones,presupuestos}.rs`) con carritos/esperas persistidos en SQLite, pagos N-mixtos dinámicos con vuelto exacto y descuento atómico de stock.
+- **fase-2:** Devoluciones parciales prorrateadas (`FIN-03`) sin doble descuento en caja (`FIN-01`) y bloqueo de anulación de ventas con devoluciones (`FIN-02`).
+- **fase-2:** Turnos de caja con arqueo por billetes ARS, cierre ciego opcional, retiros/ingresos con motivo obligatorio y snapshot inmutable.
+- **fase-2:** Cuenta corriente bidireccional de clientes con reversión exacta por `referencia_id` (`FIN-08`) y presupuestos editables con vencimiento real por fecha/hora (`FIN-09`).
+- **fase-2:** Pantallas operativas en frontend (`PanelPos`, `PanelVentas`, `PanelCaja`, `PanelClientes`, `PanelPresupuestos`) integradas a la barra lateral.
 - **fase-1:** Pantalla de ingreso accesible (`PantallaLogin`), diálogo modal nativo de supervisor (`ModalSupervisor`) y panel de seguridad en 4 pestañas (`PanelSeguridad`).
 - **fase-1:** Mejora del generador automático `scripts/generar-docs.mjs` para descubrir dinámicamente todos los módulos de comandos IPC sin `desconocido`.
 - **fase-0:** Fundación completa en Tauri v2 (Rust) + SQLite WAL + React 19 + TypeScript + Vite.

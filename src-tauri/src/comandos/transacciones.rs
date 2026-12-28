@@ -1,0 +1,443 @@
+//! Comandos IPC de Tauri para el core transaccional de Fase 2.
+
+use tauri::State;
+
+use crate::db::BaseDatos;
+use crate::error::ErrorMostrador;
+use crate::seguridad;
+use crate::transacciones::caja::{
+    self, EntradaAbrirTurno, EntradaCerrarTurno, EntradaMovimientoCaja, TurnoCaja,
+};
+use crate::transacciones::carritos::{self, CarritoYEsperas, EstadoCarrito};
+use crate::transacciones::clientes::{
+    self, ClienteResumen, EntradaCliente, EntradaPagoCliente, LibroCliente,
+};
+use crate::transacciones::devoluciones::{self, DevolucionResumen, EntradaDevolucion};
+use crate::transacciones::medios_pago::{self, DenominacionEfectivo, EntradaMedioPago, MedioPago};
+use crate::transacciones::presupuestos::{
+    self, EntradaPresupuesto, PresupuestoDetalle, PresupuestoResumen,
+};
+use crate::transacciones::ventas::{
+    self, EntradaConfirmarVenta, FiltroVentas, ProductoPos, VentaDetalle, VentaResumen,
+};
+
+/// Lista los medios de pago configurados dinámicamente.
+#[tauri::command]
+pub fn listar_medios_pago(
+    solo_activos: bool,
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<MedioPago>, ErrorMostrador> {
+    bd.con_conexion(|conn| medios_pago::listar_medios_pago(conn, solo_activos))
+}
+
+/// Crea o actualiza un medio de pago dinámico (requiere `config.manage`).
+#[tauri::command]
+pub fn guardar_medio_pago(
+    token: Option<String>,
+    entrada: EntradaMedioPago,
+    bd: State<'_, BaseDatos>,
+) -> Result<MedioPago, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "config.manage")?;
+        medios_pago::guardar_medio_pago(conn, &actor, &entrada)
+    })
+}
+
+/// Lista las denominaciones de billetes/monedas para arqueo.
+#[tauri::command]
+pub fn listar_denominaciones_efectivo(
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<DenominacionEfectivo>, ErrorMostrador> {
+    bd.con_conexion(|conn| medios_pago::listar_denominaciones_efectivo(conn))
+}
+
+/// Lista productos activos para el catálogo rápido del POS.
+#[tauri::command]
+pub fn listar_productos_pos(
+    token: Option<String>,
+    busqueda: Option<String>,
+    limite: Option<i64>,
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<ProductoPos>, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        ventas::listar_productos_pos(conn, &actor, busqueda.as_deref(), limite)
+    })
+}
+
+/// Obtiene el carrito activo y los tickets en espera persistidos en SQLite.
+#[tauri::command]
+pub fn obtener_carrito_y_esperas(
+    token: Option<String>,
+    clave_sesion: String,
+    bd: State<'_, BaseDatos>,
+) -> Result<CarritoYEsperas, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        carritos::obtener_carrito_y_esperas(conn, &clave_sesion)
+    })
+}
+
+/// Persiste el carrito activo actual.
+#[tauri::command]
+pub fn guardar_carrito_activo(
+    token: Option<String>,
+    clave_sesion: String,
+    estado: EstadoCarrito,
+    bd: State<'_, BaseDatos>,
+) -> Result<(), ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        carritos::guardar_carrito_activo(conn, &clave_sesion, &estado)
+    })
+}
+
+/// Pone en espera el carrito actual y limpia el ticket activo.
+#[tauri::command]
+pub fn aparcar_carrito(
+    token: Option<String>,
+    clave_sesion: String,
+    etiqueta: String,
+    estado: EstadoCarrito,
+    bd: State<'_, BaseDatos>,
+) -> Result<CarritoYEsperas, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        carritos::aparcar_carrito(conn, &clave_sesion, &etiqueta, &estado)
+    })
+}
+
+/// Retoma un ticket en espera.
+#[tauri::command]
+pub fn retomar_carrito(
+    token: Option<String>,
+    clave_sesion: String,
+    espera_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<CarritoYEsperas, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        carritos::retomar_carrito(conn, &clave_sesion, espera_id)
+    })
+}
+
+/// Descarta un ticket en espera.
+#[tauri::command]
+pub fn descartar_espera(
+    token: Option<String>,
+    clave_sesion: String,
+    espera_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<CarritoYEsperas, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        carritos::descartar_espera(conn, &clave_sesion, espera_id)
+    })
+}
+
+/// Confirma una venta en una única transacción ACID (requiere `pos.sell`).
+#[tauri::command]
+pub fn confirmar_venta(
+    token: Option<String>,
+    entrada: EntradaConfirmarVenta,
+    bd: State<'_, BaseDatos>,
+) -> Result<VentaDetalle, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        ventas::confirmar_venta(conn, &actor, &entrada)
+    })
+}
+
+/// Lista ventas con filtros combinables (requiere `sales.view`).
+#[tauri::command]
+pub fn listar_ventas(
+    token: Option<String>,
+    filtro: FiltroVentas,
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<VentaResumen>, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "sales.view")?;
+        ventas::listar_ventas(conn, &actor, &filtro)
+    })
+}
+
+/// Obtiene el detalle completo de un ticket de venta (requiere `sales.view`).
+#[tauri::command]
+pub fn obtener_venta_detalle(
+    token: Option<String>,
+    venta_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<VentaDetalle, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "sales.view")?;
+        ventas::obtener_venta_detalle(conn, &actor, venta_id)
+    })
+}
+
+/// Anula una venta sin devoluciones previas (requiere `sales.void`).
+#[tauri::command]
+pub fn anular_venta(
+    token: Option<String>,
+    venta_id: i64,
+    motivo: String,
+    bd: State<'_, BaseDatos>,
+) -> Result<VentaDetalle, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "sales.void")?;
+        ventas::anular_venta(conn, &actor, venta_id, &motivo)
+    })
+}
+
+/// Registra una devolución parcial o total prorrateada (requiere `sales.return`).
+#[tauri::command]
+pub fn registrar_devolucion(
+    token: Option<String>,
+    entrada: EntradaDevolucion,
+    bd: State<'_, BaseDatos>,
+) -> Result<DevolucionResumen, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "sales.return")?;
+        devoluciones::registrar_devolucion(conn, &actor, &entrada)
+    })
+}
+
+/// Lista el historial de devoluciones (requiere `sales.view`).
+#[tauri::command]
+pub fn listar_devoluciones(
+    token: Option<String>,
+    limite: Option<i64>,
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<DevolucionResumen>, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "sales.view")?;
+        devoluciones::listar_devoluciones(conn, limite)
+    })
+}
+
+/// Obtiene el turno de caja abierto actualmente (si existe).
+#[tauri::command]
+pub fn obtener_turno_activo(
+    token: Option<String>,
+    bd: State<'_, BaseDatos>,
+) -> Result<Option<TurnoCaja>, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        caja::obtener_turno_activo(conn, &actor)
+    })
+}
+
+/// Abre un nuevo turno de caja (requiere `cash.open`).
+#[tauri::command]
+pub fn abrir_turno(
+    token: Option<String>,
+    entrada: EntradaAbrirTurno,
+    bd: State<'_, BaseDatos>,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "cash.open")?;
+        caja::abrir_turno(conn, &actor, &entrada)
+    })
+}
+
+/// Registra un ingreso, egreso o retiro manual en caja (requiere `cash.movement`).
+#[tauri::command]
+pub fn registrar_movimiento_caja(
+    token: Option<String>,
+    entrada: EntradaMovimientoCaja,
+    bd: State<'_, BaseDatos>,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "cash.movement")?;
+        caja::registrar_movimiento_caja(conn, &actor, &entrada)
+    })
+}
+
+/// Anula un movimiento manual de un turno abierto (requiere `cash.movement`).
+#[tauri::command]
+pub fn anular_movimiento_caja(
+    token: Option<String>,
+    movimiento_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "cash.movement")?;
+        caja::anular_movimiento_caja(conn, &actor, movimiento_id)
+    })
+}
+
+/// Cierra el turno de caja activo con conteo por billetes o monto directo (requiere `cash.close`).
+#[tauri::command]
+pub fn cerrar_turno(
+    token: Option<String>,
+    entrada: EntradaCerrarTurno,
+    bd: State<'_, BaseDatos>,
+) -> Result<TurnoCaja, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "cash.close")?;
+        caja::cerrar_turno(conn, &actor, &entrada)
+    })
+}
+
+/// Lista los últimos turnos de caja (requiere `sales.view` o `cash.open`).
+#[tauri::command]
+pub fn listar_turnos(
+    token: Option<String>,
+    limite: Option<i64>,
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<TurnoCaja>, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        caja::listar_turnos(conn, &actor, limite)
+    })
+}
+
+/// Lista clientes activos con filtro opcional.
+#[tauri::command]
+pub fn listar_clientes(
+    token: Option<String>,
+    busqueda: Option<String>,
+    solo_con_deuda: bool,
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<ClienteResumen>, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::resolver_sesion(conn, token.as_deref())?;
+        clientes::listar_clientes(conn, busqueda.as_deref(), solo_con_deuda)
+    })
+}
+
+/// Crea o actualiza un cliente (requiere `customers.manage`).
+#[tauri::command]
+pub fn guardar_cliente(
+    token: Option<String>,
+    entrada: EntradaCliente,
+    bd: State<'_, BaseDatos>,
+) -> Result<ClienteResumen, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "customers.manage")?;
+        clientes::guardar_cliente(conn, &actor, &entrada)
+    })
+}
+
+/// Obtiene el libro de cuenta corriente conciliado de un cliente.
+#[tauri::command]
+pub fn obtener_libro_cliente(
+    token: Option<String>,
+    cliente_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<LibroCliente, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::resolver_sesion(conn, token.as_deref())?;
+        clientes::obtener_libro_cliente(conn, cliente_id)
+    })
+}
+
+/// Registra un cobro o seña a cuenta de un cliente (requiere `customers.manage`).
+#[tauri::command]
+pub fn registrar_pago_cliente(
+    token: Option<String>,
+    entrada: EntradaPagoCliente,
+    bd: State<'_, BaseDatos>,
+) -> Result<LibroCliente, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "customers.manage")?;
+        clientes::registrar_pago_cliente(conn, &actor, &entrada)
+    })
+}
+
+/// Anula un cobro o seña de cliente por ID exacto (requiere `sales.void`).
+#[tauri::command]
+pub fn anular_pago_cliente(
+    token: Option<String>,
+    movimiento_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<LibroCliente, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "sales.void")?;
+        clientes::anular_pago_cliente(conn, &actor, movimiento_id)
+    })
+}
+
+/// Lista presupuestos con cálculo real de vencimiento (requiere `quotes.manage`).
+#[tauri::command]
+pub fn listar_presupuestos(
+    token: Option<String>,
+    estado: Option<String>,
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<PresupuestoResumen>, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        presupuestos::listar_presupuestos(conn, estado.as_deref())
+    })
+}
+
+/// Obtiene el detalle completo de un presupuesto.
+#[tauri::command]
+pub fn obtener_presupuesto(
+    token: Option<String>,
+    presupuesto_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<PresupuestoDetalle, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        presupuestos::obtener_presupuesto(conn, presupuesto_id)
+    })
+}
+
+/// Crea o actualiza un presupuesto (requiere `quotes.manage`).
+#[tauri::command]
+pub fn guardar_presupuesto(
+    token: Option<String>,
+    entrada: EntradaPresupuesto,
+    bd: State<'_, BaseDatos>,
+) -> Result<PresupuestoDetalle, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        presupuestos::guardar_presupuesto(conn, &actor, &entrada)
+    })
+}
+
+/// Reabre un presupuesto convertido (requiere `quotes.manage`).
+#[tauri::command]
+pub fn reabrir_presupuesto(
+    token: Option<String>,
+    presupuesto_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<PresupuestoDetalle, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        presupuestos::reabrir_presupuesto(conn, &actor, presupuesto_id)
+    })
+}
+
+/// Elimina un presupuesto (requiere `quotes.manage`).
+#[tauri::command]
+pub fn eliminar_presupuesto(
+    token: Option<String>,
+    presupuesto_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<(), ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        presupuestos::eliminar_presupuesto(conn, &actor, presupuesto_id)
+    })
+}
+
+/// Prepara un presupuesto para cargarse en el carrito del POS.
+#[tauri::command]
+pub fn preparar_conversion_presupuesto(
+    token: Option<String>,
+    presupuesto_id: i64,
+    refrescar_precios: bool,
+    forzar_vencido: bool,
+    bd: State<'_, BaseDatos>,
+) -> Result<EstadoCarrito, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        presupuestos::preparar_conversion_presupuesto(
+            conn,
+            presupuesto_id,
+            refrescar_precios,
+            forzar_vencido,
+        )
+    })
+}

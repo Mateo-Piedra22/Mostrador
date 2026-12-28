@@ -1,17 +1,27 @@
 import { useEffect, useState, type ChangeEvent } from "react";
 import {
   Database,
+  FileText,
   HardDriveDownload,
   LogOut,
   Moon,
+  Receipt,
   RefreshCw,
   ShieldCheck,
+  ShoppingCart,
   Sun,
   Upload,
+  Users,
+  Wallet,
 } from "lucide-react";
 import { BannerActualizacion } from "./componentes/BannerActualizacion";
 import { LogoMostrador } from "./componentes/LogoMostrador";
+import { PanelCaja } from "./componentes/PanelCaja";
+import { PanelClientes } from "./componentes/PanelClientes";
+import { PanelPos } from "./componentes/PanelPos";
+import { PanelPresupuestos } from "./componentes/PanelPresupuestos";
 import { PanelSeguridad } from "./componentes/PanelSeguridad";
+import { PanelVentas } from "./componentes/PanelVentas";
 import { PantallaLogin } from "./componentes/PantallaLogin";
 import {
   cerrarSesion,
@@ -33,7 +43,14 @@ import {
 } from "./lib/tauri";
 import { formatearCentavosEs } from "./lib/dinero";
 
-type VistaPrincipal = "fundacion" | "seguridad";
+type VistaPrincipal =
+  | "pos"
+  | "ventas"
+  | "caja"
+  | "clientes"
+  | "presupuestos"
+  | "seguridad"
+  | "fundacion";
 
 const PERFILES_RUBRO = [
   { id: "general", etiqueta: "General" },
@@ -286,16 +303,56 @@ export function App() {
 
         <nav aria-label="Secciones del sistema">
           <div className="sb-grupo">
-            <div className="sb-grupo-titulo">Sistema</div>
+            <div className="sb-grupo-titulo">Operar</div>
             <button
               type="button"
-              className={`sb-item ${vista === "fundacion" ? "activo" : ""}`}
-              aria-current={vista === "fundacion" ? "page" : undefined}
-              onClick={() => setVista("fundacion")}
+              className={`sb-item ${vista === "pos" ? "activo" : ""}`}
+              aria-current={vista === "pos" ? "page" : undefined}
+              onClick={() => setVista("pos")}
             >
-              <Database size={18} aria-hidden="true" />
-              <span>Fundación (Fase 0)</span>
+              <ShoppingCart size={18} aria-hidden="true" />
+              <span>Vender (POS)</span>
             </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "ventas" ? "activo" : ""}`}
+              aria-current={vista === "ventas" ? "page" : undefined}
+              onClick={() => setVista("ventas")}
+            >
+              <Receipt size={18} aria-hidden="true" />
+              <span>Ventas y Devol.</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "caja" ? "activo" : ""}`}
+              aria-current={vista === "caja" ? "page" : undefined}
+              onClick={() => setVista("caja")}
+            >
+              <Wallet size={18} aria-hidden="true" />
+              <span>Caja y Arqueo</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "clientes" ? "activo" : ""}`}
+              aria-current={vista === "clientes" ? "page" : undefined}
+              onClick={() => setVista("clientes")}
+            >
+              <Users size={18} aria-hidden="true" />
+              <span>Clientes</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "presupuestos" ? "activo" : ""}`}
+              aria-current={vista === "presupuestos" ? "page" : undefined}
+              onClick={() => setVista("presupuestos")}
+            >
+              <FileText size={18} aria-hidden="true" />
+              <span>Presupuestos</span>
+            </button>
+          </div>
+
+          <div className="sb-grupo">
+            <div className="sb-grupo-titulo">Sistema</div>
             <button
               type="button"
               className={`sb-item ${vista === "seguridad" ? "activo" : ""}`}
@@ -304,16 +361,20 @@ export function App() {
             >
               <ShieldCheck size={18} aria-hidden="true" />
               <span>Seguridad y Roles</span>
-              <span className="sb-item-badge">F1</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "fundacion" ? "activo" : ""}`}
+              aria-current={vista === "fundacion" ? "page" : undefined}
+              onClick={() => setVista("fundacion")}
+            >
+              <Database size={18} aria-hidden="true" />
+              <span>Fundación</span>
             </button>
           </div>
 
           <div className="sb-grupo">
             <div className="sb-grupo-titulo">Próximas fases</div>
-            <button type="button" className="sb-item" disabled>
-              <span>POS / Caja / Clientes</span>
-              <span className="sb-item-badge">F2</span>
-            </button>
             <button type="button" className="sb-item" disabled>
               <span>Catálogo y Balanzas</span>
               <span className="sb-item-badge">F3</span>
@@ -391,7 +452,17 @@ export function App() {
             onDescartar={() => setActualizacion(null)}
           />
 
-          {vista === "seguridad" ? (
+          {vista === "pos" ? (
+            <PanelPos />
+          ) : vista === "ventas" ? (
+            <PanelVentas />
+          ) : vista === "caja" ? (
+            <PanelCaja />
+          ) : vista === "clientes" ? (
+            <PanelClientes />
+          ) : vista === "presupuestos" ? (
+            <PanelPresupuestos onCargadoEnPos={() => setVista("pos")} />
+          ) : vista === "seguridad" ? (
             <PanelSeguridad />
           ) : (
             <>

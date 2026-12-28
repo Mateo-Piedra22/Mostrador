@@ -6,6 +6,7 @@ pub mod core;
 pub mod db;
 pub mod error;
 pub mod seguridad;
+pub mod transacciones;
 
 use tauri::{Manager, RunEvent};
 
@@ -51,6 +52,38 @@ pub fn run() {
             comandos::seguridad::listar_usuarios,
             comandos::seguridad::guardar_usuario,
             comandos::seguridad::listar_auditoria,
+            comandos::transacciones::listar_medios_pago,
+            comandos::transacciones::guardar_medio_pago,
+            comandos::transacciones::listar_denominaciones_efectivo,
+            comandos::transacciones::listar_productos_pos,
+            comandos::transacciones::obtener_carrito_y_esperas,
+            comandos::transacciones::guardar_carrito_activo,
+            comandos::transacciones::aparcar_carrito,
+            comandos::transacciones::retomar_carrito,
+            comandos::transacciones::descartar_espera,
+            comandos::transacciones::confirmar_venta,
+            comandos::transacciones::listar_ventas,
+            comandos::transacciones::obtener_venta_detalle,
+            comandos::transacciones::anular_venta,
+            comandos::transacciones::registrar_devolucion,
+            comandos::transacciones::listar_devoluciones,
+            comandos::transacciones::obtener_turno_activo,
+            comandos::transacciones::abrir_turno,
+            comandos::transacciones::registrar_movimiento_caja,
+            comandos::transacciones::anular_movimiento_caja,
+            comandos::transacciones::cerrar_turno,
+            comandos::transacciones::listar_turnos,
+            comandos::transacciones::listar_clientes,
+            comandos::transacciones::guardar_cliente,
+            comandos::transacciones::obtener_libro_cliente,
+            comandos::transacciones::registrar_pago_cliente,
+            comandos::transacciones::anular_pago_cliente,
+            comandos::transacciones::listar_presupuestos,
+            comandos::transacciones::obtener_presupuesto,
+            comandos::transacciones::guardar_presupuesto,
+            comandos::transacciones::reabrir_presupuesto,
+            comandos::transacciones::eliminar_presupuesto,
+            comandos::transacciones::preparar_conversion_presupuesto,
             actualizador::verificar_actualizacion,
             actualizador::instalar_actualizacion,
         ])
