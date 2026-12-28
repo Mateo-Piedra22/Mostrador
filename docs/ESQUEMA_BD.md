@@ -3,229 +3,268 @@
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
 - **Tablas totales**: 49
-- **Índices explícitos**: 21
+- **Columnas totales (incluye `ALTER TABLE`)**: 420
+- **Constraints de tabla / FTS5**: 53
+- **Índices explícitos**: 21 (0 `UNIQUE`)
+- **Triggers**: 3
 - **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`
 
 ## Tablas
 
 ### `schema_migrations`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `version` (INTEGER), `nombre` (TEXT), `aplicada_en` (TEXT)
+- Columnas (3): `version` (INTEGER) — `PRIMARY KEY`; `nombre` (TEXT) — `NOT NULL`; `aplicada_en` (TEXT) — `NOT NULL`
 
 ### `perfil_comercio`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `nombre_comercio` (TEXT), `subtitulo` (TEXT), `rubro_activo` (TEXT), `cuit` (TEXT), `condicion_iva` (TEXT), `direccion` (TEXT), `telefono` (TEXT), `contacto` (TEXT), `encabezado_ticket` (TEXT), `pie_ticket` (TEXT), `ancho_ticket` (TEXT), `moneda_simbolo` (TEXT), `tema` (TEXT), `mod_variantes` (INTEGER), `mod_balanzas_ean13` (INTEGER), `mod_lotes_vencimientos` (INTEGER), `mod_series_garantia` (INTEGER), `mod_listas_precios` (INTEGER), `mod_combos_promos` (INTEGER), `mod_cuentas_corrientes` (INTEGER), `mod_arca_fiscal` (INTEGER), `actualizado_en` (TEXT)
+- Columnas (23): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `nombre_comercio` (TEXT) — `NOT NULL DEFAULT 'Mostrador'`; `subtitulo` (TEXT) — `NOT NULL DEFAULT 'ArgenPOS Lite'`; `rubro_activo` (TEXT) — `NOT NULL DEFAULT 'general'`; `cuit` (TEXT) — `NOT NULL DEFAULT ''`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'monotributo'`; `direccion` (TEXT) — `NOT NULL DEFAULT ''`; `telefono` (TEXT) — `NOT NULL DEFAULT ''`; `contacto` (TEXT) — `NOT NULL DEFAULT ''`; `encabezado_ticket` (TEXT) — `NOT NULL DEFAULT 'Comprobante interno no fiscal'`; `pie_ticket` (TEXT) — `NOT NULL DEFAULT 'Gracias por su compra'`; `ancho_ticket` (TEXT) — `NOT NULL DEFAULT '80mm'`; `moneda_simbolo` (TEXT) — `NOT NULL DEFAULT '$'`; `tema` (TEXT) — `NOT NULL DEFAULT 'papel'`; `mod_variantes` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_balanzas_ean13` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_lotes_vencimientos` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_series_garantia` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_listas_precios` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_combos_promos` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_cuentas_corrientes` (INTEGER) — `NOT NULL DEFAULT 1`; `mod_arca_fiscal` (INTEGER) — `NOT NULL DEFAULT 0`; `actualizado_en` (TEXT) — `NOT NULL`
 
 ### `configuracion`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `clave` (TEXT), `valor` (TEXT), `descripcion` (TEXT), `actualizado_en` (TEXT)
+- Columnas (4): `clave` (TEXT) — `PRIMARY KEY`; `valor` (TEXT) — `NOT NULL`; `descripcion` (TEXT) — `NOT NULL DEFAULT ''`; `actualizado_en` (TEXT) — `NOT NULL`
 
 ### `alicuotas_iva`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `codigo_arca` (INTEGER), `nombre` (TEXT), `tasa_bps` (INTEGER), `predeterminada` (INTEGER), `activa` (INTEGER)
+- Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `codigo_arca` (INTEGER) — `NOT NULL UNIQUE`; `nombre` (TEXT) — `NOT NULL`; `tasa_bps` (INTEGER) — `NOT NULL CHECK (tasa_bps >= 0 AND tasa_bps <= 10000)`; `predeterminada` (INTEGER) — `NOT NULL DEFAULT 0`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
 
 ### `unidades_medida`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `codigo` (TEXT), `nombre` (TEXT), `permite_decimales` (INTEGER), `paso_milli` (INTEGER), `accesos_rapidos_json` (TEXT), `activa` (INTEGER)
+- Columnas (7): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `codigo` (TEXT) — `NOT NULL UNIQUE`; `nombre` (TEXT) — `NOT NULL`; `permite_decimales` (INTEGER) — `NOT NULL DEFAULT 0`; `paso_milli` (INTEGER) — `NOT NULL DEFAULT 1000 CHECK (paso_milli > 0)`; `accesos_rapidos_json` (TEXT) — `NOT NULL DEFAULT '[]'`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
 
 ### `medios_pago`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `codigo` (TEXT), `nombre` (TEXT), `tipo` (TEXT), `ajuste_bps` (INTEGER), `impacta_caja_fisica` (INTEGER), `requiere_cliente` (INTEGER), `permite_cuotas` (INTEGER), `cuotas_csv` (TEXT), `orden` (INTEGER), `activo` (INTEGER)
+- Columnas (11): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `codigo` (TEXT) — `NOT NULL UNIQUE`; `nombre` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `ajuste_bps` (INTEGER) — `NOT NULL DEFAULT 0`; `impacta_caja_fisica` (INTEGER) — `NOT NULL DEFAULT 0`; `requiere_cliente` (INTEGER) — `NOT NULL DEFAULT 0`; `permite_cuotas` (INTEGER) — `NOT NULL DEFAULT 0`; `cuotas_csv` (TEXT) — `NOT NULL DEFAULT '1'`; `orden` (INTEGER) — `NOT NULL DEFAULT 0`; `activo` (INTEGER) — `NOT NULL DEFAULT 1`
 
 ### `denominaciones_efectivo`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `valor_centavos` (INTEGER), `etiqueta` (TEXT), `orden` (INTEGER), `activa` (INTEGER)
+- Columnas (5): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `valor_centavos` (INTEGER) — `NOT NULL UNIQUE CHECK (valor_centavos > 0)`; `etiqueta` (TEXT) — `NOT NULL`; `orden` (INTEGER) — `NOT NULL DEFAULT 0`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
 
 ### `roles`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `codigo` (TEXT), `nombre` (TEXT), `descripcion` (TEXT), `sistema` (INTEGER)
+- Columnas (5): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `codigo` (TEXT) — `NOT NULL UNIQUE`; `nombre` (TEXT) — `NOT NULL`; `descripcion` (TEXT) — `NOT NULL DEFAULT ''`; `sistema` (INTEGER) — `NOT NULL DEFAULT 0`
 
 ### `rol_permisos`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `rol_id` (INTEGER), `permiso` (TEXT)
+- Columnas (2): `rol_id` (INTEGER) — `NOT NULL`; `permiso` (TEXT) — `NOT NULL`
+- Constraints: `PRIMARY KEY (rol_id, permiso)`; `FOREIGN KEY (rol_id) REFERENCES roles(id) ON DELETE CASCADE`
 
 ### `usuarios`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `nombre` (TEXT), `rol_id` (INTEGER), `pin_hash` (TEXT), `activo` (INTEGER), `creado_en` (TEXT)
+- Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `rol_id` (INTEGER) — `NOT NULL`; `pin_hash` (TEXT) — `NOT NULL DEFAULT ''`; `activo` (INTEGER) — `NOT NULL DEFAULT 1`; `creado_en` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (rol_id) REFERENCES roles(id)`
 
 ### `sesiones`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `token_hash` (TEXT), `usuario_id` (INTEGER), `creada_en` (TEXT), `expira_en` (TEXT)
+- Columnas (6): `token_hash` (TEXT) — `PRIMARY KEY`; `usuario_id` (INTEGER) — `NOT NULL`; `creada_en` (TEXT) — `NOT NULL`; `expira_en` (TEXT) — `NOT NULL`; `revocada` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `002_seguridad_y_sesiones.sql`)*; `ultimo_uso_en` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `002_seguridad_y_sesiones.sql`)*
+- Constraints: `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE`
 
 ### `intentos_login`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `usuario_nombre` (TEXT), `exitoso` (INTEGER), `fecha` (TEXT)
+- Columnas (4): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `usuario_nombre` (TEXT) — `NOT NULL`; `exitoso` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`
 
 ### `categorias`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `nombre` (TEXT), `color` (TEXT), `orden` (INTEGER), `activa` (INTEGER)
+- Columnas (5): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `color` (TEXT) — `NOT NULL DEFAULT ''`; `orden` (INTEGER) — `NOT NULL DEFAULT 0`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
 
 ### `listas_precios`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `codigo` (TEXT), `nombre` (TEXT), `ajuste_bps` (INTEGER), `predeterminada` (INTEGER), `activa` (INTEGER)
+- Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `codigo` (TEXT) — `NOT NULL UNIQUE`; `nombre` (TEXT) — `NOT NULL`; `ajuste_bps` (INTEGER) — `NOT NULL DEFAULT 0`; `predeterminada` (INTEGER) — `NOT NULL DEFAULT 0`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
 
 ### `proveedores`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `nombre` (TEXT), `cuit` (TEXT), `telefono` (TEXT), `email` (TEXT), `direccion` (TEXT), `nota` (TEXT), `saldo_centavos` (INTEGER), `activo` (INTEGER)
+- Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `cuit` (TEXT) — `NOT NULL DEFAULT ''`; `telefono` (TEXT) — `NOT NULL DEFAULT ''`; `email` (TEXT) — `NOT NULL DEFAULT ''`; `direccion` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `saldo_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `activo` (INTEGER) — `NOT NULL DEFAULT 1`
 
 ### `productos`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `sku` (TEXT), `nombre` (TEXT), `variante` (TEXT), `marca` (TEXT), `ubicacion` (TEXT), `categoria_id` (INTEGER), `proveedor_id` (INTEGER), `unidad_id` (INTEGER), `alicuota_iva_id` (INTEGER), `costo_centavos` (INTEGER), `precio_centavos` (INTEGER), `stock_milli` (INTEGER), `stock_min_milli` (INTEGER), `stock_obj_milli` (INTEGER), `controla_stock` (INTEGER), `es_pesable` (INTEGER), `es_combo` (INTEGER), `favorito` (INTEGER), `activo` (INTEGER), `actualizado_en` (TEXT)
+- Columnas (21): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `sku` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `nombre` (TEXT) — `NOT NULL`; `variante` (TEXT) — `NOT NULL DEFAULT ''`; `marca` (TEXT) — `NOT NULL DEFAULT ''`; `ubicacion` (TEXT) — `NOT NULL DEFAULT ''`; `categoria_id` (INTEGER); `proveedor_id` (INTEGER); `unidad_id` (INTEGER); `alicuota_iva_id` (INTEGER); `costo_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `precio_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `stock_milli` (INTEGER) — `NOT NULL DEFAULT 0`; `stock_min_milli` (INTEGER) — `NOT NULL DEFAULT 0`; `stock_obj_milli` (INTEGER) — `NOT NULL DEFAULT 0`; `controla_stock` (INTEGER) — `NOT NULL DEFAULT 1`; `es_pesable` (INTEGER) — `NOT NULL DEFAULT 0`; `es_combo` (INTEGER) — `NOT NULL DEFAULT 0`; `favorito` (INTEGER) — `NOT NULL DEFAULT 0`; `activo` (INTEGER) — `NOT NULL DEFAULT 1`; `actualizado_en` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (categoria_id) REFERENCES categorias(id) ON DELETE SET NULL`; `FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE SET NULL`; `FOREIGN KEY (unidad_id) REFERENCES unidades_medida(id) ON DELETE SET NULL`; `FOREIGN KEY (alicuota_iva_id) REFERENCES alicuotas_iva(id) ON DELETE SET NULL`
 
 ### `producto_codigos_barras`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `producto_id` (INTEGER), `codigo` (TEXT), `es_principal` (INTEGER), `cantidad_bulto_milli` (INTEGER)
+- Columnas (5): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `producto_id` (INTEGER) — `NOT NULL`; `codigo` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `es_principal` (INTEGER) — `NOT NULL DEFAULT 0`; `cantidad_bulto_milli` (INTEGER) — `NOT NULL DEFAULT 1000`
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`
 
 ### `producto_precios_lista`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `producto_id` (INTEGER), `lista_id` (INTEGER), `precio_centavos` (INTEGER)
+- Columnas (3): `producto_id` (INTEGER) — `NOT NULL`; `lista_id` (INTEGER) — `NOT NULL`; `precio_centavos` (INTEGER) — `NOT NULL`
+- Constraints: `PRIMARY KEY (producto_id, lista_id)`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (lista_id) REFERENCES listas_precios(id) ON DELETE CASCADE`
 
 ### `producto_variantes`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `producto_id` (INTEGER), `atributos_json` (TEXT), `sku_variante` (TEXT), `stock_milli` (INTEGER), `precio_extra_centavos` (INTEGER), `activa` (INTEGER)
+- Columnas (7): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `producto_id` (INTEGER) — `NOT NULL`; `atributos_json` (TEXT) — `NOT NULL`; `sku_variante` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `stock_milli` (INTEGER) — `NOT NULL DEFAULT 0`; `precio_extra_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`
 
 ### `producto_lotes`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `producto_id` (INTEGER), `lote` (TEXT), `vence_el` (TEXT), `cantidad_milli` (INTEGER)
+- Columnas (5): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `producto_id` (INTEGER) — `NOT NULL`; `lote` (TEXT) — `NOT NULL`; `vence_el` (TEXT) — `NOT NULL`; `cantidad_milli` (INTEGER) — `NOT NULL DEFAULT 0`
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`
 
 ### `combo_componentes`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `combo_producto_id` (INTEGER), `componente_producto_id` (INTEGER), `cantidad_milli` (INTEGER)
+- Columnas (3): `combo_producto_id` (INTEGER) — `NOT NULL`; `componente_producto_id` (INTEGER) — `NOT NULL`; `cantidad_milli` (INTEGER) — `NOT NULL CHECK (cantidad_milli > 0)`
+- Constraints: `PRIMARY KEY (combo_producto_id, componente_producto_id)`; `FOREIGN KEY (combo_producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (componente_producto_id) REFERENCES productos(id) ON DELETE RESTRICT`
 
 ### `promociones`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `nombre` (TEXT), `tipo` (TEXT), `reglas_json` (TEXT), `desde` (TEXT), `hasta` (TEXT), `activa` (INTEGER)
+- Columnas (7): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `reglas_json` (TEXT) — `NOT NULL`; `desde` (TEXT) — `NOT NULL DEFAULT ''`; `hasta` (TEXT) — `NOT NULL DEFAULT ''`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
 
-### `productos_fts`
+### `productos_fts` *(virtual FTS5)*
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `sku` (VIRTUAL), `nombre` (VIRTUAL), `variante` (VIRTUAL), `marca` (VIRTUAL)
+- Columnas (4): `sku` (VIRTUAL); `nombre` (VIRTUAL); `variante` (VIRTUAL); `marca` (VIRTUAL)
+- Constraints: `content='productos'`; `content_rowid='id'`
 
 ### `clientes`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `nombre` (TEXT), `documento` (TEXT), `condicion_iva` (TEXT), `telefono` (TEXT), `email` (TEXT), `direccion` (TEXT), `nota` (TEXT), `lista_precio_id` (INTEGER), `descuento_bps` (INTEGER), `saldo_centavos` (INTEGER), `limite_centavos` (INTEGER), `activo` (INTEGER)
+- Columnas (13): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL`; `documento` (TEXT) — `NOT NULL DEFAULT ''`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'consumidor_final'`; `telefono` (TEXT) — `NOT NULL DEFAULT ''`; `email` (TEXT) — `NOT NULL DEFAULT ''`; `direccion` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `lista_precio_id` (INTEGER); `descuento_bps` (INTEGER) — `NOT NULL DEFAULT 0`; `saldo_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `limite_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `activo` (INTEGER) — `NOT NULL DEFAULT 1`
+- Constraints: `FOREIGN KEY (lista_precio_id) REFERENCES listas_precios(id) ON DELETE SET NULL`
 
 ### `cliente_movimientos`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `cliente_id` (INTEGER), `fecha` (TEXT), `tipo` (TEXT), `referencia_id` (INTEGER), `monto_centavos` (INTEGER), `medio_pago_codigo` (TEXT), `nota` (TEXT)
+- Columnas (8): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `cliente_id` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `referencia_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL`; `medio_pago_codigo` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE CASCADE`
 
 ### `cajas`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `nombre` (TEXT), `punto_venta_arca` (INTEGER), `activa` (INTEGER)
+- Columnas (4): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL UNIQUE`; `punto_venta_arca` (INTEGER) — `NOT NULL DEFAULT 1`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
 
 ### `turnos_caja`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `caja_id` (INTEGER), `usuario_id` (INTEGER), `abierto_en` (TEXT), `cerrado_en` (TEXT), `fondo_inicial_centavos` (INTEGER), `esperado_centavos` (INTEGER), `contado_centavos` (INTEGER), `diferencia_centavos` (INTEGER), `arqueo_denominaciones_json` (TEXT), `snapshot_json` (TEXT), `nota_apertura` (TEXT), `nota_cierre` (TEXT), `abierto` (INTEGER)
+- Columnas (14): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `caja_id` (INTEGER) — `NOT NULL`; `usuario_id` (INTEGER); `abierto_en` (TEXT) — `NOT NULL`; `cerrado_en` (TEXT); `fondo_inicial_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `esperado_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `contado_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `diferencia_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `arqueo_denominaciones_json` (TEXT) — `NOT NULL DEFAULT '{}'`; `snapshot_json` (TEXT); `nota_apertura` (TEXT) — `NOT NULL DEFAULT ''`; `nota_cierre` (TEXT) — `NOT NULL DEFAULT ''`; `abierto` (INTEGER) — `NOT NULL DEFAULT 1`
+- Constraints: `FOREIGN KEY (caja_id) REFERENCES cajas(id)`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
 
 ### `movimientos_caja`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `turno_id` (INTEGER), `fecha` (TEXT), `tipo` (TEXT), `concepto` (TEXT), `monto_centavos` (INTEGER), `referencia_tipo` (TEXT), `referencia_id` (INTEGER), `anulado` (INTEGER)
+- Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `turno_id` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `concepto` (TEXT) — `NOT NULL`; `monto_centavos` (INTEGER) — `NOT NULL`; `referencia_tipo` (TEXT) — `NOT NULL DEFAULT ''`; `referencia_id` (INTEGER); `anulado` (INTEGER) — `NOT NULL DEFAULT 0`
+- Constraints: `FOREIGN KEY (turno_id) REFERENCES turnos_caja(id)`
 
 ### `ventas`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `fecha` (TEXT), `turno_id` (INTEGER), `usuario_id` (INTEGER), `vendedor_nombre` (TEXT), `cliente_id` (INTEGER), `cliente_nombre` (TEXT), `lista_precio_id` (INTEGER), `subtotal_centavos` (INTEGER), `descuento_bps` (INTEGER), `descuento_centavos` (INTEGER), `ajuste_pago_etiqueta` (TEXT), `ajuste_pago_centavos` (INTEGER), `redondeo_centavos` (INTEGER), `iva_centavos` (INTEGER), `total_centavos` (INTEGER), `costo_total_centavos` (INTEGER), `abonado_centavos` (INTEGER), `vuelto_centavos` (INTEGER), `nota` (TEXT), `anulada` (INTEGER), `anulada_en` (TEXT)
+- Columnas (22): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `turno_id` (INTEGER); `usuario_id` (INTEGER); `vendedor_nombre` (TEXT) — `NOT NULL DEFAULT 'Mostrador'`; `cliente_id` (INTEGER); `cliente_nombre` (TEXT) — `NOT NULL DEFAULT 'Consumidor final'`; `lista_precio_id` (INTEGER); `subtotal_centavos` (INTEGER) — `NOT NULL`; `descuento_bps` (INTEGER) — `NOT NULL DEFAULT 0`; `descuento_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `ajuste_pago_etiqueta` (TEXT) — `NOT NULL DEFAULT ''`; `ajuste_pago_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `redondeo_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `iva_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `total_centavos` (INTEGER) — `NOT NULL`; `costo_total_centavos` (INTEGER) — `NOT NULL`; `abonado_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `vuelto_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `anulada` (INTEGER) — `NOT NULL DEFAULT 0`; `anulada_en` (TEXT)
+- Constraints: `FOREIGN KEY (turno_id) REFERENCES turnos_caja(id) ON DELETE SET NULL`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`; `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE SET NULL`; `FOREIGN KEY (lista_precio_id) REFERENCES listas_precios(id) ON DELETE SET NULL`
 
 ### `venta_items`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `venta_id` (INTEGER), `producto_id` (INTEGER), `sku` (TEXT), `nombre` (TEXT), `variante` (TEXT), `unidad` (TEXT), `cantidad_milli` (INTEGER), `precio_unit_centavos` (INTEGER), `costo_unit_centavos` (INTEGER), `alicuota_iva_bps` (INTEGER), `total_linea_centavos` (INTEGER), `nota` (TEXT)
+- Columnas (13): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `variante` (TEXT) — `NOT NULL DEFAULT ''`; `unidad` (TEXT) — `NOT NULL DEFAULT 'u.'`; `cantidad_milli` (INTEGER) — `NOT NULL`; `precio_unit_centavos` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `alicuota_iva_bps` (INTEGER) — `NOT NULL DEFAULT 2100`; `total_linea_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
 ### `venta_pagos`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `venta_id` (INTEGER), `medio_pago_codigo` (TEXT), `monto_centavos` (INTEGER), `cuotas` (INTEGER), `referencia` (TEXT)
+- Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `medio_pago_codigo` (TEXT) — `NOT NULL`; `monto_centavos` (INTEGER) — `NOT NULL`; `cuotas` (INTEGER) — `NOT NULL DEFAULT 1`; `referencia` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`
 
 ### `devoluciones`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `fecha` (TEXT), `venta_id` (INTEGER), `turno_id` (INTEGER), `usuario_id` (INTEGER), `cliente_id` (INTEGER), `medio_pago_codigo` (TEXT), `reembolso_centavos` (INTEGER), `costo_centavos` (INTEGER), `iva_centavos` (INTEGER), `repone_stock` (INTEGER), `motivo` (TEXT)
+- Columnas (12): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `venta_id` (INTEGER) — `NOT NULL`; `turno_id` (INTEGER); `usuario_id` (INTEGER); `cliente_id` (INTEGER); `medio_pago_codigo` (TEXT) — `NOT NULL`; `reembolso_centavos` (INTEGER) — `NOT NULL`; `costo_centavos` (INTEGER) — `NOT NULL`; `iva_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `repone_stock` (INTEGER) — `NOT NULL DEFAULT 1`; `motivo` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id)`; `FOREIGN KEY (turno_id) REFERENCES turnos_caja(id) ON DELETE SET NULL`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`; `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE SET NULL`
 
 ### `devolucion_items`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `devolucion_id` (INTEGER), `venta_item_id` (INTEGER), `producto_id` (INTEGER), `sku` (TEXT), `nombre` (TEXT), `cantidad_milli` (INTEGER), `monto_centavos` (INTEGER), `costo_centavos` (INTEGER)
+- Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `devolucion_id` (INTEGER) — `NOT NULL`; `venta_item_id` (INTEGER); `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `cantidad_milli` (INTEGER) — `NOT NULL`; `monto_centavos` (INTEGER) — `NOT NULL`; `costo_centavos` (INTEGER) — `NOT NULL`
+- Constraints: `FOREIGN KEY (devolucion_id) REFERENCES devoluciones(id) ON DELETE CASCADE`; `FOREIGN KEY (venta_item_id) REFERENCES venta_items(id) ON DELETE SET NULL`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
 ### `presupuestos`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `fecha` (TEXT), `valido_dias` (INTEGER), `vendedor_nombre` (TEXT), `cliente_id` (INTEGER), `cliente_nombre` (TEXT), `subtotal_centavos` (INTEGER), `descuento_bps` (INTEGER), `descuento_centavos` (INTEGER), `total_centavos` (INTEGER), `estado` (TEXT), `venta_id_convertida` (INTEGER), `nota` (TEXT)
+- Columnas (13): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `valido_dias` (INTEGER) — `NOT NULL DEFAULT 7`; `vendedor_nombre` (TEXT) — `NOT NULL DEFAULT 'Mostrador'`; `cliente_id` (INTEGER); `cliente_nombre` (TEXT) — `NOT NULL DEFAULT 'Consumidor final'`; `subtotal_centavos` (INTEGER) — `NOT NULL`; `descuento_bps` (INTEGER) — `NOT NULL DEFAULT 0`; `descuento_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `total_centavos` (INTEGER) — `NOT NULL`; `estado` (TEXT) — `NOT NULL DEFAULT 'abierto'`; `venta_id_convertida` (INTEGER); `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE SET NULL`; `FOREIGN KEY (venta_id_convertida) REFERENCES ventas(id) ON DELETE SET NULL`
 
 ### `presupuesto_items`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `presupuesto_id` (INTEGER), `producto_id` (INTEGER), `sku` (TEXT), `nombre` (TEXT), `variante` (TEXT), `unidad` (TEXT), `cantidad_milli` (INTEGER), `precio_unit_centavos` (INTEGER), `costo_unit_centavos` (INTEGER), `total_linea_centavos` (INTEGER)
+- Columnas (11): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `presupuesto_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `variante` (TEXT) — `NOT NULL DEFAULT ''`; `unidad` (TEXT) — `NOT NULL DEFAULT 'u.'`; `cantidad_milli` (INTEGER) — `NOT NULL`; `precio_unit_centavos` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `total_linea_centavos` (INTEGER) — `NOT NULL`
+- Constraints: `FOREIGN KEY (presupuesto_id) REFERENCES presupuestos(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
 ### `compras`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `fecha` (TEXT), `proveedor_id` (INTEGER), `proveedor_nombre` (TEXT), `nro_comprobante` (TEXT), `total_centavos` (INTEGER), `pagado_de_caja` (INTEGER), `nota` (TEXT)
+- Columnas (8): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `proveedor_id` (INTEGER); `proveedor_nombre` (TEXT) — `NOT NULL DEFAULT ''`; `nro_comprobante` (TEXT) — `NOT NULL DEFAULT ''`; `total_centavos` (INTEGER) — `NOT NULL`; `pagado_de_caja` (INTEGER) — `NOT NULL DEFAULT 0`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE SET NULL`
 
 ### `compra_items`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `compra_id` (INTEGER), `producto_id` (INTEGER), `sku` (TEXT), `nombre` (TEXT), `cantidad_milli` (INTEGER), `costo_unit_centavos` (INTEGER), `total_centavos` (INTEGER)
+- Columnas (8): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `compra_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `cantidad_milli` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `total_centavos` (INTEGER) — `NOT NULL`
+- Constraints: `FOREIGN KEY (compra_id) REFERENCES compras(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
 ### `proveedor_movimientos`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `proveedor_id` (INTEGER), `fecha` (TEXT), `tipo` (TEXT), `referencia_id` (INTEGER), `monto_centavos` (INTEGER), `nota` (TEXT)
+- Columnas (7): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `proveedor_id` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `referencia_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE CASCADE`
 
 ### `movimientos_stock`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `fecha` (TEXT), `producto_id` (INTEGER), `sku` (TEXT), `producto_nombre` (TEXT), `tipo` (TEXT), `delta_milli` (INTEGER), `stock_resultante_milli` (INTEGER), `motivo` (TEXT), `referencia_id` (INTEGER), `usuario_id` (INTEGER)
+- Columnas (11): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `producto_id` (INTEGER) — `NOT NULL`; `sku` (TEXT) — `NOT NULL`; `producto_nombre` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `delta_milli` (INTEGER) — `NOT NULL`; `stock_resultante_milli` (INTEGER) — `NOT NULL`; `motivo` (TEXT) — `NOT NULL DEFAULT ''`; `referencia_id` (INTEGER); `usuario_id` (INTEGER)
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
 
 ### `carritos_activos`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `clave_sesion` (TEXT), `etiqueta` (TEXT), `estado_json` (TEXT), `es_espera` (INTEGER), `actualizado_en` (TEXT)
+- Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `clave_sesion` (TEXT) — `NOT NULL`; `etiqueta` (TEXT) — `NOT NULL DEFAULT ''`; `estado_json` (TEXT) — `NOT NULL`; `es_espera` (INTEGER) — `NOT NULL DEFAULT 0`; `actualizado_en` (TEXT) — `NOT NULL`
 
 ### `cola_arca`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `venta_id` (INTEGER), `devolucion_id` (INTEGER), `tipo_comprobante` (INTEGER), `punto_venta` (INTEGER), `numero_comprobante` (INTEGER), `estado` (TEXT), `cae` (TEXT), `cae_vencimiento` (TEXT), `qr_payload` (TEXT), `payload_json` (TEXT), `error_ultimo` (TEXT), `intentos` (INTEGER), `creado_en` (TEXT), `actualizado_en` (TEXT)
+- Columnas (15): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER); `devolucion_id` (INTEGER); `tipo_comprobante` (INTEGER) — `NOT NULL`; `punto_venta` (INTEGER) — `NOT NULL`; `numero_comprobante` (INTEGER); `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente'`; `cae` (TEXT) — `NOT NULL DEFAULT ''`; `cae_vencimiento` (TEXT) — `NOT NULL DEFAULT ''`; `qr_payload` (TEXT) — `NOT NULL DEFAULT ''`; `payload_json` (TEXT) — `NOT NULL`; `error_ultimo` (TEXT) — `NOT NULL DEFAULT ''`; `intentos` (INTEGER) — `NOT NULL DEFAULT 0`; `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL`; `FOREIGN KEY (devolucion_id) REFERENCES devoluciones(id) ON DELETE SET NULL`
 
 ### `auditoria`
 - Origen: `001_esquema_inicial.sql`
-- Columnas: `id` (INTEGER), `fecha` (TEXT), `usuario_id` (INTEGER), `usuario_nombre` (TEXT), `rol_codigo` (TEXT), `accion` (TEXT), `detalle` (TEXT)
+- Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `usuario_id` (INTEGER); `usuario_nombre` (TEXT) — `NOT NULL DEFAULT 'sistema'`; `rol_codigo` (TEXT) — `NOT NULL DEFAULT 'sistema'`; `accion` (TEXT) — `NOT NULL`; `detalle` (TEXT) — `NOT NULL`; `entidad` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `002_seguridad_y_sesiones.sql`)*; `entidad_id` (INTEGER) *(agregada en `002_seguridad_y_sesiones.sql`)*
+- Constraints: `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
 
 ### `historial_precios`
 - Origen: `003_catalogo_precios_historial.sql`
-- Columnas: `id` (INTEGER), `fecha` (TEXT), `producto_id` (INTEGER), `sku` (TEXT), `producto_nombre` (TEXT), `campo` (TEXT), `valor_anterior_centavos` (INTEGER), `valor_nuevo_centavos` (INTEGER), `origen` (TEXT), `motivo` (TEXT), `usuario_id` (INTEGER), `usuario_nombre` (TEXT)
+- Columnas (12): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `producto_id` (INTEGER) — `NOT NULL`; `sku` (TEXT) — `NOT NULL`; `producto_nombre` (TEXT) — `NOT NULL`; `campo` (TEXT) — `NOT NULL`; `valor_anterior_centavos` (INTEGER) — `NOT NULL`; `valor_nuevo_centavos` (INTEGER) — `NOT NULL`; `origen` (TEXT) — `NOT NULL`; `motivo` (TEXT) — `NOT NULL DEFAULT ''`; `usuario_id` (INTEGER); `usuario_nombre` (TEXT) — `NOT NULL DEFAULT 'sistema'`
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
 
 ### `balanza_config`
 - Origen: `003_catalogo_precios_historial.sql`
-- Columnas: `id` (INTEGER), `habilitada` (INTEGER), `prefijo_peso` (TEXT), `prefijo_precio` (TEXT), `largo_codigo` (INTEGER), `largo_valor` (INTEGER), `decimales_peso` (INTEGER), `decimales_precio` (INTEGER), `actualizado_en` (TEXT)
+- Columnas (9): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `habilitada` (INTEGER) — `NOT NULL DEFAULT 1`; `prefijo_peso` (TEXT) — `NOT NULL DEFAULT '20'`; `prefijo_precio` (TEXT) — `NOT NULL DEFAULT '21'`; `largo_codigo` (INTEGER) — `NOT NULL DEFAULT 5 CHECK (largo_codigo BETWEEN 3 AND 7)`; `largo_valor` (INTEGER) — `NOT NULL DEFAULT 5 CHECK (largo_valor BETWEEN 3 AND 7)`; `decimales_peso` (INTEGER) — `NOT NULL DEFAULT 3 CHECK (decimales_peso BETWEEN 0 AND 4)`; `decimales_precio` (INTEGER) — `NOT NULL DEFAULT 2 CHECK (decimales_precio BETWEEN 0 AND 3)`; `actualizado_en` (TEXT) — `NOT NULL`
 
 ### `impresora_config`
 - Origen: `004_impresion_y_respaldos.sql`
-- Columnas: `id` (INTEGER), `tipo_conexion` (TEXT), `ancho_mm` (INTEGER), `host_tcp` (TEXT), `puerto_tcp` (INTEGER), `nombre_spooler` (TEXT), `abrir_cajon_efectivo` (INTEGER), `cortar_papel` (INTEGER), `copias` (INTEGER), `actualizado_en` (TEXT)
+- Columnas (10): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `tipo_conexion` (TEXT) — `NOT NULL DEFAULT 'navegador'`; `ancho_mm` (INTEGER) — `NOT NULL DEFAULT 80 CHECK (ancho_mm IN (58, 80))`; `host_tcp` (TEXT) — `NOT NULL DEFAULT ''`; `puerto_tcp` (INTEGER) — `NOT NULL DEFAULT 9100 CHECK (puerto_tcp BETWEEN 1 AND 65535)`; `nombre_spooler` (TEXT) — `NOT NULL DEFAULT ''`; `abrir_cajon_efectivo` (INTEGER) — `NOT NULL DEFAULT 0`; `cortar_papel` (INTEGER) — `NOT NULL DEFAULT 1`; `copias` (INTEGER) — `NOT NULL DEFAULT 1 CHECK (copias BETWEEN 1 AND 5)`; `actualizado_en` (TEXT) — `NOT NULL`
 
 ### `respaldo_config`
 - Origen: `004_impresion_y_respaldos.sql`
-- Columnas: `id` (INTEGER), `automatico_habilitado` (INTEGER), `frecuencia_horas` (INTEGER), `retencion_maxima` (INTEGER), `comprimir_gzip` (INTEGER), `ultimo_respaldo_en` (TEXT), `actualizado_en` (TEXT)
+- Columnas (7): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `automatico_habilitado` (INTEGER) — `NOT NULL DEFAULT 1`; `frecuencia_horas` (INTEGER) — `NOT NULL DEFAULT 24 CHECK (frecuencia_horas BETWEEN 1 AND 720)`; `retencion_maxima` (INTEGER) — `NOT NULL DEFAULT 15 CHECK (retencion_maxima BETWEEN 1 AND 200)`; `comprimir_gzip` (INTEGER) — `NOT NULL DEFAULT 1`; `ultimo_respaldo_en` (TEXT) — `NOT NULL DEFAULT ''`; `actualizado_en` (TEXT) — `NOT NULL`
 
 ### `arca_config`
 - Origen: `005_arca_y_cobros_digitales.sql`
-- Columnas: `id` (INTEGER), `habilitado` (INTEGER), `ambiente` (TEXT), `cuit_emisor` (TEXT), `razon_social` (TEXT), `punto_venta` (INTEGER), `condicion_iva` (TEXT), `inicio_actividades` (TEXT), `ruta_certificado_pem` (TEXT), `ruta_clave_privada_pem` (TEXT), `emitir_nc_automatica` (INTEGER), `actualizado_en` (TEXT)
+- Columnas (12): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `ambiente` (TEXT) — `NOT NULL DEFAULT 'homologacion' CHECK (ambiente IN ('homologacion', 'produccion'))`; `cuit_emisor` (TEXT) — `NOT NULL DEFAULT ''`; `razon_social` (TEXT) — `NOT NULL DEFAULT ''`; `punto_venta` (INTEGER) — `NOT NULL DEFAULT 1 CHECK (punto_venta BETWEEN 1 AND 99999)`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'monotributo'`; `inicio_actividades` (TEXT) — `NOT NULL DEFAULT ''`; `ruta_certificado_pem` (TEXT) — `NOT NULL DEFAULT ''`; `ruta_clave_privada_pem` (TEXT) — `NOT NULL DEFAULT ''`; `emitir_nc_automatica` (INTEGER) — `NOT NULL DEFAULT 1`; `actualizado_en` (TEXT) — `NOT NULL`
 
 ### `arca_tokens_ta`
 - Origen: `005_arca_y_cobros_digitales.sql`
-- Columnas: `ambiente` (TEXT), `token` (TEXT), `sign` (TEXT), `generado_en` (TEXT), `expira_en` (TEXT)
+- Columnas (5): `ambiente` (TEXT) — `PRIMARY KEY`; `token` (TEXT) — `NOT NULL`; `sign` (TEXT) — `NOT NULL`; `generado_en` (TEXT) — `NOT NULL`; `expira_en` (TEXT) — `NOT NULL`
 
 ### `cobro_digital_config`
 - Origen: `005_arca_y_cobros_digitales.sql`
-- Columnas: `id` (INTEGER), `qr_habilitado` (INTEGER), `proveedor` (TEXT), `alias_cbu` (TEXT), `nombre_comercio_qr` (TEXT), `ciudad_qr` (TEXT), `mp_habilitado` (INTEGER), `mp_pos_external_id` (TEXT), `mp_user_id` (TEXT), `actualizado_en` (TEXT)
+- Columnas (10): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `qr_habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `proveedor` (TEXT) — `NOT NULL DEFAULT 'transferencia_3_0'`; `alias_cbu` (TEXT) — `NOT NULL DEFAULT ''`; `nombre_comercio_qr` (TEXT) — `NOT NULL DEFAULT ''`; `ciudad_qr` (TEXT) — `NOT NULL DEFAULT 'Buenos Aires'`; `mp_habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `mp_pos_external_id` (TEXT) — `NOT NULL DEFAULT ''`; `mp_user_id` (TEXT) — `NOT NULL DEFAULT ''`; `actualizado_en` (TEXT) — `NOT NULL`
 
 ## Índices
 
-| Índice | Tabla | Columnas |
-| --- | --- | --- |
-| `idx_productos_cat` | `productos` | `categoria_id` |
-| `idx_productos_prov` | `productos` | `proveedor_id` |
-| `idx_productos_activo` | `productos` | `activo, favorito` |
-| `idx_codigos_producto` | `producto_codigos_barras` | `producto_id` |
-| `idx_ventas_fecha` | `ventas` | `fecha` |
-| `idx_ventas_turno` | `ventas` | `turno_id` |
-| `idx_ventas_cliente` | `ventas` | `cliente_id` |
-| `idx_venta_items_venta` | `venta_items` | `venta_id` |
-| `idx_venta_pagos_venta` | `venta_pagos` | `venta_id` |
-| `idx_devoluciones_venta` | `devoluciones` | `venta_id` |
-| `idx_devoluciones_turno` | `devoluciones` | `turno_id` |
-| `idx_mov_caja_turno` | `movimientos_caja` | `turno_id` |
-| `idx_mov_stock_producto` | `movimientos_stock` | `producto_id, fecha` |
-| `idx_cliente_mov_cliente` | `cliente_movimientos` | `cliente_id, fecha` |
-| `idx_cola_arca_estado` | `cola_arca` | `estado` |
-| `idx_auditoria_fecha` | `auditoria` | `fecha` |
-| `idx_sesiones_usuario` | `sesiones` | `usuario_id, revocada` |
-| `idx_intentos_login_usuario_fecha` | `intentos_login` | `usuario_nombre, fecha` |
-| `idx_auditoria_accion` | `auditoria` | `accion, fecha` |
-| `idx_historial_precios_prod` | `historial_precios` | `producto_id, fecha` |
-| `idx_historial_precios_fecha` | `historial_precios` | `fecha` |
+| Índice | Tipo | Tabla | Columnas | Migración |
+| --- | --- | --- | --- | --- |
+| `idx_productos_cat` | INDEX | `productos` | `categoria_id` | `001_esquema_inicial.sql` |
+| `idx_productos_prov` | INDEX | `productos` | `proveedor_id` | `001_esquema_inicial.sql` |
+| `idx_productos_activo` | INDEX | `productos` | `activo, favorito` | `001_esquema_inicial.sql` |
+| `idx_codigos_producto` | INDEX | `producto_codigos_barras` | `producto_id` | `001_esquema_inicial.sql` |
+| `idx_ventas_fecha` | INDEX | `ventas` | `fecha` | `001_esquema_inicial.sql` |
+| `idx_ventas_turno` | INDEX | `ventas` | `turno_id` | `001_esquema_inicial.sql` |
+| `idx_ventas_cliente` | INDEX | `ventas` | `cliente_id` | `001_esquema_inicial.sql` |
+| `idx_venta_items_venta` | INDEX | `venta_items` | `venta_id` | `001_esquema_inicial.sql` |
+| `idx_venta_pagos_venta` | INDEX | `venta_pagos` | `venta_id` | `001_esquema_inicial.sql` |
+| `idx_devoluciones_venta` | INDEX | `devoluciones` | `venta_id` | `001_esquema_inicial.sql` |
+| `idx_devoluciones_turno` | INDEX | `devoluciones` | `turno_id` | `001_esquema_inicial.sql` |
+| `idx_mov_caja_turno` | INDEX | `movimientos_caja` | `turno_id` | `001_esquema_inicial.sql` |
+| `idx_mov_stock_producto` | INDEX | `movimientos_stock` | `producto_id, fecha` | `001_esquema_inicial.sql` |
+| `idx_cliente_mov_cliente` | INDEX | `cliente_movimientos` | `cliente_id, fecha` | `001_esquema_inicial.sql` |
+| `idx_cola_arca_estado` | INDEX | `cola_arca` | `estado` | `001_esquema_inicial.sql` |
+| `idx_auditoria_fecha` | INDEX | `auditoria` | `fecha` | `001_esquema_inicial.sql` |
+| `idx_sesiones_usuario` | INDEX | `sesiones` | `usuario_id, revocada` | `002_seguridad_y_sesiones.sql` |
+| `idx_intentos_login_usuario_fecha` | INDEX | `intentos_login` | `usuario_nombre, fecha` | `002_seguridad_y_sesiones.sql` |
+| `idx_auditoria_accion` | INDEX | `auditoria` | `accion, fecha` | `002_seguridad_y_sesiones.sql` |
+| `idx_historial_precios_prod` | INDEX | `historial_precios` | `producto_id, fecha` | `003_catalogo_precios_historial.sql` |
+| `idx_historial_precios_fecha` | INDEX | `historial_precios` | `fecha` | `003_catalogo_precios_historial.sql` |
+
+## Triggers
+
+| Trigger | Momento | Evento | Tabla | Migración |
+| --- | --- | --- | --- | --- |
+| `trg_productos_ai` | AFTER | INSERT | `productos` | `001_esquema_inicial.sql` |
+| `trg_productos_ad` | AFTER | DELETE | `productos` | `001_esquema_inicial.sql` |
+| `trg_productos_au` | AFTER | UPDATE | `productos` | `001_esquema_inicial.sql` |

@@ -5,6 +5,9 @@
   "description": "Mostrador — ArgenPOS Lite: sistema de punto de venta y gestión comercial local-first para comercios minoristas de Argentina.",
   "type": "module",
   "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -35,17 +38,17 @@
     "@tauri-apps/cli": "^2.5.0",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.0",
-    "@types/node": "^26.6.12",
+    "@types/node": "^22.20.8",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",
-    "@vitest/coverage-v8": "^3.1.3",
+    "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9.26.0",
     "eslint-plugin-react-hooks": "^5.2.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "^31.3.0",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.31.1",
     "vite": "^6.3.5",
-    "vitest": "^3.1.3"
+    "vitest": "^4.1.12"
   }
 }

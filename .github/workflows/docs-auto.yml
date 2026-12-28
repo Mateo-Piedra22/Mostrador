@@ -5,28 +5,37 @@ on:
     branches: [main]
     paths:
       - "src-tauri/src/db/sql/**"
+      - "src-tauri/src/db/mod.rs"
       - "src-tauri/src/comandos/**"
       - "src-tauri/src/actualizador/**"
+      - "src-tauri/src/seguridad/permisos.rs"
+      - "src-tauri/src/lib.rs"
       - "scripts/generar-docs.mjs"
       - "package.json"
       - "src-tauri/Cargo.toml"
       - "src-tauri/tauri.conf.json"
+      - "docs/*.md"
 
 permissions:
   contents: read
+
+concurrency:
+  group: docs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verificar-docs:
     name: Verificar que la documentación generada esté al día
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Obtener código fuente
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
 
       - name: Configurar Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
         with:
           node-version: 22
 
-      - name: Verificar docs y versiones sincronizadas
+      - name: Verificar docs, cruce IPC y versiones sincronizadas
         run: node scripts/generar-docs.mjs --check

@@ -11,7 +11,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text", "html"],
-      include: ["src/lib/**", "src/componentes/**"],
+      include: ["src/App.tsx", "src/lib/**", "src/componentes/**"],
     },
   },
 });

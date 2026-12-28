@@ -5,52 +5,181 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      es_borrador:
+        description: "Publicar como borrador (recomendado al lanzar manualmente)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  verificar-frontend:
+    name: Pre-release Frontend (Typecheck, Lint, Tests, Build y Docs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Obtener código fuente
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (Node 24)
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Verificar tipos TypeScript
+        run: pnpm typecheck
+
+      - name: Ejecutar ESLint
+        run: pnpm lint
+
+      - name: Ejecutar pruebas unitarias (Vitest)
+        run: pnpm test
+
+      - name: Compilar frontend de producción
+        run: pnpm build
+
+      - name: Verificar documentación y versiones sincronizadas
+        run: pnpm docs:verificar
+
+  verificar-rust:
+    name: Pre-release Rust (Fmt, Clippy y Tests)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Obtener código fuente
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
+
+      - name: Configurar toolchain Rust estable
+        # Script de acción pineado al commit estable del 2026-12-10; el compilador sigue canal stable.
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cachear dependencias Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 (Node 24)
+        with:
+          workspaces: src-tauri
+
+      - name: Verificar formato (cargo fmt)
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Ejecutar Clippy estricto
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Ejecutar pruebas Rust
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+  verificar-seguridad:
+    name: Pre-release Seguridad (pnpm audit y cargo audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Obtener código fuente
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (Node 24)
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
+        with:
+          node-version: 22
+
+      - name: Auditar dependencias npm/pnpm (bloqueante)
+        run: pnpm audit --audit-level=high
+
+      - name: Instalar cargo-audit precompilado
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11 (composite)
+        with:
+          tool: cargo-audit
+
+      - name: Auditar dependencias Cargo (bloqueante)
+        run: cargo audit --file src-tauri/Cargo.lock
+
   publicar:
     name: Compilar, firmar y publicar release
+    needs: [verificar-frontend, verificar-rust, verificar-seguridad]
     runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
     steps:
       - name: Obtener historial completo
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
         with:
           fetch-depth: 0
 
+      - name: Validar sincronización de versión y tag
+        id: version
+        shell: pwsh
+        run: |
+          $vPkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $vTauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = Get-Content src-tauri/Cargo.toml -Raw
+          if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "No se encontró la versión en src-tauri/Cargo.toml."
+          }
+          $vCargo = $Matches[1]
+          if (-not $vPkg -or $vPkg -ne $vTauri -or $vPkg -ne $vCargo) {
+            throw "Versiones desincronizadas: package.json=$vPkg, tauri.conf.json=$vTauri, Cargo.toml=$vCargo"
+          }
+          $tagEsperado = "v$vPkg"
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_name }}" -ne $tagEsperado) {
+            throw "El tag '${{ github.ref_name }}' no coincide con la versión '$tagEsperado'."
+          }
+          "tag=$tagEsperado" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$vPkg" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Configurar pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (Node 24)
 
       - name: Configurar Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
         with:
           node-version: 22
           cache: pnpm
 
       - name: Configurar toolchain Rust estable
-        uses: dtolnay/rust-toolchain@stable
+        # Script de acción pineado al commit estable del 2026-12-10; el compilador sigue canal stable.
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
 
       - name: Cachear dependencias Cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 (Node 24)
         with:
           workspaces: src-tauri
 
       - name: Instalar dependencias frontend
         run: pnpm install --frozen-lockfile
 
-      - name: Verificar documentación y versiones
-        run: pnpm docs:verificar
-
       - name: Generar notas de versión en español (git-cliff)
         id: notas
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1 (composite)
         with:
           config: cliff.toml
           args: --latest --strip header
 
       - name: Compilar instalador Windows NSIS y publicar latest.json
-        uses: tauri-apps/tauri-action@v0
+        # En push de tag se publica directamente solo tras aprobar los 3 jobs de verificación
+        # para mantener operativo el endpoint latest.json del actualizador; en ejecución manual
+        # se respeta inputs.es_borrador (borrador por defecto).
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1 (Node 24)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -59,9 +188,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Mostrador v__VERSION__"
           releaseBody: ${{ steps.notas.outputs.content }}
-          releaseDraft: false
+          releaseDraft: ${{ github.event_name == 'workflow_dispatch' && inputs.es_borrador == true }}
           prerelease: false
           updaterJsonPreferNsis: true
+          args: -- --locked
 
       - name: Generar y subir SHA256SUMS.txt al release
         shell: pwsh
@@ -79,4 +209,4 @@ jobs:
             "$hash  $($f.Name)"
           }
           $lineas | Set-Content -Path "SHA256SUMS.txt" -Encoding utf8NoBOM
-          gh release upload "${{ github.ref_name }}" SHA256SUMS.txt --clobber
+          gh release upload "${{ steps.version.outputs.tag }}" SHA256SUMS.txt --clobber

@@ -6,7 +6,7 @@ Repositorio oficial: **`https://github.com/Mateo-Piedra22/Mostrador`**
 
 ---
 
-## 1. Secretos de firma (ya configurados en GitHub)
+## 1. Secretos de firma (configurados en GitHub)
 
 Las claves **minisign** se generan **una sola vez** fuera del repositorio:
 ```powershell
@@ -33,10 +33,12 @@ https://github.com/Mateo-Piedra22/Mostrador/releases/latest/download/latest.json
    - `package.json`
    - `src-tauri/Cargo.toml`
    - `src-tauri/tauri.conf.json`
-2. Regenerá documentación si hubo cambios SQL o IPC y verificá todo localmente:
+2. Regenerá documentación si hubo cambios SQL o IPC y verificá todos los gates localmente:
    ```powershell
    pnpm docs:generar
    pnpm verificar:todo
+   pnpm audit --audit-level=high
+   cargo audit --file src-tauri/Cargo.lock   # opcional local; obligatorio en CI
    ```
 3. Commiteá y creá el tag anotado con prefijo `v`:
    ```powershell
@@ -45,11 +47,10 @@ https://github.com/Mateo-Piedra22/Mostrador/releases/latest/download/latest.json
    git tag -a v0.5.0 -m "Mostrador v0.5.0"
    git push origin main --tags
    ```
-4. GitHub Actions automáticamente:
-   - Verifica `pnpm docs:verificar`.
-   - Genera las notas de versión en español con `git-cliff` (`cliff.toml`).
-   - Compila el instalador Windows NSIS en `windows-latest`, lo firma con minisign y publica el Release junto con `latest.json`.
-   - Calcula y adjunta **`SHA256SUMS.txt`** con los hashes SHA-256 de `.exe` y `.sig`.
+4. El workflow `release.yml` (actions pineadas por SHA en Node 24, `permissions: contents: read` por defecto) ejecuta:
+   - **Job `verificar` obligatorio**: `typecheck`, `lint`, `test`, `build`, `docs:verificar`, `pnpm audit --audit-level=high` (bloqueante), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked` y `cargo audit --file src-tauri/Cargo.lock` (bloqueante).
+   - Validación de coincidencia `tag == v<version>` en `package.json`, `Cargo.toml` y `tauri.conf.json`.
+   - **Job `publicar`** (`contents: write` aislado): notas en español con `git-cliff` (`cliff.toml` con URLs absolutas a GitHub), compilación Windows NSIS firmada con minisign, publicación del Release (o borrador si se dispara vía `workflow_dispatch` con `es_borrador: true`) y subida de `latest.json` + **`SHA256SUMS.txt`**.
 
 ---
 

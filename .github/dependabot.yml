@@ -5,11 +5,18 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     groups:
       minor-y-patch:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Diferido temporalmente: PR #13 rompe ESLint con 14 errores react-hooks/refs.
+      - dependency-name: "eslint-plugin-react-hooks"
+        versions: [">= 7.0.0"]
     labels:
       - "dependencias"
       - "frontend"
@@ -21,11 +28,21 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     groups:
       minor-y-patch:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Diferido temporalmente: PR #7 rompe compilación Rust (E0061/E0432).
+      - dependency-name: "argon2"
+        versions: [">= 0.6.0"]
+      # Diferido temporalmente: PR #5 rompe compilación Rust (E0432 getrandom).
+      - dependency-name: "rand"
+        versions: [">= 0.9.0"]
     labels:
       - "dependencias"
       - "rust"
@@ -37,6 +54,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       minor-y-patch:
         update-types:

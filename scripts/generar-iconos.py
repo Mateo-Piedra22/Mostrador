@@ -121,18 +121,7 @@ def chunk_png(tipo: bytes, datos: bytes) -> bytes:
 
 
 def guardar_png(ruta: Path, tam: int) -> bytes:
-    rgba = renderizar_rgba(tam)
-    crudo = bytearray()
-    stride = tam * 4
-    for y in range(tam):
-        crudo.append(0)  # filtro None
-        inicio = y * stride
-        crudo.extend(rgba[inicio:inicio + stride])
-    ihdr = struct.pack(">IIBBBBB", tam, tam, 8, 6, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n"
-    png += chunk_png(b"IHDR", ihdr)
-    png += chunk_png(b"IDAT", zlib.compress(bytes(crudo), level=9))
-    png += chunk_png(b"IEND", b"")
+    png = renderizar_png_memoria(tam)
     ruta.write_bytes(png)
     return png
 

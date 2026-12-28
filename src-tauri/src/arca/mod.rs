@@ -153,4 +153,54 @@ mod tests {
         assert!(qr.contains("54071500.00"));
         assert!(qr.len() > 40);
     }
+
+    #[test]
+    fn bloquea_procesar_cola_arca_en_produccion_sin_fabricar_cae() {
+        let bd = BaseDatos::en_memoria().unwrap();
+        bd.con_conexion(|conn| {
+            guardar_config_arca(
+                conn,
+                &ConfigArca {
+                    habilitado: true,
+                    ambiente: "produccion".to_string(),
+                    cuit_emisor: "20-11111111-2".to_string(),
+                    razon_social: "Mostrador Prod".to_string(),
+                    punto_venta: 1,
+                    condicion_iva: "monotributo".to_string(),
+                    inicio_actividades: "2025-01-01".to_string(),
+                    certificado_cargado: false,
+                    clave_cargada: false,
+                    emitir_nc_automatica: true,
+                },
+            )?;
+            conn.execute(
+                "INSERT INTO ventas (fecha, subtotal_centavos, total_centavos, costo_total_centavos, iva_centavos, anulada)
+                 VALUES ('2026-12-28 10:00:00', 25000, 25000, 15000, 0, 0)",
+                [],
+            )?;
+            let vid = conn.last_insert_rowid();
+            let _cola_id = encolar_venta_arca(conn, vid)?;
+
+            // Sin certificados: debe rechazar sin emitir CAE ficticio
+            let err_sin = procesar_cola_arca(conn).unwrap_err();
+            assert!(err_sin.to_string().contains("producción"));
+
+            // Incluso con certificado y clave cargados: debe seguir rechazando hasta Fase 10
+            conn.execute(
+                "UPDATE arca_config SET ruta_certificado_pem = 'C:/fake/cert.pem', ruta_clave_privada_pem = 'C:/fake/key.pem' WHERE id = 1",
+                [],
+            )?;
+            let err_con = procesar_cola_arca(conn).unwrap_err();
+            assert!(err_con.to_string().contains("producción"));
+            assert!(err_con.to_string().contains("Fase 10"));
+
+            let cola = listar_cola_arca(conn, 10)?;
+            assert_eq!(cola.len(), 1);
+            assert_eq!(cola[0].estado, "pendiente");
+            assert!(cola[0].cae.is_empty());
+            assert!(cola[0].numero_comprobante.is_none());
+            Ok(())
+        })
+        .unwrap();
+    }
 }

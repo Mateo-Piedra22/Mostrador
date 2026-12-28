@@ -429,12 +429,15 @@ pub fn listar_cola_arca(
     Ok(out)
 }
 
-/// Procesa los comprobantes pendientes en homologación local determinista (o informa si falta config en producción).
+/// Procesa los comprobantes pendientes únicamente en simulación local de homologación.
+///
+/// La emisión fiscal real en ambiente `produccion` (WSAA CMS/PKCS#7 + WSFEv1 HTTPS)
+/// está bloqueada hasta la Fase 10 para impedir la generación de CAE ficticios.
 pub fn procesar_cola_arca(conn: &Connection) -> Result<usize, ErrorMostrador> {
     let cfg = obtener_config_arca(conn)?;
-    if cfg.ambiente == "produccion" && (!cfg.certificado_cargado || !cfg.clave_cargada) {
+    if cfg.ambiente == "produccion" {
         return Err(ErrorMostrador::Validacion(
-            "Para emitir en producción cargá primero el certificado X.509 y la clave privada."
+            "La emisión fiscal real en ambiente de producción todavía no está habilitada (prevista para la Fase 10: WSAA CMS/PKCS#7 y WSFEv1 HTTPS). El procesamiento actual funciona únicamente como simulación local de homologación."
                 .to_string(),
         ));
     }

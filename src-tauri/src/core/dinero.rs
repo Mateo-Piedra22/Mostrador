@@ -330,7 +330,7 @@ pub fn formatear_centavos_es(centavos: Centavos, simbolo: &str) -> String {
     salida.push_str(simbolo);
     let len = digitos.len();
     for (i, ch) in digitos.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             salida.push('.');
         }
         salida.push(ch);

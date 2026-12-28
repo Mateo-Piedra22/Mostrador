@@ -3,8 +3,8 @@
 ¡Gracias por contribuir a **Mostrador (ArgenPOS Lite Local)**!
 
 ## Requisitos del entorno
-- **Node.js** `>= 22` y **pnpm** `11.x`
-- **Rust** `>= 1.80` con componentes `rustfmt` y `clippy`
+- **Node.js** `>= 22` (`jsdom 31.x` requiere `>= 22.22.2`, `>= 24.15.0` o `>= 26.0.0`) y **pnpm** `11.x`
+- **Rust** `>= 1.89` (`rust-version` en `src-tauri/Cargo.toml`) con `rustfmt`, `clippy` y, recomendado, `cargo-audit`
 - **Git** `>= 2.40`
 - **Python 3** *(opcional, solo para regenerar iconos PNG/ICO con `pnpm iconos:generar`)*
 
@@ -15,7 +15,10 @@
 2. **Aritmética monetaria exacta**: prohibido usar floats para dinero, cantidades o porcentajes. Usar siempre `Centavos`, `Milesimas` y `PuntosBase` con paridad entre `src-tauri/src/core/` y `src/lib/`.
 3. **Cero `unwrap()` / `expect()` / `panic!`** en código Rust de producción y `unsafe_code = "forbid"`.
 4. **Sin secretos en Git**: nunca commitear `*.key`, `*.pem`, `.env*`, certificados fiscales ni bases de datos reales.
-5. **Documentación sincronizada**: ante cualquier cambio en `src-tauri/src/db/sql/*.sql` o comandos `#[tauri::command]`, ejecutá `pnpm docs:generar` e incluí los archivos actualizados en el PR.
+5. **Documentación sincronizada**: ante cualquier cambio en `src-tauri/src/db/sql/*.sql`, `src-tauri/src/lib.rs` o comandos `#[tauri::command]`, ejecutá `pnpm docs:generar` e incluí los archivos actualizados en el PR.
+6. **Honestidad documental**: nunca marcar como completa o de producción una funcionalidad simulada, parcial o sin pruebas verificables.
+
+*(El prototipo histórico Blood se retiró de `main` y se conserva en el tag anotado `archive/blood-prototype`.)*
 
 ---
 
@@ -46,9 +49,11 @@ pnpm exec tauri dev
 
 # 3. Antes de abrir Pull Request, verificar TODOS los gates:
 pnpm verificar:todo
+pnpm audit --audit-level=high
+cargo audit --file src-tauri/Cargo.lock   # si tenés cargo-audit instalado
 ```
 
-`pnpm verificar:todo` ejecuta en secuencia: `typecheck`, `lint`, `test` (Vitest), `build`, `docs:verificar`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test`.
+`pnpm verificar:todo` ejecuta en secuencia: `typecheck`, `lint` (incluye `scripts/**/*.mjs`), `test` (Vitest), `build`, `docs:verificar`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test`.
 
 ---
 
