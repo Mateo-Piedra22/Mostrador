@@ -2,20 +2,28 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Comandos declarados**: 127
-- **Comandos registrados en `src-tauri/src/lib.rs`**: 127
+- **Comandos declarados**: 135
+- **Comandos registrados en `src-tauri/src/lib.rs`**: 135
 
 | Comando | Tipo | Registrado | Permiso / Auth | Origen | Descripción |
 | --- | --- | :---: | --- | --- | --- |
 | `obtener_config_arca` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Obtiene la configuración ARCA (nunca retorna la clave privada). |
 | `guardar_config_arca` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Guarda la configuración ARCA validando el CUIT emisor (Módulo 11). |
-| `cargar_credencial_arca` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Carga y valida el certificado X.509 PEM y/o la clave privada PEM en `<data_dir>/certificados/`. |
+| `cargar_credencial_arca` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Carga y valida el certificado X.509 PEM (extrayendo `subject`/vencimiento real) o la clave privada PEM (cifrada con DPAPI en `secretos/`). |
 | `listar_cola_arca` | Sync | Sí | `sales.view` | `src-tauri/src/comandos/arca.rs` | Lista los comprobantes recientes en la cola outbox offline `cola_arca`. |
 | `encolar_venta_arca` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Encola una venta existente para facturación electrónica ARCA. |
-| `procesar_cola_arca` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Procesa los comprobantes pendientes en `cola_arca`. |
-| `obtener_config_cobro_digital` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Obtiene la configuración de cobros digitales (QR interoperable y Mercado Pago). |
-| `guardar_config_cobro_digital` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Guarda la configuración de cobros digitales. |
-| `generar_qr_cobro` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Genera un payload QR interoperable EMVCo con CRC-16/CCITT-FALSE exacto. |
+| `procesar_cola_arca` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Procesa los comprobantes pendientes en `cola_arca` usando WSAA + WSFEv1 real (HTTPS/SOAP). |
+| `reintentar_item_arca` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/arca.rs` | Fuerza el reintento inmediato de un comprobante puntual en `cola_arca` (`config.manage` o `pos.sell`). |
+| `obtener_config_cobro_digital` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Obtiene la configuración de cobros digitales (sin exponer tokens secretos). |
+| `guardar_config_cobro_digital` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Guarda la configuración de cobros digitales validando CUIT y CBU/CVU doble DV BCRA. |
+| `generar_qr_cobro` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Genera un QR interoperable Transferencias 3.0 EMVCo junto con su geometría SVG local. |
+| `guardar_token_mercadopago` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Guarda el Access Token de Mercado Pago cifrado con DPAPI (`config.manage`). |
+| `eliminar_token_mercadopago` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Elimina el Access Token cifrado de Mercado Pago (`config.manage`). |
+| `crear_orden_mercadopago_qr` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Crea una orden QR dinámica real en Mercado Pago Orders (`pos.sell`). |
+| `crear_intencion_mercadopago_point` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Crea una intención de cobro real en terminal Mercado Pago Point (`pos.sell`). |
+| `consultar_estado_cobro_digital` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/arca.rs` | Consulta el estado real de un cobro digital (`pos.sell` o `sales.view`). |
+| `cancelar_cobro_digital` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/arca.rs` | Cancela un cobro digital (`pos.sell` o `sales.void`). |
+| `listar_cobros_digitales` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/arca.rs` | Lista los últimos cobros digitales (`sales.view` o `pos.sell`). |
 | `listar_categorias` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/catalogo.rs` | Lista categorías de productos (habilitado para `catalog.view` y `pos.sell`). |
 | `guardar_categoria` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una categoría. |
 | `listar_unidades` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista unidades de medida. |

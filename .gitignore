@@ -21,6 +21,10 @@ src-tauri/gen/schemas/
 *.rpm
 *.sig
 
+# Reportes y artefactos de Playwright
+test-results/
+playwright-report/
+
 # Datos locales y bases de datos reales
 data/
 *.db

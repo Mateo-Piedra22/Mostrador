@@ -3,40 +3,46 @@
 Todas las modificaciones notables de este proyecto se documentan en este archivo (generado automáticamente con `git-cliff` en cada release).
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Versionado Semántico](https://semver.org/lang/es/).
 
-## [Sin publicar] — Fase 6 (Saneamiento, seguridad base y honestidad documental)
+## [Sin publicar] — Preparado para `v0.5.0` (Fases 6–10)
+
+> El bump numérico de versión `0.5.0` en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` (más `pnpm docs:generar`) se ejecuta al cerrar el release.
+> Las integraciones externas (**ARCA WSAA/WSFEv1**, **Transferencias 3.0 EMVCo**, **Mercado Pago Orders/Point**) y la impresión USB física (**`winspool.drv`**) están implementadas en código y verificadas mediante pruebas automatizadas (`TransporteMock`); requieren validación final con credenciales y hardware reales de cada comercio.
+
+### ✨ Funcionalidades (Fases 7–10)
+- **fase-10 (ARCA real, pure-Rust):** Migración `008_arca_y_mercadopago_real.sql` (`cobros_digitales` y columnas de reintento/RG 5616/certificado/MP); transporte HTTPS `reqwest 0.13.5` + `rustls 0.23.49` (TLS verificado, timeouts `15s`/`30s`, `TransporteMock` en tests); parser/constructor `quick-xml 0.42.0`; firma real **CMS/PKCS#7 `SignedData` SHA-256 + RSA** (`cms 0.3.0-rc.2`, `rsa 0.10.0`, `x509-cert 0.3.2`, PKCS#8 y PKCS#1); cache cifrado de TA con `alreadyAuthenticated`; WSFEv1 completo (`FECompUltimoAutorizado`, `FEParamGetCondicionIvaReceptor`, `FECAESolicitar`, **`CondicionIVAReceptorId` RG 5616**, **`AlicIva[]`**, **`CbtesAsoc[]`**, **RG 5614**, backoff exponencial `1m–6h`, worker automático opcional y `reintentar_item_arca`); cero CAE ficticio en homologación o producción.
+- **fase-10 (QR local y cobros digitales):** Generación local `qrcode 0.15.0` (`{ size, rects }`) sin CDN y componente `<CodigoQr />` SVG declarativo blanco/negro apto para escáner en Papel y Obsidiana; Transferencias 3.0 EMVCo (`ar.com.coelsa`, ASCII sin acentos/`ñ`, CUIT Módulo 11 + CBU/CVU doble DV BCRA, CRC-16/CCITT-FALSE); Mercado Pago Orders QR dinámico y Point `payment-intents` con polling cada `3s`, cancelación e historial (`ModalCobroDigital.tsx`, `PanelArcaCobros.tsx`, integración en `PanelPos.tsx`, `PanelVentas.tsx` y `ComprobanteImprimible.tsx`).
+- **fase-10 (Frontend):** Code-splitting `React.lazy` + `<Suspense fallback={<Skeleton />}>` en los 10 paneles secundarios (`dist/assets/index-*.js` de `606,23 kB` a `399,58 kB`, `0` warnings de chunk `> 500 kB`) y alerta operativa por vencimiento de certificado ARCA (`cert_arca_vence_dias <= 30`).
+- **fase-9:** `obtener_alertas_operativas`, `buscar_rapido_global` (`Ctrl+K` con RBAC), `exportar_diagnostico_soporte` sin secretos, gate estático `scripts/verificar-ui.mjs` en CI, suite Playwright E2E con `axe-core` (11 vistas Papel/Obsidiana, `break-ui` 1.005 productos, `@media print`) y `coverage.thresholds` en `vitest.config.ts`.
+- **fase-8:** Migración `007`, `perfil_comercio` completo, `winspool.drv` RAW Unicode (`BE-14`), comprobantes RG 1415 `X` / Ticket de cambio / Reporte `Z` con `@page` `58/80/A4`, imágenes **WebP** locales sin EXIF, generador automático de SKU (5 modos), import/export CSV (`es-AR`, anti *formula injection*), scheduler automático de respaldos `.sqlite.gz` + `.imagenes.zip` + restauración atómica (`BE-15`), `producto_series`, `es_turno_dia_anterior` y lotes/alertas en compras.
+- **fase-7:** Rediseño *Operate* completo (biblioteca `src/componentes/ui/`, `Sonner`, `DialogoConfirmacion`, `Ctrl+K`, drawer móvil, arranque directo en POS), multirubro real (8 flags `mod_*`), POS rápido (`F1–F12`, fold `1366×768` y `1024×768`), escáner HID serial con beep Web Audio, FTS5 sanitizado, Ley 25.326 (exportación/anonimización de clientes) y SSOT `fixtures/vectores_paridad.json`.
+
+### 🐛 Correcciones
+- **fase-9:** Corrección de redondeo en `aplicarBpsHalfUp` (`src/lib/dinero.ts`) para `bps < 0` (`450000 @ -500 → -$225,00`), fold POS en `1024×768`, violaciones `axe-core` (`aria-required-children`/`parent`, `label-content-name-mismatch`, `Tabs.tsx` `aria-controls`) y visualización completa de pestaña `Avanzado`.
+- **fase-10:** Tests nuevos `CodigoQr.test.tsx` (5/5) y actualización de `PanelArcaCobros.test.tsx` (3/3) y `PanelVentas.test.tsx` (6/6, estado fiscal + modal QR).
 
 ### 🔒 Seguridad
-- **fase-6:** Actualización de dependencias frontend (`vitest ^4.1.12`, `@vitest/coverage-v8 ^4.1.12`, `jsdom ^31.3.0`, `@types/node ^22.20.8`) cerrando las **9 vulnerabilidades** reportadas por `pnpm audit` (2 críticas RCE en `tinypool`, 1 alta DoS en `parse5`, 6 moderadas).
-- **fase-6:** Actualización de `rusqlite 0.44.0` / `libsqlite3-sys 0.41.0` (SQLite bundled `3.55.0`, MSRV `1.89`) para cerrar `RUSTSEC-2026-0459` (`CVE-2026-119375`).
-- **fase-6:** Bloqueo explícito de `ambiente == "produccion"` en `procesar_cola_arca`: la simulación local de homologación nunca fabrica CAEs en producción (implementación real WSAA/WSFEv1 en Fase 10).
-- **fase-6:** `ci.yml` y `release.yml` endurecidos: Node 24, actions pineadas por SHA, `pnpm audit --audit-level=high` y `cargo audit --file src-tauri/Cargo.lock` bloqueantes (sin `|| true` ni `continue-on-error`), `permissions` mínimas, `concurrency`, `timeout-minutes`, job `verificar` previo a publicar y `--locked` en Cargo.
+- **fase-10:** Almacén de secretos **DPAPI `CurrentUser`** en Windows (`src-tauri/src/arca/secretos.rs`, `CREATE_NO_WINDOW`, env vars sin `unsafe`) para clave privada ARCA, tokens TA y Access Token de Mercado Pago (SQLite solo almacena `'dpapi'`).
+- **fase-10:** Actualización a `rsa 0.10.0` (cierra **`RUSTSEC-2023-0071`**).
+- **fase-7/8:** Token CSPRNG single-use para supervisor (`BE-04`), RBAC de mínimo privilegio por comando (`BE-06`), `costo_centavos: Option<i64>` (`BE-07`/`BE-08`), cierre ciego real (`BE-09`), reglas ESLint prohibiendo `dangerouslySetInnerHTML` y `.toFixed()` en `src/componentes/`.
+- **fase-6:** Actualización de dependencias frontend (`vitest ^4.1.12`, `@vitest/coverage-v8 ^4.1.12`, `jsdom ^31.3.0`, `@types/node ^22.20.8`) cerrando **9 vulnerabilidades** de `pnpm audit`; actualización `rusqlite 0.44.0` / SQLite `3.55.0` cerrando **`RUSTSEC-2026-0459`**; CI/CD Node 24 pineado por SHA con `pnpm audit` y `cargo audit` bloqueantes (sin `|| true` ni `continue-on-error`).
 
 ### 📚 Documentación y mantenimiento
-- **fase-6:** Evolución de `scripts/generar-docs.mjs` (columnas de `ALTER TABLE`, triggers FTS5, índices únicos, constraints, cruce 1:1 con `generate_handler![]` y permisos RBAC por comando).
-- **fase-6:** Archivo de `legacy/blood-prototype/` bajo el tag Git anotado `archive/blood-prototype` y retiro de `main`.
-- **fase-6:** Documentación (`README.md`, `PRODUCT.md`, `ARCHITECTURE.md`, `DESIGN.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/GUIA_USUARIO.md`, `docs/LANZAMIENTOS.md`, `tasks/{plan,todo}.md`) alineada al estado real `v0.4.0` e incorporación de `docs/MATRIZ_CUMPLIMIENTO_NORMAS.md` y el Plan Maestro Fases 6–10.
-- **fase-6:** `package.json` con `engines.node >= 22.0.0`; `eslint.config.js` incluye `scripts/**/*.mjs`; `vitest.config.ts` incluye `src/App.tsx` en cobertura; `cliff.toml` con URLs absolutas a GitHub y soporte de `breaking`.
+- **fase-10:** Higiene `.gitignore` (`test-results/`, `playwright-report/`); documentación completa actualizada al estado real `v0.5.0` (`README.md`, `PRODUCT.md`, `ARCHITECTURE.md`, `DESIGN.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/GUIA_USUARIO.md`, `docs/LANZAMIENTOS.md`, `docs/MATRIZ_CUMPLIMIENTO_NORMAS.md`, `tasks/{plan,todo}.md`).
+- **fase-6:** Evolución de `scripts/generar-docs.mjs` (`ALTER TABLE`, triggers FTS5, cruce `generate_handler![]`, RBAC), archivo de `legacy/blood-prototype/` en tag `archive/blood-prototype`, `cliff.toml` con URLs absolutas y `engines.node >= 22.0.0`.
 
 ## [0.4.0] — 2026-12-27
 
-> **Nota de transparencia (auditoría Fase 6):** En `v0.4.0`, la capa ARCA/AFIP funciona únicamente como **simulación local de homologación** (sin firma CMS/PKCS#7 ni comunicación HTTPS/SOAP real), los cobros QR/Mercado Pago son preliminares/estáticos, los respaldos `.sqlite.gz` son manuales (sin scheduler ni restauración todavía) y los 8 flags multirubro aún no adaptan dinámicamente la interfaz.
+> **Nota histórica (auditoría Fase 6):** En `v0.4.0`, la capa ARCA/AFIP funcionaba únicamente como simulación local de homologación (sin firma CMS/PKCS#7 ni comunicación HTTPS/SOAP real), los cobros QR/Mercado Pago eran preliminares, los respaldos `.sqlite.gz` eran manuales y los 8 flags multirubro no adaptaban la interfaz. Estas brechas quedaron resueltas en Fases 6–10 (`v0.5.0`).
 
 ### 🔒 Seguridad
 - **fase-1:** Autenticación local con **Argon2id** (salt CSPRNG), tokens de sesión de 256 bits almacenados solo como SHA-256 y comparación en tiempo constante.
-- **fase-1:** Rate-limiting y bloqueo temporal tras intentos fallidos consecutivos, revocación automática de sesiones al cambiar PIN/rol o desactivar usuarios, y protección anti-auto-lockout del último Administrador.
-- **fase-1:** Matriz dinámica de 25 permisos granulares por rol (`admin`, `supervisor`, `cajero` y roles personalizados) y estructura de autorización puntual por PIN de supervisor.
-- **fase-1:** Auditoría inmutable con actor, rol, entidad y detalle en acciones sensibles.
+- **fase-1:** Rate-limiting y bloqueo temporal, revocación automática de sesiones y protección anti-auto-lockout del último Administrador.
+- **fase-1:** Matriz dinámica de 25 permisos granulares por rol y auditoría inmutable.
 
 ### ✨ Funcionalidades
-- **fase-5:** Base de datos y UI preliminar ARCA/AFIP (`arca/{certificados,wsaa,wsfe,cobros_digitales}.rs`) con migración SQL `005_arca_y_cobros_digitales.sql` (`arca_config`, `arca_tokens_ta`, `cobro_digital_config`).
-- **fase-5:** Validación y resguardo local de certificados X.509/claves PEM fuera del repositorio, constructor/parser WSAA (sin envío HTTP aún), cola outbox offline `cola_arca` con **simulación local de homologación** y generador preliminar de QR fiscal y payload EMVCo/configuración estática Mercado Pago (`PanelArcaCobros`).
-- **fase-4:** Motor térmico ESC/POS (`impresion/escpos.rs`) con codificación PC858/CP850, anchos 58mm/80mm, TCP 9100, intento Spooler Windows (reemplazo nativo USB RAW pendiente en Fase 8), apertura de cajón `ESC p` y QR nativo `GS ( k`.
-- **fase-4:** Generador vectorial SVG de etiquetas EAN-13 y Code 128B (`impresion/etiquetas.rs`, `PanelImpresionEtiquetas`).
-- **fase-4:** Reporte P&L en centavos (Ventas netas − CMV neto − Gastos operativos), ranking ABC de rotación, conteo de alertas, valorización de inventario (`reportes/pnl.rs`, `PanelReportes`) y respaldos manuales comprimidos `.sqlite.gz` (`reportes/respaldos.rs`).
-- **fase-4:** Estilos base responsive y `@media print` inicial (sin regla `@page` aún).
-- **fase-3:** Catálogo dinámico (`catalogo/{auxiliares,productos,precios,balanza,compras}.rs`) con migración SQL `003_catalogo_precios_historial.sql` (`historial_precios` y `balanza_config`).
-- **fase-3:** Base de categorías, unidades de medida, alícuotas IVA ARCA, listas de precios, productos, promociones, kardex, aumento masivo con vista previa e historial inmutable, parser EAN-13 (`20–29`), interceptor USB HID global (`useEscanerHidGlobal`) y compras multi-ítem con proveedores (`PanelCompras`).
-- **fase-2:** Core transaccional ACID en Rust (`transacciones/{medios_pago,carritos,caja,clientes,ventas,devoluciones,presupuestos}.rs`) con carritos/esperas persistidos en SQLite, pagos N-mixtos, devoluciones prorrateadas (`FIN-01`/`02`/`03`), turnos de caja por billetes ARS, cuenta corriente bidireccional (`FIN-08`) y presupuestos con vencimiento real (`FIN-09`).
-- **fase-2:** Pantallas operativas iniciales (`PanelPos`, `PanelVentas`, `PanelCaja`, `PanelClientes`, `PanelPresupuestos`).
-- **fase-1:** Pantalla de ingreso (`PantallaLogin`), diálogo nativo de supervisor (`ModalSupervisor`) y panel de seguridad en 4 pestañas (`PanelSeguridad`).
-- **fase-0:** Fundación en Tauri v2 (Rust) + SQLite WAL + React 19 + TypeScript + Vite, migrador desde `mostrador.json` (prototipo Blood v1–v7), identidad visual (`assets/logo-mostrador.svg`), temas Papel/Obsidiana, actualizador firmado (`tauri-plugin-updater`) y CI/CD base.
+- **fase-5:** Base de datos y UI preliminar ARCA/AFIP con migración SQL `005_arca_y_cobros_digitales.sql`.
+- **fase-4:** Motor térmico ESC/POS PC858 TCP 9100, etiquetas SVG EAN-13/Code 128B, reporte P&L ABC y respaldos manuales `.sqlite.gz`.
+- **fase-3:** Catálogo dinámico con migración `003_catalogo_precios_historial.sql`, balanzas EAN-13, interceptor USB HID y compras multi-ítem.
+- **fase-2:** Core transaccional ACID, carritos/esperas, pagos N-mixtos, devoluciones prorrateadas, caja ARS, cta. cte. y presupuestos.
+- **fase-1:** Pantalla de ingreso (`PantallaLogin`), `ModalSupervisor` y `PanelSeguridad`.
+- **fase-0:** Fundación en Tauri v2 + SQLite WAL + React 19 + TypeScript + Vite, migrador Blood v1–v7 y actualizador firmado.

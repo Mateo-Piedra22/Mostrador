@@ -345,7 +345,7 @@ fn exportar_diagnostico_soporte_no_filtra_secretos_ni_hashes() {
     assert!(diag.nombre_archivo.ends_with(".json"));
     let parsed: serde_json::Value = serde_json::from_str(&diag.contenido_json).unwrap();
     assert_eq!(parsed["version_app"], "0.4.0");
-    assert_eq!(parsed["version_esquema"], 7);
+    assert_eq!(parsed["version_esquema"], 8);
     assert_eq!(parsed["integridad_ok"], true);
     assert!(parsed["alertas_operativas"].is_object());
     assert!(parsed["respaldos"].is_object());

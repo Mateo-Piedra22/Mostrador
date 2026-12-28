@@ -5,88 +5,102 @@
 ```text
 Mostrador/
 ├── assets/                   # Isotipo SVG maestro (logo-mostrador.svg)
-├── docs/                     # Guía de usuario, matriz de normas, lanzamientos y docs generados
-├── fixtures/                 # Fixture anonimizado del prototipo Blood (v7, usado en tests)
-├── scripts/                  # Generador de iconos PNG/ICO y docs/COMANDOS_IPC + ESQUEMA_BD
-├── src/                      # Frontend React 19 + TypeScript estricto + Vite
-│   ├── componentes/          # Vistas operativas, login, modal supervisor y tests Vitest
-│   ├── estilos/              # Tokens Papel/Obsidiana, layout base y @media print
-│   └── lib/                  # Dinero/validación en paridad con Rust y wrappers IPC tipados
-└── src-tauri/                # Backend nativo Tauri v2 (Rust edition 2021)
-    ├── capabilities/         # Permisos mínimos concedidos a la ventana
+├── docs/                     # Guía de usuario, matriz normativa, lanzamientos y docs generados
+├── fixtures/                 # Fixture Blood v7 y vectores_paridad.json (SSOT Rust/TS)
+├── scripts/                  # generar-iconos.py, generar-docs.mjs y verificar-ui.mjs
+├── src/                      # Frontend React 19 + TypeScript estricto + Vite (code-splitting lazy)
+│   ├── componentes/          # Paneles operativos (lazy), comprobantes/ y biblioteca ui/
+│   ├── estilos/              # tokens.css (Papel/Obsidiana), base.css e impresion.css (@page)
+│   ├── lib/                  # dinero, validacion, ipc, arca, perfil, sesion, escanerHid
+│   └── test-utils/           # Mock IPC para Vitest
+├── tests/e2e/                # Playwright E2E (visual, responsive, break-ui, @media print, axe-core)
+└── src-tauri/                # Backend nativo Tauri v2 (Rust edition 2021, unsafe_code = "forbid")
+    ├── capabilities/         # Permisos mínimos de ventana
     └── src/
         ├── actualizador/     # Verificación e instalación firmada con checkpoint WAL
-        ├── arca/             # Certificados PEM, simulación homologación y base WSAA/WSFEv1/EMVCo
-        ├── catalogo/         # Auxiliares, productos, precios/promos, balanzas y compras
-        ├── comandos/         # Superficie #[tauri::command]
-        ├── core/             # Dinero exacto (i64/i128), fechas locales y validaciones
-        ├── db/               # SQLite WAL, migraciones 001–005, semilla y migrador legacy
-        ├── impresion/        # Motor ESC/POS PC858 y etiquetas SVG EAN-13 / Code 128B
-        ├── reportes/         # Reporte P&L, ranking ABC y respaldos manuales .sqlite.gz
-        ├── seguridad/        # Argon2id, sesiones CSPRNG, permisos y auditoría
-        └── transacciones/    # Carritos, caja, clientes, ventas, devoluciones y presupuestos
+        ├── arca/             # DPAPI secretos, certificados X.509, qr_matriz, transporte, wsaa, wsfe, cobros_digitales, mercadopago
+        ├── catalogo/         # Auxiliares, FTS5, productos, variantes/lotes/series, WebP, CSV, balanzas, compras
+        ├── comandos/         # Superficie #[tauri::command] con RBAC por comando
+        ├── core/             # Dinero exacto (i64/i128), fechas locales AR y validaciones SSOT
+        ├── db/               # SQLite WAL, migraciones 001–008, perfil_comercio y migrador legacy idempotente
+        ├── impresion/        # ESC/POS PC858, winspool.drv RAW Unicode, comprobante.rs y etiquetas.rs
+        ├── reportes/         # P&L, ranking ABC, diagnóstico soporte y respaldos/restauración .sqlite.gz
+        ├── seguridad/        # Argon2id, sesiones CSPRNG, token supervisor single-use, RBAC y auditoría
+        └── transacciones/    # Carritos, caja/Reporte Z, clientes (Ley 25.326), ventas, devoluciones y presupuestos
 ```
 
-> **Prototipo histórico:** `legacy/blood-prototype/` fue retirado de `main` en Fase 6 y se conserva íntegro en el tag Git anotado **`archive/blood-prototype`** (apuntando al commit `bad3619`).
+> **Prototipo histórico:** `legacy/blood-prototype/` fue retirado de `main` en Fase 6 y se conserva en el tag Git anotado **`archive/blood-prototype`** (`bad3619`).
 
 ---
 
-## Flujo de una venta atómica (ACID)
+## Flujo de una venta y emisión/cobro digital
 
 ```mermaid
 flowchart LR
-    POS["POS Frontend\n(USB HID / Balanza / Manual)"] --> IPC["confirmar_venta\n(exigir_permiso: pos.sell)"]
-    IPC --> TX["Transacción SQLite ACID"]
-    TX --> STK["Descuenta stock +\nregistra kardex"]
-    TX --> PAG["Guarda pagos N-mixtos\n+ impacto en caja"]
+    POS["POS Frontend (React.lazy)\nF1–F12 · Escáner HID serial"] --> IPC["confirmar_venta\n(exigir_permiso: pos.sell)"]
+    IPC --> TX["Transacción SQLite ACID (WAL)"]
+    TX --> STK["Descuenta stock + lotes FEFO\n+ registra kardex"]
+    TX --> PAG["Guarda pagos N-mixtos\n+ ajuste medio + caja"]
     TX --> CTA["Actualiza cta. cte.\nsi hay tramo fiado"]
-    TX --> ARCA["Encola en cola_arca\n(solo homologación hoy)"]
+    TX --> ARCA["Encola en cola_arca\n(worker opcional si emision_automatica)"]
     TX --> AUD["Auditoría inmutable\n(actor, rol, entidad)"]
-    TX --> COMMIT["COMMIT + limpia carrito activo"]
+    ARCA --> WSAA["WSAA CMS/PKCS#7 (rsa 0.10)\ncache TA en DPAPI"]
+    WSAA --> WSFE["WSFEv1 SOAP (quick-xml + rustls)\nRG 5616 / 5614 / QR v1"]
 ```
 
 ---
 
-## Aritmética monetaria y fiscal exacta
+## Aritmética monetaria y paridad SSOT
 
-Regla arquitectónica del proyecto (con migración pendiente de formularios heredados en Fase 7):
 - **`Centavos(i64)`**: importes monetarios (`$ 1.245,50` → `124550`).
 - **`Milesimas(i64)`**: cantidades enteras o fraccionables (`1,500 kg` → `1500`).
 - **`PuntosBase(u32)`**: porcentajes y alícuotas (`10,5% IVA` → `1050`, `21%` → `2100`, `100%` → `10000`).
-- **Cálculos intermedios en `i128`** con redondeo *half-up*.
-- **Paridad cliente/servidor**: `src/lib/dinero.ts` y `src/lib/validacion.ts` reflejan `src-tauri/src/core/dinero.rs` y `validacion.rs`. *(Vectores JSON compartidos planificados en Fase 9.)*
+- **Cálculos intermedios en `i128`** con redondeo *half-up* simétrico (incluye ajustes negativos `bps < 0`, ej. `450000 @ -500 → -22500`).
+- **Paridad garantizada**: `src-tauri/src/core/{dinero,validacion}.rs` y `src/lib/{dinero,validacion}.ts` comparten vectores en `fixtures/vectores_paridad.json`.
 
 ---
 
-## Invariantes financieros (objetivo y deuda abierta en `v0.4.0`)
+## Invariantes financieros (`FIN-01..FIN-09`)
 
-| Código | Garantía esperada | Estado real `v0.4.0` |
-| --- | --- | --- |
-| **`FIN-01`** | Una devolución en efectivo inserta un único registro `movimientos_caja(tipo='devolucion')`. | Implementado en turno abierto; falta rechazar/gestionar reembolso efectivo sin turno (`BE-10`, Fase 8). |
-| **`FIN-02`** | `anular_venta` rechaza cualquier ticket con devoluciones previas. | Implementado; falta vincular anulación con `cola_arca` (Fase 10). |
-| **`FIN-03`** | Devoluciones parciales prorratean descuentos/recargos/IVA. | Implementado en backend; falta validar `venta_item_id` duplicados (`BE-10`) y UI de cantidad parcial (`FE-19`). |
-| **`FIN-08`** | Anulación de pagos de clientes enlaza por `referencia_id` exacto. | Implementado. |
-| **`FIN-09`** | Vigencia de presupuestos sobre timestamps completos (`YYYY-MM-DD HH:MM`). | Implementado; falta impedir reapertura de presupuestos ya convertidos (Fase 8). |
+| Código | Garantía verificada |
+| --- | --- |
+| **`FIN-01`** | Devolución en efectivo registra un único `movimientos_caja(tipo='devolucion')` dentro de turno abierto. |
+| **`FIN-02`** | `anular_venta` rechaza ventas con devoluciones previas. |
+| **`FIN-03`** | Devoluciones parciales prorratean descuentos, recargos e IVA por alícuota mixta sin `venta_item_id` duplicados. |
+| **`FIN-08`** | Anulación de pagos de clientes enlaza por `referencia_id` exacto. |
+| **`FIN-09`** | Vigencia de presupuestos sobre timestamps locales AR (`YYYY-MM-DD HH:MM`) sin reapertura de convertidos. |
 
 ---
 
-## Persistencia SQLite WAL y deuda técnica conocida
+## Persistencia SQLite WAL (esquema v8)
 
-- **Ubicación**: `%LOCALAPPDATA%\Mostrador\mostrador.sqlite` (sobrescribible con `MOSTRADOR_DATA_DIR`), evitando bloqueos de OneDrive. *(Fallback relativo `"data"` a eliminar en Fase 8.)*
+- **Ubicación**: `%LOCALAPPDATA%\Mostrador\mostrador.sqlite` (sobrescribible con `MOSTRADOR_DATA_DIR`).
 - **Pragmas**: `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`.
-- **Dependencia**: `rusqlite 0.44.0` (`libsqlite3-sys 0.41.0`, SQLite bundled `3.55.0`) actualizado en Fase 6 para cerrar `RUSTSEC-2026-0459` (`CVE-2026-119375`).
-- **Migraciones embebidas e idempotentes**:
+- **Dependencia**: `rusqlite 0.44.0` (`libsqlite3-sys 0.41.0`, SQLite bundled `3.55.0`).
+- **Migraciones `001–008`**:
   1. `001_esquema_inicial.sql` — Núcleo multirubro, FTS5, ventas, caja, compras y `cola_arca`.
-  2. `002_seguridad_y_sesiones.sql` — Sesiones hash SHA-256, revocación y auditoría con entidad.
+  2. `002_seguridad_y_sesiones.sql` — Sesiones SHA-256, revocación y auditoría.
   3. `003_catalogo_precios_historial.sql` — `historial_precios` y `balanza_config`.
   4. `004_impresion_y_respaldos.sql` — `impresora_config` y `respaldo_config`.
   5. `005_arca_y_cobros_digitales.sql` — `arca_config`, `arca_tokens_ta` y `cobro_digital_config`.
-- **Deuda técnica registrada (Fases 7–10)**:
-  - **FTS5**: los triggers indexan `productos_fts`, pero las búsquedas actuales usan `LIKE '%q%'` (conexión real en Fase 8).
-  - **Multirubro**: los 8 flags `mod_*` se almacenan en `perfil_comercio`, pero ni frontend ni comandos operativos los evalúan aún (Fases 7–8).
-  - **ARCA / Cobros**: sin firma CMS/PKCS#7 ni cliente HTTP/SOAP todavía; `produccion` bloqueada en Fase 6; implementación real en Fase 10.
-  - **Impresión USB Windows**: TCP 9100 funciona; `enviar_spooler_windows` usa PowerShell sobre recurso compartido y falla con USB locales sin compartir (reemplazo por `winspool.drv` en Fase 8).
-  - **Respaldos**: coexisten `backups/*.db` y `respaldos/*.sqlite.gz`; solo copia manual, sin scheduler ni restauración (Fase 8).
-  - **Cierre y actualizaciones**: checkpoint WAL limpio (`PRAGMA wal_checkpoint(TRUNCATE)`) antes de salir o reiniciar por actualización.
+  6. `006` / `007` — Ampliaciones de `perfil_comercio`, `producto_series`, SKU configurable, respaldo automático y seguridad/dominio. *(Ver detalle exacto en [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md).)*
+  7. `008_arca_y_mercadopago_real.sql` — Tabla `cobros_digitales` y columnas de reintento/RG 5616/certificado/Mercado Pago en `arca_config`, `cola_arca` y `cobro_digital_config` (sin almacenar tokens ni claves privadas en texto plano).
+
+---
+
+## Integración ARCA y Cobros Digitales (Rust puro, cero OpenSSL C)
+
+- **Crates de Fase 10**: `reqwest 0.13.5` (`rustls-no-provider`, `blocking`, `json`), `rustls 0.23.49` (`ring`, `std`, `tls12`), `quick-xml 0.42.0`, `qrcode 0.15.0`, `cms 0.3.0-rc.2`, `rsa 0.10.0` (cierra `RUSTSEC-2023-0071`), `x509-cert 0.3.2`, `der 0.8.3`, `pkcs8 0.11.0`, `spki 0.8.1`, `const-oid 0.10.3`, `signature 3.0.0`, `sha2 0.11.3` (`sha2_11`).
+- **Secretos (`arca/secretos.rs`)**: cifrado **DPAPI `CurrentUser`** en Windows (vía env vars y `CREATE_NO_WINDOW`, sin `unsafe`) para `arca_privada.key`, `arca_ta_token_*`, `arca_ta_sign_*` y `mp_access_token`. En SQLite solo figura el marcador `'dpapi'`.
+- **Transporte inyectable (`arca/transporte.rs`)**: `TransporteHttp` con `TransporteReqwest` (solo `https://`, TLS verificado, timeouts `15s`/`30s`) y `TransporteMock` en `#[cfg(test)]`.
+- **WSAA / WSFEv1 (`arca/wsaa.rs`, `arca/wsfe.rs`)**: TRA escapado con `quick-xml`, firma CMS/PKCS#7 SHA-256 + RSA (PKCS#8 y PKCS#1), cache TA (margen 5 min) y manejo de `alreadyAuthenticated`, `FECompUltimoAutorizado`, `FEParamGetCondicionIvaReceptor` cacheado, `FECAESolicitar` con `CondicionIVAReceptorId`, `AlicIva[]`, `CbtesAsoc[]`, backoff exponencial (`1m/5m/15m/1h/6h`), QR fiscal v1 (`arca.gob.ar/fe/qr/`) y cero CAE fabricado en homologación o producción.
+- **QR local y cobros (`arca/qr_matriz.rs`, `arca/cobros_digitales.rs`, `arca/mercadopago.rs`)**: run-length horizontal `{ size, rects }` generado localmente con `qrcode`; Transferencias 3.0 EMVCo (`ar.com.coelsa`, ASCII sin acentos/`ñ`, CUIT Módulo 11, CBU/CVU 22 dígitos doble DV BCRA, CRC-16/CCITT-FALSE); Mercado Pago Orders QR y Point con polling y cancelación.
+
+---
+
+## Frontend y code-splitting
+
+- **Carga diferida**: `src/App.tsx` usa `React.lazy` + `<Suspense fallback={<Skeleton />}>` para los 10 paneles secundarios (`dist/assets/index-*.js` bajó de `606,23 kB` a **`399,58 kB`** gzip `119,12 kB`, con `0` warnings de chunk `> 500 kB`).
+- **Impresión local**: `@page` nombrados en `src/estilos/impresion.css` (`58 mm`, `80 mm`, `A4`) y `<CodigoQr />` SVG declarativo en `ComprobanteImprimible.tsx`.
 
 Referencia autogenerada: [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md) y [docs/COMANDOS_IPC.md](docs/COMANDOS_IPC.md).

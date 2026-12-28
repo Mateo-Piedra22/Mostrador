@@ -6,8 +6,10 @@ import {
 } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { BadgeEstado } from "./ui/BadgeEstado";
+import { CodigoQr, type GeometriaQr } from "./ui/CodigoQr";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { TablaDatos } from "./ui/TablaDatos";
+import { listarColaArca, reintentarItemArca, type ItemColaArca } from "../lib/arca";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
@@ -29,7 +31,8 @@ import {
 
 /** Historial de ventas con filtros, impresión 58/80/A4, ticket de cambio, anulación y devoluciones. */
 export function PanelVentas() {
-  const { perfil } = usePerfil();
+  const { perfil, moduloActivo } = usePerfil();
+  const arcaActiva = moduloActivo("mod_arca_fiscal");
   const { puede } = useSesion();
   const puedeAnular = puede("sales.void");
   const puedeDevolver = puede("sales.return");
@@ -50,26 +53,30 @@ export function PanelVentas() {
   const [ventaAAnular, setVentaAAnular] = useState<VentaDetalle | null>(null);
   const [anulando, setAnulando] = useState(false);
   const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
+  const [colaArca, setColaArca] = useState<ItemColaArca[]>([]);
+  const [qrVenta, setQrVenta] = useState<{ payload: string; geo: GeometriaQr } | null>(null);
   const [anchoComp, setAnchoComp] = useState<AnchoComprobante>(perfil.ancho_ticket);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
     try {
-      const [vs, ds, mps] = await Promise.all([
+      const [vs, ds, mps, cola] = await Promise.all([
         listarVentas(),
         listarDevoluciones(),
         listarMediosPago(true),
+        arcaActiva ? listarColaArca(100).catch(() => []) : Promise.resolve([]),
       ]);
       setVentas(vs);
       setDevoluciones(ds);
       setMedios(mps);
+      setColaArca(cola);
     } catch (err) {
       setAviso({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cargar el historial de ventas."),
       });
     }
-  }, []);
+  }, [arcaActiva]);
 
   useEffect(() => {
     void cargar();
@@ -317,6 +324,61 @@ export function PanelVentas() {
                   <span>Anular venta</span>
                 </button>
               )}
+              {arcaActiva &&
+                (() => {
+                  const itemFiscal = colaArca.find((it) => it.venta_id === detalle.id);
+                  if (!itemFiscal) return null;
+                  return (
+                    <>
+                      <BadgeEstado
+                        tono={
+                          itemFiscal.estado === "emitido"
+                            ? "ok"
+                            : itemFiscal.estado === "error"
+                              ? "err"
+                              : "warn"
+                        }
+                      >
+                        Fiscal: {itemFiscal.estado}
+                      </BadgeEstado>
+                      {itemFiscal.estado !== "emitido" && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            void reintentarItemArca(itemFiscal.id)
+                              .then(() => {
+                                setAviso({ tipo: "ok", texto: "Comprobante fiscal reenviado." });
+                                return cargar();
+                              })
+                              .catch((err) =>
+                                setAviso({
+                                  tipo: "err",
+                                  texto: extraerMensajeError(err, "No se pudo reintentar la emisión."),
+                                }),
+                              )
+                          }
+                        >
+                          Reintentar
+                        </button>
+                      )}
+                      {itemFiscal.qr_geometria && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            setQrVenta({
+                              payload: itemFiscal.qr_payload,
+                              geo: itemFiscal.qr_geometria as GeometriaQr,
+                            })
+                          }
+                        >
+                          Ver QR
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
             </div>
           </div>
 
@@ -505,6 +567,26 @@ export function PanelVentas() {
             : undefined
         }
       />
+
+      {qrVenta && (
+        <dialog open className="modal" aria-label="Código QR fiscal" style={{ position: "fixed", inset: 0, margin: "auto" }}>
+          <div className="modal-head">
+            <h2>Código QR fiscal</h2>
+            <button type="button" className="btn btn-sm" onClick={() => setQrVenta(null)}>
+              Cerrar
+            </button>
+          </div>
+          <div className="modal-body" style={{ display: "flex", justifyContent: "center" }}>
+            <CodigoQr
+              geometria={qrVenta.geo}
+              payload={qrVenta.payload}
+              tamanoPx={220}
+              ariaLabel="Código QR fiscal de la venta"
+              mostrarAcciones
+            />
+          </div>
+        </dialog>
+      )}
 
       <DialogoConfirmacion
         abierto={ventaAAnular !== null}

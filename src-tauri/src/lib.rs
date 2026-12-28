@@ -63,6 +63,45 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(900));
                 }
             });
+            let handle_arca = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                loop {
+                    if let Some(bd_state) = handle_arca.try_state::<BaseDatos>() {
+                        let dir = bd_state.dir_datos().to_path_buf();
+                        let activo = bd_state
+                            .con_conexion(|conn| {
+                                let mod_a: i64 = conn
+                                    .query_row(
+                                        "SELECT mod_arca_fiscal FROM perfil_comercio WHERE id = 1",
+                                        [],
+                                        |r| r.get(0),
+                                    )
+                                    .unwrap_or(0);
+                                let cfg_a = crate::arca::wsfe::obtener_config_arca(conn)?;
+                                Ok(mod_a != 0 && cfg_a.habilitado && cfg_a.emision_automatica)
+                            })
+                            .unwrap_or(false);
+                        if activo {
+                            if let Ok(transporte) =
+                                crate::arca::transporte::TransporteReqwest::nuevo()
+                            {
+                                if let Err(err) = bd_state.con_conexion(|conn| {
+                                    crate::arca::wsfe::procesar_cola_arca_con_transporte(
+                                        conn,
+                                        &dir,
+                                        &transporte,
+                                        None,
+                                    )
+                                }) {
+                                    eprintln!("Advertencia en worker ARCA automático: {err}");
+                                }
+                            }
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(120));
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -188,9 +227,17 @@ pub fn run() {
             comandos::arca::listar_cola_arca,
             comandos::arca::encolar_venta_arca,
             comandos::arca::procesar_cola_arca,
+            comandos::arca::reintentar_item_arca,
             comandos::arca::obtener_config_cobro_digital,
             comandos::arca::guardar_config_cobro_digital,
             comandos::arca::generar_qr_cobro,
+            comandos::arca::guardar_token_mercadopago,
+            comandos::arca::eliminar_token_mercadopago,
+            comandos::arca::crear_orden_mercadopago_qr,
+            comandos::arca::crear_intencion_mercadopago_point,
+            comandos::arca::consultar_estado_cobro_digital,
+            comandos::arca::cancelar_cobro_digital,
+            comandos::arca::listar_cobros_digitales,
             actualizador::verificar_actualizacion,
             actualizador::instalar_actualizacion,
         ])

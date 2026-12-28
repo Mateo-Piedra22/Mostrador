@@ -8,7 +8,15 @@ import { ModalSupervisor } from "./ModalSupervisor";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { Combobox } from "./ui/Combobox";
 import { EmptyState } from "./ui/EmptyState";
+import { ModalCobroDigital } from "./ui/ModalCobroDigital";
 import { MoneyInput } from "./ui/MoneyInput";
+import {
+  crearIntencionMercadopagoPoint,
+  crearOrdenMercadopagoQr,
+  generarQrCobro,
+  type CobroDigital,
+  type GeometriaQr,
+} from "../lib/arca";
 import {
   guardarProducto,
   listarCategorias,
@@ -100,6 +108,13 @@ export function PanelPos() {
   const [modalSupAbierto, setModalSupAbierto] = useState(false);
   const [ultimaVenta, setUltimaVenta] = useState<DatosComprobante | null>(null);
   const [modalCompAbierto, setModalCompAbierto] = useState(false);
+  const [cobroModal, setCobroModal] = useState<{
+    titulo: string;
+    monto: number;
+    payload: string;
+    geo: GeometriaQr | null;
+    cobro: CobroDigital | null;
+  } | null>(null);
   const [lineaFlashId, setLineaFlashId] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const thumbsPedidosRef = useRef<Set<string>>(new Set());
@@ -1021,6 +1036,66 @@ export function PanelPos() {
                   Completar resto
                 </button>
               )}
+              {totalNeto > 0 &&
+                tramos.some((t) => /qr|mp|mercado|point|transfer/i.test(t.codigo)) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      const tramo = tramos.find((t) =>
+                        /qr|mp|mercado|point|transfer/i.test(t.codigo),
+                      );
+                      if (!tramo) return;
+                      const monto =
+                        tramos.length === 1
+                          ? totalNeto
+                          : (parsearCentavosEs(tramo.montoTexto) ?? totalNeto);
+                      const ref = `POS-${Date.now()}`;
+                      try {
+                        if (tramo.codigo.includes("point")) {
+                          const cobro = await crearIntencionMercadopagoPoint({
+                            monto_centavos: monto,
+                            referencia: ref,
+                            descripcion: "Venta en mostrador",
+                          });
+                          setCobroModal({
+                            titulo: "Cobro con Mercado Pago Point",
+                            monto,
+                            payload: cobro.qr_payload,
+                            geo: cobro.qr_geometria,
+                            cobro,
+                          });
+                        } else if (tramo.codigo.includes("mercado") || tramo.codigo.includes("mp")) {
+                          const cobro = await crearOrdenMercadopagoQr({
+                            monto_centavos: monto,
+                            referencia: ref,
+                            descripcion: "Venta en mostrador",
+                          });
+                          setCobroModal({
+                            titulo: "Cobro con Mercado Pago QR",
+                            monto,
+                            payload: cobro.qr_payload,
+                            geo: cobro.qr_geometria,
+                            cobro,
+                          });
+                        } else {
+                          const qr = await generarQrCobro(monto, ref);
+                          setCobroModal({
+                            titulo: "Cobro con QR Transferencias 3.0",
+                            monto,
+                            payload: qr.payload,
+                            geo: qr.qr_geometria,
+                            cobro: null,
+                          });
+                        }
+                      } catch (err) {
+                        toast.error(extraerMensajeError(err, "No se pudo generar el cobro digital."));
+                      }
+                    }}
+                  >
+                    Generar cobro
+                  </button>
+                )}
             </div>
           </div>
 
@@ -1236,6 +1311,16 @@ export function PanelPos() {
           </div>
         </form>
       </dialog>
+
+      <ModalCobroDigital
+        abierto={cobroModal !== null}
+        titulo={cobroModal?.titulo ?? "Cobro digital"}
+        montoCentavos={cobroModal?.monto ?? 0}
+        payload={cobroModal?.payload ?? ""}
+        geometria={cobroModal?.geo ?? null}
+        cobroInicial={cobroModal?.cobro ?? null}
+        onCerrar={() => setCobroModal(null)}
+      />
 
       <ModalSupervisor
         abierto={modalSupAbierto}

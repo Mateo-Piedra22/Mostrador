@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PanelVentas } from "./PanelVentas";
+import { ProveedorPerfil, MODULOS_DEFAULT } from "../lib/ContextoPerfil";
 import { ProveedorSesion } from "../lib/ContextoSesion";
 import type {
   DevolucionResumen,
@@ -355,5 +356,82 @@ describe("PanelVentas (pruebas reales con mock IPC y RBAC)", () => {
         },
       },
     ]);
+  });
+
+  it("muestra estado fiscal en venta, permite reintentar y abre/cierra modal de QR", async () => {
+    const mock = instalarMockTauri(
+      {
+        listar_ventas: () => [VENTA_RESUMEN_BASE],
+        listar_devoluciones: () => [],
+        listar_medios_pago: () => MEDIOS_BASE,
+        obtener_venta_detalle: () => crearDetalle(true),
+        listar_cola_arca: () => [
+          {
+            id: 15,
+            venta_id: 42,
+            devolucion_id: null,
+            tipo_comprobante: 6,
+            punto_venta: 1,
+            numero_comprobante: 12,
+            estado: "error",
+            cae: "",
+            cae_vencimiento: "",
+            qr_payload: "https://www.arca.gob.ar/fe/qr/?p=eyJ2ZXIiOjF9",
+            error_ultimo: "Timeout WSFE",
+            intentos: 1,
+            creado_en: "2026-12-28 10:01",
+            qr_geometria: {
+              size: 21,
+              rects: [{ x: 0, y: 0, w: 7, h: 1 }],
+            },
+          },
+        ],
+        reintentar_item_arca: () => ({
+          id: 15,
+          venta_id: 42,
+          devolucion_id: null,
+          tipo_comprobante: 6,
+          punto_venta: 1,
+          numero_comprobante: 12,
+          estado: "pendiente",
+          cae: "",
+          cae_vencimiento: "",
+          qr_payload: "https://www.arca.gob.ar/fe/qr/?p=eyJ2ZXIiOjF9",
+          error_ultimo: "",
+          intentos: 2,
+          creado_en: "2026-12-28 10:01",
+          qr_geometria: {
+            size: 21,
+            rects: [{ x: 0, y: 0, w: 7, h: 1 }],
+          },
+        }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorPerfil modulosIniciales={{ ...MODULOS_DEFAULT, mod_arca_fiscal: true }}>
+        <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+          <PanelVentas />
+        </ProveedorSesion>
+      </ProveedorPerfil>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Ver$/i }));
+    expect(await screen.findByText(/Fiscal: error/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Ver QR$/i }));
+    const dialogoQr = await screen.findByRole("dialog", { name: /Código QR fiscal/i });
+    expect(within(dialogoQr).getByRole("img", { name: /Código QR fiscal de la venta/i })).toBeInTheDocument();
+    fireEvent.click(within(dialogoQr).getByRole("button", { name: /^Cerrar$/i }));
+    expect(screen.queryByRole("dialog", { name: /Código QR fiscal/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Reintentar$/i }));
+    await waitFor(() => {
+      expect(mock.llamadasDe("reintentar_item_arca")).toEqual([
+        { comando: "reintentar_item_arca", args: { token: "token-mock-prueba", id: 15 } },
+      ]);
+      expect(screen.getByRole("status")).toHaveTextContent(/Comprobante fiscal reenviado/i);
+    });
   });
 });

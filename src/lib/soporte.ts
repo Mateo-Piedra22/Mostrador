@@ -20,6 +20,7 @@ export interface AlertasOperativas {
   lotes_vencidos: number;
   respaldo_atrasado_horas: number | null;
   comprobantes_arca_error: number;
+  cert_arca_vence_dias?: number | null | undefined;
 }
 
 export interface ResultadosBusquedaGlobal {
@@ -43,6 +44,7 @@ const ALERTAS_PREVIEW: AlertasOperativas = {
   lotes_vencidos: 0,
   respaldo_atrasado_horas: null,
   comprobantes_arca_error: 0,
+  cert_arca_vence_dias: null,
 };
 
 /** Normaliza texto para búsqueda insensible a mayúsculas y tildes. */

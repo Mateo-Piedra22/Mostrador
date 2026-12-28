@@ -261,8 +261,8 @@ export async function instalarMockTauriEnPagina(
         subtitulo: "Punto de venta",
         rubro_activo: modulos.rubro_activo,
         razon_social: "Los Andes S.R.L.",
-        cuit: "30-71122334-9",
-        condicion_iva: "Responsable Inscripto",
+        cuit: "30-71122334-3",
+        condicion_iva: "IVA Responsable Inscripto",
         ingresos_brutos: "901-123456-7",
         inicio_actividades: "01/03/2020",
         direccion: "Av. San Martín 1234, Mendoza",
@@ -474,6 +474,7 @@ export async function instalarMockTauriEnPagina(
               lotes_vencidos: esWorst ? 1 : 0,
               respaldo_atrasado_horas: esWorst ? 48 : null,
               comprobantes_arca_error: esWorst ? 2 : 0,
+              cert_arca_vence_dias: esWorst ? 12 : null,
             };
           case "buscar_rapido_global": {
             const q = String(args.q ?? "").toLowerCase();
@@ -594,11 +595,166 @@ export async function instalarMockTauriEnPagina(
               aria_label: "Código de barras 7790895000997",
             };
           case "obtener_config_arca":
-            return { habilitado: false, ambiente: "homologacion", cuit_emisor: "", razon_social: "Los Andes S.R.L.", punto_venta: 1, condicion_iva: "responsable_inscripto", inicio_actividades: "2020-03-01", certificado_cargado: false, clave_cargada: false, emitir_nc_automatica: true };
+            return {
+              habilitado: false,
+              ambiente: "homologacion",
+              cuit_emisor: "",
+              razon_social: "Los Andes S.R.L.",
+              punto_venta: 1,
+              condicion_iva: "responsable_inscripto",
+              inicio_actividades: "2020-03-01",
+              certificado_cargado: false,
+              clave_cargada: false,
+              emitir_nc_automatica: true,
+              emision_automatica: false,
+              cert_vencimiento: esWorst ? "2027-01-09" : "",
+              cert_subject: esWorst ? "CN=Los Andes S.R.L., SERIALNUMBER=CUIT 30711223349" : "",
+            };
           case "listar_cola_arca":
-            return [{ id: 1, venta_id: 101, devolucion_id: null, tipo_comprobante: 6, punto_venta: 1, numero_comprobante: null, estado: esWorst ? "error" : "pendiente", cae: "", cae_vencimiento: "", qr_payload: "", error_ultimo: esWorst ? "Error simulado de conexión en homologación." : "", intentos: esWorst ? 3 : 0, creado_en: "2026-12-28 09:40" }];
+            return [
+              {
+                id: 1,
+                venta_id: 101,
+                devolucion_id: null,
+                tipo_comprobante: 6,
+                punto_venta: 1,
+                numero_comprobante: null,
+                estado: esWorst ? "error" : "pendiente",
+                cae: "",
+                cae_vencimiento: "",
+                qr_payload: "",
+                error_ultimo: esWorst ? "Error simulado de conexión en homologación." : "",
+                intentos: esWorst ? 3 : 0,
+                creado_en: "2026-12-28 09:40",
+                proximo_reintento_en: esWorst ? "2026-12-28 10:40" : null,
+                condicion_iva_receptor_id: 5,
+                doc_tipo: 99,
+                doc_nro: "0",
+                cbte_asoc_tipo: null,
+                cbte_asoc_pto_vta: null,
+                cbte_asoc_nro: null,
+                observaciones_json: "[]",
+                qr_geometria: null,
+              },
+            ];
+          case "reintentar_item_arca":
+            return {
+              id: Number(args.id ?? 1),
+              venta_id: 101,
+              devolucion_id: null,
+              tipo_comprobante: 6,
+              punto_venta: 1,
+              numero_comprobante: null,
+              estado: "pendiente",
+              cae: "",
+              cae_vencimiento: "",
+              qr_payload: "",
+              error_ultimo: "",
+              intentos: 1,
+              creado_en: "2026-12-28 09:40",
+              proximo_reintento_en: null,
+              condicion_iva_receptor_id: 5,
+              doc_tipo: 99,
+              doc_nro: "0",
+              cbte_asoc_tipo: null,
+              cbte_asoc_pto_vta: null,
+              cbte_asoc_nro: null,
+              observaciones_json: "[]",
+              qr_geometria: null,
+            };
           case "obtener_config_cobro_digital":
-            return { qr_habilitado: true, proveedor: "transferencia_3_0", alias_cbu: "almacen.andes.mp", nombre_comercio_qr: "Almacén Los Andes", ciudad_qr: "Mendoza", mp_habilitado: false, mp_pos_external_id: "", mp_user_id: "" };
+            return {
+              qr_habilitado: true,
+              proveedor: "transferencia_3_0",
+              alias_cbu: "almacen.andes.mp",
+              nombre_comercio_qr: "Almacén Los Andes",
+              ciudad_qr: "Mendoza",
+              mp_habilitado: false,
+              mp_pos_external_id: "",
+              mp_user_id: "",
+              cuit_comercio: "30-71122334-3",
+              cbu_cvu: "0000003100012345678902",
+              mcc: "5411",
+              mp_point_device_id: "",
+              mp_sandbox: true,
+              mp_token_configurado: false,
+            };
+          case "guardar_token_mercadopago":
+            return {
+              qr_habilitado: true,
+              proveedor: "mercadopago_qr",
+              alias_cbu: "almacen.andes.mp",
+              nombre_comercio_qr: "Almacén Los Andes",
+              ciudad_qr: "Mendoza",
+              mp_habilitado: true,
+              mp_pos_external_id: "CAJA01",
+              mp_user_id: "12345678",
+              cuit_comercio: "30-71122334-3",
+              cbu_cvu: "0000003100012345678902",
+              mcc: "5411",
+              mp_point_device_id: "",
+              mp_sandbox: true,
+              mp_token_configurado: true,
+            };
+          case "eliminar_token_mercadopago":
+            return {
+              qr_habilitado: true,
+              proveedor: "transferencia_3_0",
+              alias_cbu: "almacen.andes.mp",
+              nombre_comercio_qr: "Almacén Los Andes",
+              ciudad_qr: "Mendoza",
+              mp_habilitado: false,
+              mp_pos_external_id: "",
+              mp_user_id: "",
+              cuit_comercio: "30-71122334-3",
+              cbu_cvu: "0000003100012345678902",
+              mcc: "5411",
+              mp_point_device_id: "",
+              mp_sandbox: true,
+              mp_token_configurado: false,
+            };
+          case "generar_qr_cobro":
+            return {
+              payload: "0002010102125204541153030325802AR5917ALMACEN LOS ANDES6007MENDOZA6304ABCD",
+              qr_geometria: {
+                size: 21,
+                rects: [
+                  { x: 0, y: 0, w: 7, h: 1 },
+                  { x: 0, y: 6, w: 7, h: 1 },
+                  { x: 14, y: 0, w: 7, h: 1 },
+                  { x: 2, y: 2, w: 3, h: 3 },
+                ],
+              },
+            };
+          case "listar_cobros_digitales":
+            return [];
+          case "crear_orden_mercadopago_qr":
+          case "crear_intencion_mercadopago_point":
+          case "consultar_estado_cobro_digital":
+          case "cancelar_cobro_digital":
+            return {
+              id: Number(args.cobro_id ?? 1),
+              proveedor: cmd === "crear_intencion_mercadopago_point" ? "mercadopago_point" : "mercadopago_qr",
+              external_reference: String(args.referencia ?? "MOSTRADOR-E2E-1"),
+              order_id: "ORD-E2E-1",
+              venta_id: args.venta_id ? Number(args.venta_id) : null,
+              monto_centavos: Number(args.monto_centavos ?? 450000),
+              estado: cmd === "cancelar_cobro_digital" ? "cancelado" : "pendiente",
+              qr_payload: "0002010102125204541153030325802AR6304ABCD",
+              qr_geometria: {
+                size: 21,
+                rects: [
+                  { x: 0, y: 0, w: 7, h: 1 },
+                  { x: 14, y: 0, w: 7, h: 1 },
+                  { x: 2, y: 2, w: 3, h: 3 },
+                ],
+              },
+              intentos: 1,
+              ultimo_error: "",
+              expira_en: "2026-12-28T11:30:00-03:00",
+              creado_en: "2026-12-28T11:00:00-03:00",
+              actualizado_en: "2026-12-28T11:00:00-03:00",
+            };
           case "obtener_config_seguridad":
             return { seguridad_activa: true, sesion_ttl_min: 480, max_intentos_login: 5, bloqueo_login_min: 5 };
           case "listar_catalogo_permisos":

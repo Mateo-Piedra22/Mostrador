@@ -2,12 +2,12 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Tablas totales**: 52
-- **Columnas totales (incluye `ALTER TABLE`)**: 472
-- **Constraints de tabla / FTS5**: 58
-- **Índices explícitos**: 23 (0 `UNIQUE`)
+- **Tablas totales**: 53
+- **Columnas totales (incluye `ALTER TABLE`)**: 505
+- **Constraints de tabla / FTS5**: 59
+- **Índices explícitos**: 25 (0 `UNIQUE`)
 - **Triggers**: 3
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`
 
 ## Tablas
 
@@ -198,7 +198,7 @@
 
 ### `cola_arca`
 - Origen: `001_esquema_inicial.sql`
-- Columnas (15): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER); `devolucion_id` (INTEGER); `tipo_comprobante` (INTEGER) — `NOT NULL`; `punto_venta` (INTEGER) — `NOT NULL`; `numero_comprobante` (INTEGER); `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente'`; `cae` (TEXT) — `NOT NULL DEFAULT ''`; `cae_vencimiento` (TEXT) — `NOT NULL DEFAULT ''`; `qr_payload` (TEXT) — `NOT NULL DEFAULT ''`; `payload_json` (TEXT) — `NOT NULL`; `error_ultimo` (TEXT) — `NOT NULL DEFAULT ''`; `intentos` (INTEGER) — `NOT NULL DEFAULT 0`; `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`
+- Columnas (23): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER); `devolucion_id` (INTEGER); `tipo_comprobante` (INTEGER) — `NOT NULL`; `punto_venta` (INTEGER) — `NOT NULL`; `numero_comprobante` (INTEGER); `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente'`; `cae` (TEXT) — `NOT NULL DEFAULT ''`; `cae_vencimiento` (TEXT) — `NOT NULL DEFAULT ''`; `qr_payload` (TEXT) — `NOT NULL DEFAULT ''`; `payload_json` (TEXT) — `NOT NULL`; `error_ultimo` (TEXT) — `NOT NULL DEFAULT ''`; `intentos` (INTEGER) — `NOT NULL DEFAULT 0`; `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`; `proximo_reintento_en` (TEXT) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `condicion_iva_receptor_id` (INTEGER) — `NOT NULL DEFAULT 5` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `doc_tipo` (INTEGER) — `NOT NULL DEFAULT 99` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `doc_nro` (TEXT) — `NOT NULL DEFAULT '0'` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_tipo` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_pto_vta` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_nro` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `observaciones_json` (TEXT) — `NOT NULL DEFAULT '[]'` *(agregada en `008_arca_y_mercadopago_real.sql`)*
 - Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL`; `FOREIGN KEY (devolucion_id) REFERENCES devoluciones(id) ON DELETE SET NULL`
 
 ### `auditoria`
@@ -225,7 +225,7 @@
 
 ### `arca_config`
 - Origen: `005_arca_y_cobros_digitales.sql`
-- Columnas (12): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `ambiente` (TEXT) — `NOT NULL DEFAULT 'homologacion' CHECK (ambiente IN ('homologacion', 'produccion'))`; `cuit_emisor` (TEXT) — `NOT NULL DEFAULT ''`; `razon_social` (TEXT) — `NOT NULL DEFAULT ''`; `punto_venta` (INTEGER) — `NOT NULL DEFAULT 1 CHECK (punto_venta BETWEEN 1 AND 99999)`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'monotributo'`; `inicio_actividades` (TEXT) — `NOT NULL DEFAULT ''`; `ruta_certificado_pem` (TEXT) — `NOT NULL DEFAULT ''`; `ruta_clave_privada_pem` (TEXT) — `NOT NULL DEFAULT ''`; `emitir_nc_automatica` (INTEGER) — `NOT NULL DEFAULT 1`; `actualizado_en` (TEXT) — `NOT NULL`
+- Columnas (17): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `ambiente` (TEXT) — `NOT NULL DEFAULT 'homologacion' CHECK (ambiente IN ('homologacion', 'produccion'))`; `cuit_emisor` (TEXT) — `NOT NULL DEFAULT ''`; `razon_social` (TEXT) — `NOT NULL DEFAULT ''`; `punto_venta` (INTEGER) — `NOT NULL DEFAULT 1 CHECK (punto_venta BETWEEN 1 AND 99999)`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'monotributo'`; `inicio_actividades` (TEXT) — `NOT NULL DEFAULT ''`; `ruta_certificado_pem` (TEXT) — `NOT NULL DEFAULT ''`; `ruta_clave_privada_pem` (TEXT) — `NOT NULL DEFAULT ''`; `emitir_nc_automatica` (INTEGER) — `NOT NULL DEFAULT 1`; `actualizado_en` (TEXT) — `NOT NULL`; `emision_automatica` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `condicion_iva_emisor` (TEXT) — `NOT NULL DEFAULT 'monotributo'` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `condicion_iva_cache_json` (TEXT) — `NOT NULL DEFAULT '[]'` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cert_vencimiento` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cert_subject` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `008_arca_y_mercadopago_real.sql`)*
 
 ### `arca_tokens_ta`
 - Origen: `005_arca_y_cobros_digitales.sql`
@@ -233,7 +233,7 @@
 
 ### `cobro_digital_config`
 - Origen: `005_arca_y_cobros_digitales.sql`
-- Columnas (10): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `qr_habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `proveedor` (TEXT) — `NOT NULL DEFAULT 'transferencia_3_0'`; `alias_cbu` (TEXT) — `NOT NULL DEFAULT ''`; `nombre_comercio_qr` (TEXT) — `NOT NULL DEFAULT ''`; `ciudad_qr` (TEXT) — `NOT NULL DEFAULT 'Buenos Aires'`; `mp_habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `mp_pos_external_id` (TEXT) — `NOT NULL DEFAULT ''`; `mp_user_id` (TEXT) — `NOT NULL DEFAULT ''`; `actualizado_en` (TEXT) — `NOT NULL`
+- Columnas (16): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `qr_habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `proveedor` (TEXT) — `NOT NULL DEFAULT 'transferencia_3_0'`; `alias_cbu` (TEXT) — `NOT NULL DEFAULT ''`; `nombre_comercio_qr` (TEXT) — `NOT NULL DEFAULT ''`; `ciudad_qr` (TEXT) — `NOT NULL DEFAULT 'Buenos Aires'`; `mp_habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `mp_pos_external_id` (TEXT) — `NOT NULL DEFAULT ''`; `mp_user_id` (TEXT) — `NOT NULL DEFAULT ''`; `actualizado_en` (TEXT) — `NOT NULL`; `cuit_comercio` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbu_cvu` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `mcc` (TEXT) — `NOT NULL DEFAULT '5411'` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `mp_point_device_id` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `mp_sandbox` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `mp_token_configurado` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `008_arca_y_mercadopago_real.sql`)*
 
 ### `importaciones_legacy`
 - Origen: `006_integridad_y_ley25326.sql`
@@ -248,6 +248,11 @@
 - Origen: `007_perfil_imagenes_sku_series.sql`
 - Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `producto_id` (INTEGER) — `NOT NULL`; `variante_id` (INTEGER); `serie` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `estado` (TEXT) — `NOT NULL DEFAULT 'disponible'`; `venta_id` (INTEGER); `garantia_dias` (INTEGER) — `NOT NULL DEFAULT 180 CHECK (garantia_dias >= 0)`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `creado_en` (TEXT) — `NOT NULL`
 - Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (variante_id) REFERENCES producto_variantes(id) ON DELETE SET NULL`; `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL`
+
+### `cobros_digitales`
+- Origen: `008_arca_y_mercadopago_real.sql`
+- Columnas (14): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `proveedor` (TEXT) — `NOT NULL`; `external_reference` (TEXT) — `NOT NULL UNIQUE`; `order_id` (TEXT); `venta_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL CHECK (monto_centavos >= 0)`; `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'aprobado', 'rechazado', 'vencido', 'cancelado'))`; `qr_payload` (TEXT) — `NOT NULL DEFAULT ''`; `raw_estado_json` (TEXT) — `NOT NULL DEFAULT '{}'`; `intentos` (INTEGER) — `NOT NULL DEFAULT 0`; `ultimo_error` (TEXT) — `NOT NULL DEFAULT ''`; `expira_en` (TEXT); `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL`
 
 ## Índices
 
@@ -276,6 +281,8 @@
 | `idx_historial_precios_fecha` | INDEX | `historial_precios` | `fecha` | `003_catalogo_precios_historial.sql` |
 | `idx_autorizaciones_exp` | INDEX | `autorizaciones_supervisor` | `expira_en, usada` | `006_integridad_y_ley25326.sql` |
 | `idx_producto_series_prod` | INDEX | `producto_series` | `producto_id, estado` | `007_perfil_imagenes_sku_series.sql` |
+| `idx_cobros_digitales_estado` | INDEX | `cobros_digitales` | `estado, creado_en` | `008_arca_y_mercadopago_real.sql` |
+| `idx_cola_arca_reintento` | INDEX | `cola_arca` | `estado, proximo_reintento_en` | `008_arca_y_mercadopago_real.sql` |
 
 ## Triggers
 

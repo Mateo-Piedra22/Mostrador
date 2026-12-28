@@ -126,6 +126,7 @@ export function comprobanteDtoADatos(
           cae: dto.cae,
           vto_cae: dto.cae_vencimiento,
           qr_url: dto.qr_url,
+          qr_geometria: dto.qr_geometria ?? undefined,
           condicion_iva_receptor_etiqueta: dto.cliente.condicion_iva || undefined,
         }
       : undefined,

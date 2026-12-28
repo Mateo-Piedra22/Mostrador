@@ -11,6 +11,7 @@
  * - Reporte `Z`: resumen de turno, medios de pago, arqueo y diferencias.
  */
 
+import { CodigoQr, type GeometriaQr } from "../ui/CodigoQr";
 import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../../lib/dinero";
 import type { PerfilComercio } from "../../lib/perfil";
 
@@ -62,6 +63,7 @@ export interface DatosFiscalComprobante {
   cae: string;
   vto_cae: string;
   qr_url: string;
+  qr_geometria?: GeometriaQr | undefined;
   condicion_iva_receptor_id?: number | undefined;
   condicion_iva_receptor_etiqueta?: string | undefined;
   otros_impuestos_indirectos_centavos?: number | undefined;
@@ -621,7 +623,16 @@ export function ComprobanteImprimible({
       <footer className={esA4 ? "comp-pie" : "comp-pie comp-pie-termico"}>
         {fiscal && (
           <div className="comp-fiscal-row">
-            <QrFiscalSvg payload={fiscal.qr_url} clase={claseQr} />
+            {fiscal.qr_geometria ? (
+              <CodigoQr
+                geometria={fiscal.qr_geometria}
+                payload={fiscal.qr_url}
+                clase={claseQr}
+                ariaLabel="Código QR fiscal ARCA"
+              />
+            ) : (
+              <QrFiscalSvg payload={fiscal.qr_url} clase={claseQr} />
+            )}
             <div>
               <div>
                 <strong>CAE:</strong> <span className="mono">{fiscal.cae}</span>

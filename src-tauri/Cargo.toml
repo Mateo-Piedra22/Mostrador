@@ -34,6 +34,23 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 image-webp = "0.2"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "blocking", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+quick-xml = "0.42"
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+cms = { version = "0.3.0-rc.2", features = ["builder", "pem", "std"] }
+der = { version = "0.8", features = ["alloc", "pem", "std"] }
+pkcs8 = { version = "0.11", features = ["pem", "std"] }
+rsa = { version = "0.10", features = ["pkcs1v15", "std", "encoding"] }
+sha2_11 = { package = "sha2", version = "0.11", features = ["oid"] }
+x509-cert = { version = "0.3", features = ["pem", "std"] }
+spki = { version = "0.8", features = ["alloc", "pem", "std"] }
+const-oid = { version = "0.10", features = ["db"] }
+signature = { version = "3", features = ["digest", "alloc"] }
+
+[dev-dependencies]
+x509-cert = { version = "0.3", features = ["builder", "pem", "std"] }
+rand_10 = { package = "rand", version = "0.10" }
 
 [lints.rust]
 unsafe_code = "forbid"

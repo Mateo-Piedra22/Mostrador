@@ -1,3 +1,4 @@
+import type { GeometriaQr } from "../componentes/ui/CodigoQr";
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 
 export interface ConfigImpresora {
@@ -90,6 +91,7 @@ export interface ComprobanteVentaDto {
   cae: string;
   cae_vencimiento: string;
   qr_url: string;
+  qr_geometria?: GeometriaQr | null | undefined;
 }
 
 export interface CsvExportado {

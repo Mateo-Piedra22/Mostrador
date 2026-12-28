@@ -1,6 +1,6 @@
 # Guía de Usuario — Mostrador (ArgenPOS Lite Local)
 
-Manual práctico y honesto para dueños, encargados y cajeros en la versión **`v0.4.0`** *(con notas claras de funciones en evolución para Fases 7–10)*.
+Manual práctico para dueños, encargados y cajeros en la versión **`v0.5.0`**.
 
 ---
 
@@ -10,77 +10,87 @@ Manual práctico y honesto para dueños, encargados y cajeros en la versión **`
 2. Ejecutalo e instalá en modo usuario actual (no requiere permisos de administrador).
 3. Al iniciar por primera vez:
    - Tu base de datos se crea automáticamente en **`%LOCALAPPDATA%\Mostrador\mostrador.sqlite`** (fuera de OneDrive).
-   - El sistema queda protegido contra cortes de luz gracias a SQLite **WAL**.
-4. Entrá a **Fundación** *(en Fase 7 se renombra a **Configuración** y la app abrirá directo en POS)* para:
-   - Elegir el **perfil de tu rubro** (*General, Kiosco, Almacén/Fiambrería, Indumentaria, Ferretería, Dietética/Farmacia o Electrónica*) o ajustar los módulos. *(Nota: hoy los 8 flags se guardan en la base, pero su efecto dinámico en pantallas y reglas de venta se conecta en Fases 7–8.)*
-   - Si venís del prototipo anterior, importar tu archivo **`mostrador.json`** (versiones v1–v7).
+   - La app abre directo en **Vender (POS)** o te ofrece el **asistente inicial guiado** para configurar nombre del comercio, rubro y tema (**Papel** claro / **Obsidiana** oscuro).
+4. Desde **Configuración** podés:
+   - Ajustar **Comercio y Ticket** (razón social, CUIT Módulo 11, condición IVA, dirección, ancho `58 mm` / `80 mm` / `A4`, pie de ticket, política de cambio y tema visual con vista previa en vivo).
+   - Elegir tu **Rubro y Módulos** (*General, Kiosco, Almacén/Fiambrería, Indumentaria, Ferretería, Dietética/Farmacia o Electrónica*): los 8 módulos adaptan el menú, formularios, columnas y reglas de venta al instante.
+   - Si venís del prototipo anterior, importar tu archivo **`mostrador.json`** (migración idempotente v1–v7).
 
 ---
 
 ## 2. Usuarios, roles y seguridad
 
-Desde **Seguridad y Roles**:
-- Podés crear **roles personalizados** combinando 25 permisos granulares (*vender, aplicar descuentos, cambiar precios, anular, ver costos, ver efectivo esperado, etc.*).
-- Cargá los usuarios (Admin, Supervisor, Cajeros) con su **PIN**.
-- Si un cajero necesita realizar una acción restringida, la app cuenta con el flujo de **PIN de supervisor** *(actualmente en proceso de endurecimiento para integrarlo directamente en POS/Ventas/Caja en Fases 7–8)*.
+Desde **Configuración → Usuarios y Permisos** (o el menú de usuario):
+- Creá **roles personalizados** combinando 25 permisos granulares (*vender, aplicar descuentos, cambiar precios, anular, ver costos, ver efectivo esperado, administrar configuración, etc.*).
+- Cargá los usuarios con su **PIN** (protegido con Argon2id).
+- Cuando un cajero necesita realizar una acción restringida, aparece el diálogo de **autorización de supervisor** (emite un token de un solo uso válido por unos minutos).
+- Los usuarios sin permiso de costos o arqueo nunca ven `Costo` ni el efectivo esperado antes de cerrar caja.
 
 ---
 
-## 3. Catálogo, precios, balanzas y compras
+## 3. Catálogo, precios, balanzas, imágenes y compras
 
 ### Catálogo y Precios
-- Creá categorías, listas de precios y productos con sus alícuotas de IVA (`0%`, `2,5%`, `5%`, `10,5%`, `21%`, `27%`).
-- Pulsá **Editar** en cualquier producto para cargar **múltiples códigos de barras** (incluyendo bulto/caja), **ajustar stock con motivo** y consultar el **kardex**. *(Importante: los editores dedicados de variantes, lotes/vencimientos, combos y unidades llegan en Fase 7; evitá sobrescribir productos que tengan esos campos extra cargados hasta entonces.)*
-- En **Aumento masivo**, definí porcentaje y redondeo, revisá la **vista previa** y aplicá con motivo obligatorio: todo queda registrado en el historial de precios.
-- En **Balanzas y Promos**, configurá los prefijos EAN-13 (`20–29`), cantidad de dígitos del código/PLU y si la etiqueta codifica **peso** o **importe**.
+- Búsqueda instantánea (**FTS5**) sobre una tabla virtualizada capaz de mostrar miles de artículos con fluidez.
+- **Generador automático de SKU** configurable en 5 modos, **imágenes locales en WebP** (optimizadas y sin metadatos EXIF/GPS) y alícuotas de IVA (`0%`, `2,5%`, `5%`, `10,5%`, `21%`, `27%`).
+- Editores dedicados según los módulos activos: múltiples códigos de barras (bultos/cajas), **variantes**, **lotes/vencimientos (FEFO)**, **números de serie / garantía**, **combos**, **listas de precios** y **promociones**.
+- **Aumento masivo** con porcentaje, redondeo, vista previa e historial inmutable.
+- **Importación y exportación CSV (`es-AR`)** en UTF-8 con BOM y separador `;`, compatible con Excel.
 
-### Compras y Proveedores
-- Registrá proveedores (con validación opcional de **CUIT Módulo 11**).
-- Cargá **compras multi-ítem** ("Agregar renglón"): actualiza stock, kardex y costos de reposición. Podés pagarla de la caja abierta o imputarla a la cuenta corriente del proveedor.
+### Balanzas, Compras y Proveedores
+- Configurá prefijos EAN-13 (`20–29`), longitud del PLU y si la etiqueta codifica peso o importe (validando dígito verificador GS1 Módulo 10).
+- Registrá proveedores (con validación CUIT Módulo 11) y **compras multi-ítem** que actualizan stock, kardex, lotes y costos de reposición.
 
 ---
 
 ## 4. Operación diaria en mostrador
 
-1. **Caja y Arqueo**: abrí el turno ingresando el **fondo inicial**.
+1. **Caja**: abrí el turno ingresando el fondo inicial. Si un turno quedó abierto desde el día anterior, la app te muestra una alerta operativa.
 2. **Vender (POS)**:
-   - Escaneá códigos de barras con lector **USB HID**: resuelve balanzas EAN-13, bultos y SKU. *(Tip actual: esperá un instante entre escaneos consecutivos y evitá teclear rápido en el buscador; en Fase 7 se añade cola serial, guard de inputs, `Tab` y beep sonoro.)*
-   - Podés poner tickets **en espera** para atender a otro cliente y retomarlos después.
-   - Cobrá con **un solo medio o pagos N-mixtos** y consultá el vuelto en la confirmación. *(Atajos `F1–F12`, `+/-`, categorías y vuelto en vivo llegan en Fase 7.)*
-3. **Presupuestos**: guardá el carrito como presupuesto con días de validez y convertilo a venta cuando el cliente confirme.
-4. **Ventas y Devol.**: consultá tickets emitidos, anulá ventas sin devoluciones previas o procesá devoluciones con reposición de stock. *(En `v0.4.0` cada línea marcada devuelve su cantidad restante completa; el input de cantidad parcial y la reimpresión de ticket llegan en Fases 7–8.)*
-5. **Cierre de caja**: contá los **billetes ARS** por denominación antes de confirmar el cierre del turno.
+   - Atajos de teclado **`F1–F12`**, **`+/-`**, paleta rápida **`Ctrl+K`**, categorías y favoritos.
+   - Escáner **USB HID** con cola serial, soporte `Tab`, protección de campos de texto y beep sonoro.
+   - Poné tickets **en espera**, elegí cliente, aplicá descuentos autorizados y cobrá con **un medio o pagos N-mixtos** viendo ajuste y vuelto en vivo.
+   - Para **Transferencias 3.0**, **Mercado Pago QR** o **Mercado Pago Point**, pulsá **Generar cobro** para abrir el código QR grande o enviar el pago a la terminal con actualización automática cada 3 segundos.
+   - El total y **`Confirmar venta (F12)`** permanecen visibles sin hacer scroll en `1366×768` y `1024×768`.
+3. **Presupuestos**: guardá un carrito como presupuesto con fecha/hora de vigencia y convertilo a venta cuando el cliente confirme.
+4. **Ventas**: consultá tickets, **reimprimí** (`58 mm` / `80 mm` / `A4` o **Ticket de cambio** sin precios), anulá ventas sin devoluciones previas, procesá **devoluciones parciales** y revisá/reintentá el estado fiscal o **Ver QR**.
+5. **Cierre de caja**: contá los **billetes ARS** por denominación y emití el **Reporte Z**.
 
 ---
 
 ## 5. Impresión térmica y etiquetas
 
-Desde **Impresión y Etiq.**:
-- Modos configurables: **Navegador/Sistema**, **Red TCP RAW (puerto 9100)** o **Windows Print Spooler** *(en `v0.4.0` el envío RAW funciona directamente por **TCP 9100**; para impresoras USB locales en Windows sin recurso compartido el soporte nativo `winspool.drv` se entrega en Fase 8)*.
-- Seleccioná ancho **`58 mm`** (32 cols) o **`80 mm`** (48 cols), corte automático y apertura de cajón `ESC p`.
-- Usá **Probar ticket** y **Abrir cajón** para verificar conectividad.
-- En **Generador de etiquetas**, ingresá código **EAN-13** o **Code 128B**, título, precio y cantidad de copias. *(El selector por lote desde productos reales del catálogo y las reglas `@page` de impresión llegan en Fases 7–8.)*
+Desde **Configuración → Impresora y Cajón** y **Etiquetas**:
+- Modos: **Navegador/Sistema**, **Red TCP RAW (puerto 9100)** o **Windows RAW (`winspool.drv`)** para impresoras USB locales en Windows.
+- Anchos **`58 mm`**, **`80 mm`** y **`A4`** con reglas `@page`, corte automático y apertura de cajón `ESC p`.
+- Generador de etiquetas **EAN-13** y **Code 128B** por lote desde productos del catálogo.
+
+> **Validación física recomendada:** si vas a usar una impresora térmica USB física o cajón de dinero en mostrador, realizá una prueba real con **Probar ticket** y **Abrir cajón** en el equipo del comercio antes de operar en hora pico.
 
 ---
 
-## 6. Reportes P&L y respaldos
+## 6. Reportes P&L y respaldos automáticos
 
-Desde **Reportes P&L**:
-- Filtrá por rango de fechas para consultar **Ventas netas − CMV neto − Gastos operativos = Resultado neto**, desglose por medio de pago, **ranking ABC**, valorización de inventario y conteo de alertas de stock mínimo o lotes por vencer.
-- Podés crear **respaldos manuales comprimidos `.sqlite.gz`** en cualquier momento desde esta pantalla. *(El programador automático en segundo plano y la restauración verificada desde la interfaz llegan en Fase 8.)*
+Desde **Reportes** y **Configuración → Respaldos**:
+- Consultá **Ventas netas − CMV neto − Gastos operativos = Resultado neto**, medios de pago, **ranking ABC**, valorización de inventario, alertas de stock bajo y lotes por vencer.
+- Configurá **respaldos automáticos comprimidos `.sqlite.gz`** (y `.imagenes.zip`) con retención y verificación de integridad. Podés **restaurar un respaldo** desde la interfaz de forma atómica.
+- En **Configuración → Avanzado**, exportá un **diagnóstico de soporte JSON** (no incluye claves privadas, tokens ni hashes de PIN).
 
 ---
 
 ## 7. ARCA (ex-AFIP) y cobros digitales
 
-> **Aviso importante (`v0.4.0` + Fase 6):**
-> - **ARCA / AFIP:** el procesamiento actual es únicamente una **simulación local de homologación** para probar el esquema y la cola outbox offline (`cola_arca`). **La emisión fiscal en Producción está bloqueada por seguridad** hasta implementar la firma CMS/PKCS#7 y comunicación real WSAA/WSFEv1 (RG 5616 / RG 5614) en **Fase 10**.
-> - **QR interoperable y Mercado Pago:** el payload QR EMVCo es preliminar (pendiente ajuste COELSA/CUIT/CBU-CVU) y la sección Mercado Pago guarda solo configuración estática (sin cobro real ni webhooks hasta **Fase 10**).
+Desde **Facturación**:
+- **Comprobantes pendientes**: cola offline con `Último error`, `Intentos`, `Próximo reintento` (backoff `1m`, `5m`, `15m`, `1h`, `6h`), `Reintentar`, `Ver QR` y `Procesar pendientes`.
+- **Facturación electrónica**: configurá ambiente (*Homologación* o *Producción*), CUIT emisor, razón social, punto de venta, condición frente al IVA y emisión automática opcional (incluye **`CondicionIVAReceptorId` RG 5616**, **Transparencia Fiscal RG 5614**, `AlicIva`, `CbtesAsoc` para notas de crédito y QR fiscal v1 `arca.gob.ar`).
+- **Certificados**: cargá tu archivo `.crt`/`.pem` y clave `.key`. La app muestra el titular y fecha de vencimiento (alerta operativa si faltan `<= 30` días) y cifra la clave privada en Windows con **DPAPI `CurrentUser`**.
+- **Transferencias 3.0 (QR)**: ingresá CUIT (Módulo 11), CBU/CVU de 22 dígitos (validado en vivo con doble DV BCRA), nombre y ciudad para generar QR interoperables EMVCo (`ar.com.coelsa`) escaneables.
+- **Mercado Pago**: cargá tu **Token de acceso** (cifrado con DPAPI, nunca vuelve a mostrarse), ID de usuario, punto de venta, terminal Point opcional y modo prueba/producción. Podés eliminar el token con confirmación.
 
-Los certificados `.crt`/`.pem` y clave `.key` que cargues se resguardan fuera del repositorio en `%LOCALAPPDATA%\Mostrador\certificados\`.
+> **Importante:** Antes de facturar o cobrar en vivo, probá tus credenciales reales en **Homologación ARCA**, **sandbox de Mercado Pago** y una **transferencia mínima real** desde una billetera digital sobre tu CBU/CVU. Si trasladás la base a otra PC o usuario de Windows, volvé a cargar tu clave privada ARCA y token de Mercado Pago (DPAPI está vinculado al usuario de Windows).
 
 ---
 
 ## 8. Actualizaciones automáticas
 
-Pulsá **Buscar actualizaciones** en la barra superior. Si existe una nueva versión firmada en GitHub Releases, aparece un banner para instalarla con verificación criptográfica **minisign** y checkpoint seguro de la base de datos.
+Pulsá **Buscar actualizaciones** desde el menú de usuario. Si hay una versión nueva firmada con **minisign** en GitHub Releases, podés instalarla desde la app con checkpoint limpio de la base de datos.

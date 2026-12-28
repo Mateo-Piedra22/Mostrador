@@ -1,19 +1,44 @@
-//! Construcción de TRA (`loginTicketRequest`), parser de respuesta y cache de Token/Sign WSAA.
+//! Autenticación real WSAA de ARCA: TRA XML (`quick-xml`), firma CMS/PKCS#7 RSA pure-Rust, SOAP `loginCms` y cache cifrado DPAPI.
 
+use std::path::Path;
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::{DateTime, Duration, Utc};
+use cms::builder::{SignedDataBuilder, SignerInfoBuilder};
+use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
+use cms::content_info::ContentInfo;
+use cms::signed_data::{EncapsulatedContentInfo, SignerIdentifier};
+use der::asn1::OctetString;
+use der::{Any, DecodePem, Encode, Tag};
+use pkcs8::DecodePrivateKey;
+use quick_xml::escape::escape;
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use rsa::pkcs1::DecodeRsaPrivateKey;
+use rsa::pkcs1v15;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2_11::Sha256;
+use spki::AlgorithmIdentifierOwned;
+use x509_cert::Certificate;
 
+use crate::arca::secretos;
+use crate::arca::transporte::TransporteHttp;
 use crate::error::ErrorMostrador;
+
+/// Endpoints oficiales WSAA de ARCA (ex-AFIP).
+pub const URL_WSAA_HOMOLOGACION: &str = "https://wsaahomo.afip.gov.ar/ws/services/LoginCms";
+/// Endpoint oficial WSAA de producción.
+pub const URL_WSAA_PRODUCCION: &str = "https://wsaa.afip.gov.ar/ws/services/LoginCms";
 
 /// Ticket de Acceso (TA) retornado por el servicio WSAA de ARCA.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TicketAccesoWsaa {
     /// Ambiente: `"homologacion"` o `"produccion"`.
     pub ambiente: String,
-    /// Token firmado por ARCA.
+    /// Token firmado por ARCA (nunca se expone al frontend).
     pub token: String,
-    /// Firma del token.
+    /// Firma del token (nunca se expone al frontend).
     pub sign: String,
     /// Fecha de generación ISO 8601.
     pub generado_en: String,
@@ -21,36 +46,152 @@ pub struct TicketAccesoWsaa {
     pub expira_en: String,
 }
 
-/// Genera el XML `loginTicketRequest` (TRA) para el servicio `wsfe` con vigencia de 12 horas.
+/// Genera el XML `loginTicketRequest` (TRA) escapado con `quick-xml` para el servicio indicado (ej. `"wsfe"`).
 #[must_use]
 pub fn construir_tra_xml(ahora_utc: DateTime<Utc>, unique_id: u64, servicio: &str) -> String {
     let gen = (ahora_utc - Duration::minutes(5)).format("%Y-%m-%dT%H:%M:%S+00:00");
     let exp = (ahora_utc + Duration::hours(12)).format("%Y-%m-%dT%H:%M:%S+00:00");
+    let srv_esc = escape(servicio.trim());
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><loginTicketRequest version=\"1.0\"><header><uniqueId>{unique_id}</uniqueId><generationTime>{gen}</generationTime><expirationTime>{exp}</expirationTime></header><service>{servicio}</service></loginTicketRequest>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><loginTicketRequest version=\"1.0\"><header><uniqueId>{unique_id}</uniqueId><generationTime>{gen}</generationTime><expirationTime>{exp}</expirationTime></header><service>{srv_esc}</service></loginTicketRequest>"
     )
 }
 
-fn extraer_tag_xml<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let abre = format!("<{tag}>");
-    let cierra = format!("</{tag}>");
-    let ini = xml.find(&abre)? + abre.len();
-    let fin = xml[ini..].find(&cierra)? + ini;
-    Some(xml[ini..fin].trim())
+/// Firma un TRA XML en formato **CMS/PKCS#7 `SignedData` DER** (SHA-256 + RSA PKCS#1 v1.5) y lo devuelve en Base64.
+pub fn firmar_tra_cms_der(
+    tra_xml: &str,
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<String, ErrorMostrador> {
+    let cert = Certificate::from_pem(cert_pem.as_bytes()).map_err(|e| {
+        ErrorMostrador::Validacion(format!("Certificado X.509 PEM inválido al firmar TRA: {e}"))
+    })?;
+
+    let private_key = if key_pem.contains("-----BEGIN RSA PRIVATE KEY-----") {
+        rsa::PrivateKey::from_pkcs1_pem(key_pem).map_err(|e| {
+            ErrorMostrador::Validacion(format!("Clave privada RSA PKCS#1 inválida: {e}"))
+        })?
+    } else {
+        rsa::PrivateKey::from_pkcs8_pem(key_pem).map_err(|e| {
+            ErrorMostrador::Validacion(format!("Clave privada PKCS#8 inválida: {e}"))
+        })?
+    };
+
+    let signer_key = pkcs1v15::SigningKey::<Sha256>::new(private_key);
+    let content_octet = OctetString::new(tra_xml.as_bytes().to_vec())
+        .map_err(|e| ErrorMostrador::Validacion(format!("No se pudo codificar TRA XML: {e}")))?;
+    let content_der = content_octet
+        .to_der()
+        .map_err(|e| ErrorMostrador::Validacion(format!("No se pudo serializar TRA DER: {e}")))?;
+    let content = EncapsulatedContentInfo {
+        econtent_type: const_oid::db::rfc5911::ID_DATA,
+        econtent: Some(
+            Any::new(Tag::OctetString, content_der)
+                .map_err(|e| ErrorMostrador::Validacion(format!("Error ASN.1 TRA: {e}")))?,
+        ),
+    };
+
+    let digest_alg = AlgorithmIdentifierOwned {
+        oid: const_oid::db::rfc5912::ID_SHA_256,
+        parameters: None,
+    };
+    let sid = SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+        issuer: cert.tbs_certificate().issuer().clone(),
+        serial_number: cert.tbs_certificate().serial_number().clone(),
+    });
+    let signer_info_builder = SignerInfoBuilder::new(sid, digest_alg.clone(), &content, None)
+        .map_err(|e| ErrorMostrador::Validacion(format!("Error creando SignerInfo CMS: {e}")))?;
+
+    let mut builder = SignedDataBuilder::new(&content);
+    let signed_data = builder
+        .add_digest_algorithm(digest_alg)
+        .map_err(|e| ErrorMostrador::Validacion(format!("Error agregando digest CMS: {e}")))?
+        .add_certificate(CertificateChoices::Certificate(cert))
+        .map_err(|e| ErrorMostrador::Validacion(format!("Error agregando certificado CMS: {e}")))?
+        .add_signer_info::<pkcs1v15::SigningKey<Sha256>, pkcs1v15::Signature>(
+            signer_info_builder,
+            &signer_key,
+        )
+        .map_err(|e| ErrorMostrador::Validacion(format!("Error firmando CMS/PKCS#7: {e}")))?
+        .build()
+        .map_err(|e| ErrorMostrador::Validacion(format!("Error construyendo SignedData: {e}")))?;
+
+    let content_info: ContentInfo = signed_data;
+    let der = content_info
+        .to_der()
+        .map_err(|e| ErrorMostrador::Validacion(format!("Error codificando CMS DER: {e}")))?;
+    Ok(B64.encode(der))
 }
 
-/// Extrae `token`, `sign` y `expirationTime` de un XML `loginTicketResponse` de WSAA.
+fn extraer_texto_xml(xml: &str, nombre_local: &str) -> Option<String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut dentro = false;
+    let mut acum = String::new();
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == nombre_local => {
+                dentro = true;
+                acum.clear();
+            }
+            Ok(Event::Text(e)) if dentro => {
+                let decoded = e.xml_content(quick_xml::XmlVersion::Implicit1_0);
+                acum.push_str(&decoded);
+            }
+            Ok(Event::GeneralRef(e)) if dentro => {
+                if let Some(ch) = e.resolve_char_ref().ok().flatten() {
+                    acum.push(ch);
+                } else {
+                    let nombre = e.as_ref();
+                    match nombre {
+                        "lt" => acum.push('<'),
+                        "gt" => acum.push('>'),
+                        "amp" => acum.push('&'),
+                        "quot" => acum.push('"'),
+                        "apos" => acum.push('\''),
+                        otro => {
+                            acum.push('&');
+                            acum.push_str(otro);
+                            acum.push(';');
+                        }
+                    }
+                }
+            }
+            Ok(Event::CData(e)) if dentro => {
+                acum.push_str(e.as_ref());
+            }
+            Ok(Event::End(e)) if e.local_name().as_ref() == nombre_local => {
+                return Some(acum);
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+/// Extrae `token`, `sign` y `expirationTime` de un XML `loginTicketResponse` de WSAA (o SOAP Fault).
 pub fn parsear_respuesta_wsaa(
     xml: &str,
     ambiente: &str,
 ) -> Result<TicketAccesoWsaa, ErrorMostrador> {
-    let token = extraer_tag_xml(xml, "token").ok_or_else(|| {
+    // Si vino envuelto en SOAP loginCmsReturn (XML escapado), primero lo extraemos
+    let inner = extraer_texto_xml(xml, "loginCmsReturn").unwrap_or_else(|| xml.to_string());
+
+    if let Some(fault) = extraer_texto_xml(&inner, "faultstring") {
+        return Err(ErrorMostrador::Validacion(format!(
+            "WSAA rechazó la autenticación: {fault}"
+        )));
+    }
+
+    let token = extraer_texto_xml(&inner, "token").ok_or_else(|| {
         ErrorMostrador::Validacion("La respuesta WSAA no contiene la etiqueta <token>.".to_string())
     })?;
-    let sign = extraer_tag_xml(xml, "sign").ok_or_else(|| {
+    let sign = extraer_texto_xml(&inner, "sign").ok_or_else(|| {
         ErrorMostrador::Validacion("La respuesta WSAA no contiene la etiqueta <sign>.".to_string())
     })?;
-    let expira_en = extraer_tag_xml(xml, "expirationTime").ok_or_else(|| {
+    let expira_en = extraer_texto_xml(&inner, "expirationTime").ok_or_else(|| {
         ErrorMostrador::Validacion(
             "La respuesta WSAA no contiene la etiqueta <expirationTime>.".to_string(),
         )
@@ -58,55 +199,131 @@ pub fn parsear_respuesta_wsaa(
 
     Ok(TicketAccesoWsaa {
         ambiente: ambiente.to_string(),
-        token: token.to_string(),
-        sign: sign.to_string(),
+        token,
+        sign,
         generado_en: Utc::now().to_rfc3339(),
-        expira_en: expira_en.to_string(),
+        expira_en,
     })
 }
 
-/// Guarda un Ticket de Acceso en la cache persistente `arca_tokens_ta`.
-pub fn guardar_ta_cache(conn: &Connection, ta: &TicketAccesoWsaa) -> Result<(), ErrorMostrador> {
+/// Construye el envelope SOAP 1.1 `loginCms` con el CMS/PKCS#7 en Base64.
+#[must_use]
+pub fn construir_soap_login_cms(cms_base64: &str) -> String {
+    let cms_esc = escape(cms_base64.trim());
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:wsaa=\"http://wsaa.view.sua.dvadac.desein.afip.gov\"><soapenv:Header/><soapenv:Body><wsaa:loginCms><wsaa:in0>{cms_esc}</wsaa:in0></wsaa:loginCms></soapenv:Body></soapenv:Envelope>"
+    )
+}
+
+/// Solicita un Ticket de Acceso (TA) real contra WSAA mediante SOAP `loginCms` usando caché cifrado.
+/// Reutiliza el TA vigente con un margen de seguridad de 5 minutos.
+pub fn solicitar_ta_wsaa(
+    conn: &Connection,
+    dir_datos: &Path,
+    transporte: &dyn TransporteHttp,
+    ambiente: &str,
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<TicketAccesoWsaa, ErrorMostrador> {
+    if let Some(vigente) = obtener_ta_vigente(conn, dir_datos, ambiente)? {
+        return Ok(vigente);
+    }
+
+    let url = if ambiente == "produccion" {
+        URL_WSAA_PRODUCCION
+    } else {
+        URL_WSAA_HOMOLOGACION
+    };
+    let unique_id = u64::try_from(Utc::now().timestamp().max(1)).unwrap_or(1);
+    let tra = construir_tra_xml(Utc::now(), unique_id, "wsfe");
+    let cms_b64 = firmar_tra_cms_der(&tra, cert_pem, key_pem)?;
+    let soap = construir_soap_login_cms(&cms_b64);
+
+    let resp = transporte.post_soap(url, "", &soap)?;
+    if resp.status >= 400 && resp.cuerpo.to_lowercase().contains("alreadyauthenticated") {
+        // ARCA ya emitió un TA vigente en otra invocación reciente: intentar devolver caché
+        if let Some(vigente) = obtener_ta_vigente(conn, dir_datos, ambiente)? {
+            return Ok(vigente);
+        }
+        return Err(ErrorMostrador::Validacion(
+            "ARCA indicó que ya existe un Ticket de Acceso vigente (alreadyAuthenticated). Esperá unos minutos e intentá nuevamente.".to_string(),
+        ));
+    }
+
+    let ta = parsear_respuesta_wsaa(&resp.cuerpo, ambiente)?;
+    guardar_ta_cache(conn, dir_datos, &ta)?;
+    Ok(ta)
+}
+
+fn claves_secreto_ta(ambiente: &str) -> (String, String) {
+    let amb = if ambiente == "produccion" {
+        "produccion"
+    } else {
+        "homologacion"
+    };
+    (
+        format!("arca_ta_token_{amb}"),
+        format!("arca_ta_sign_{amb}"),
+    )
+}
+
+/// Guarda `token` y `sign` cifrados en DPAPI (`secretos/`) y solo las fechas de vigencia en SQLite.
+pub fn guardar_ta_cache(
+    conn: &Connection,
+    dir_datos: &Path,
+    ta: &TicketAccesoWsaa,
+) -> Result<(), ErrorMostrador> {
+    let (k_tok, k_sig) = claves_secreto_ta(&ta.ambiente);
+    secretos::guardar_secreto(dir_datos, &k_tok, &ta.token)?;
+    secretos::guardar_secreto(dir_datos, &k_sig, &ta.sign)?;
+
     conn.execute(
         "INSERT INTO arca_tokens_ta (ambiente, token, sign, generado_en, expira_en)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+         VALUES (?1, 'dpapi', 'dpapi', ?2, ?3)
          ON CONFLICT(ambiente) DO UPDATE SET
-            token = excluded.token,
-            sign = excluded.sign,
+            token = 'dpapi',
+            sign = 'dpapi',
             generado_en = excluded.generado_en,
             expira_en = excluded.expira_en",
-        params![ta.ambiente, ta.token, ta.sign, ta.generado_en, ta.expira_en],
+        params![ta.ambiente, ta.generado_en, ta.expira_en],
     )?;
     Ok(())
 }
 
-/// Devuelve el TA en cache si todavía le quedan más de 10 minutos de vigencia.
+/// Devuelve el TA en caché si todavía le quedan más de 5 minutos de vigencia.
 pub fn obtener_ta_vigente(
     conn: &Connection,
+    dir_datos: &Path,
     ambiente: &str,
 ) -> Result<Option<TicketAccesoWsaa>, ErrorMostrador> {
-    let row: Option<(String, String, String, String)> = conn
+    let row: Option<(String, String)> = conn
         .query_row(
-            "SELECT token, sign, generado_en, expira_en FROM arca_tokens_ta WHERE ambiente = ?1",
+            "SELECT generado_en, expira_en FROM arca_tokens_ta WHERE ambiente = ?1",
             [ambiente],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((token, sign, generado_en, expira_en)) = row else {
+    let Some((generado_en, expira_en)) = row else {
         return Ok(None);
     };
     let Ok(exp) = DateTime::parse_from_rfc3339(&expira_en) else {
         return Ok(None);
     };
-    if exp.with_timezone(&Utc) > Utc::now() + Duration::minutes(10) {
-        Ok(Some(TicketAccesoWsaa {
-            ambiente: ambiente.to_string(),
-            token,
-            sign,
-            generado_en,
-            expira_en,
-        }))
-    } else {
-        Ok(None)
+    if exp.with_timezone(&Utc) <= Utc::now() + Duration::minutes(5) {
+        return Ok(None);
     }
+    let (k_tok, k_sig) = claves_secreto_ta(ambiente);
+    let (Some(token), Some(sign)) = (
+        secretos::leer_secreto(dir_datos, &k_tok)?,
+        secretos::leer_secreto(dir_datos, &k_sig)?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(TicketAccesoWsaa {
+        ambiente: ambiente.to_string(),
+        token,
+        sign,
+        generado_en,
+        expira_en,
+    }))
 }

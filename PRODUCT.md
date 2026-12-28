@@ -5,33 +5,35 @@ Construir un sistema de **punto de venta (POS) y gestión comercial local-first*
 
 ---
 
-## Los 19 mandatos del producto (objetivo Fases 7–10)
+## Los 19 mandatos del producto (estado real `v0.5.0`)
 
-Las mejoras posteriores al saneamiento de Fase 6 se rigen por 19 mandatos explícitos:
+Todos los mandatos fueron implementados en código y cubiertos por pruebas automatizadas en Fases 6–10. Se indica explícitamente cuando resta una validación externa o física del comercio.
 
-1. **Comprobantes completos (`X`, `A`, `B`, `C`)**: emisión e impresión en `58 mm`, `80 mm` y `A4` respetando RG 1415 (comprobante no fiscal `"DOCUMENTO NO VÁLIDO COMO FACTURA"`).
-2. **Imágenes de producto**: almacenamiento local optimizado en **WebP** con limpieza de metadatos EXIF y miniaturas nítidas en catálogo/POS.
-3. **Generador automático de SKU**: esquema legible y determinístico sin colisiones, con edición manual opcional.
-4. **Validaciones y automatizaciones reales**: CUIT Módulo 11, CBU/CVU doble DV BCRA, EAN-13 GS1, fechas locales, teléfonos/emails y saneamiento de entradas en cliente y servidor.
-5. **SSOT y cumplimiento normativo**: trazabilidad contra IRAM/ISO (`3001`/`216`, `8601`, `4217`, `15417`, `18004`, `25010`, `27001`), BCP 47 (`es-AR`), OWASP ASVS L2, WCAG 2.2 AA+ y leyes argentinas (`25.326`, `24.240`, `27.743`).
-6. **Controles modernos de entrada**: componentes accesibles `Combobox`, `Select`, `MultiSelect` y `DateRangePicker` en lugar de `<select>`/`<input type="date">` planos.
-7. **Arranque orientado a vender**: eliminar la pantalla `"Fundación · Fase 0"` y abrir directo en POS (o asistente inicial guiado si es primera corrida).
-8. **Adiós jerga de desarrollo y pills decorativas**: cero menciones a `"Fase 0/3/5"`, `"SQLite WAL"`, `"Esquema vX"` o `"Integridad: OK"` en la vista del comerciante.
-9. **Topbar liviana y sidebar comercial**: quitar la topbar obesa y la jerga técnica del menú lateral; agregar drawer colapsable para tablet/móvil (`390×844`).
-10. **Paleta de comandos (`Ctrl+K`)**: navegación rápida, búsqueda de productos/clientes y acciones frecuentes por teclado.
-11. **Multirubro 100% real**: los 8 flags de `perfil_comercio` deben adaptar efectivamente sidebar, formularios, tablas, POS, validaciones y reportes.
-12. **Edición completa del comercio**: pantalla para `nombre_comercio`, CUIT, condición IVA, dirección, teléfono, encabezado/pie de ticket, ancho y tema persistido.
-13. **POS ergonómico de mostrador**: `F1–F12`, `+/-`, edición inline, favoritos/categorías, ajuste por medio de pago en vivo, vuelto/billetes rápidos, botón cobrar visible sobre el fold en `1366×768` e impresión directa.
-14. **Escáner HID robusto**: sin romper inputs, `preventDefault()` en Enter, soporte `Tab`, feedback sonoro Web Audio y cola serial sin pérdida de ráfagas.
-15. **Feedback claro y confirmaciones seguras**: toasts (`Sonner`) para eventos transitorios y `<dialog>` de confirmación en toda acción destructiva.
-16. **Importación y exportación CSV (`es-AR`)**: productos, clientes, proveedores, ventas y reportes P&L en UTF-8 con BOM y separador `;` para Excel.
-17. **Respaldos confiables**: copias programadas automáticas `.sqlite.gz` con `integrity_check` previo a rotar y restauración atómica desde la app.
-18. **Hardware Windows nativo**: impresión RAW USB real vía `winspool.drv` (sin PowerShell ni impresora compartida), reimpresión desde Ventas y etiquetas por lote del catálogo.
-19. **ARCA y cobros digitales reales (sin simulaciones ocultas)**: WSAA CMS/PKCS#7, WSFEv1 con `CondicionIVAReceptorId` (RG 5616), Transparencia Fiscal (RG 5614), QR fiscal con `Decimal`/entero, Transferencias 3.0 COELSA y Mercado Pago real (o estado explícitamente deshabilitado).
+| # | Mandato | Estado `v0.5.0` |
+| --- | --- | :---: |
+| 1 | **Comprobantes completos (`X`, `A`, `B`, `C`)** en `58 mm`, `80 mm` y `A4` con `@page` y leyenda RG 1415 en `X`. | Implementado y probado |
+| 2 | **Imágenes de producto locales en WebP** con limpieza completa de EXIF/GPS/XMP/ICC. | Implementado y probado |
+| 3 | **Generador automático de SKU** configurable (5 modos) y sin colisiones. | Implementado y probado |
+| 4 | **Validaciones y automatizaciones reales**: CUIT Módulo 11, CBU/CVU doble DV BCRA, EAN-13/EAN-8 GS1, fechas locales `es-AR`. | Implementado y probado (`vectores_paridad.json`) |
+| 5 | **SSOT y cumplimiento normativo** (IRAM/ISO, BCP 47, OWASP ASVS L2, WCAG 2.2 AA+, Leyes 25.326/24.240/27.743). | Implementado ([matriz](docs/MATRIZ_CUMPLIMIENTO_NORMAS.md)) |
+| 6 | **Controles modernos accesibles**: `Combobox`, `Select`, `MultiSelect`, `DateRangePicker`, `Switch`, `Tabs`, `TablaDatos`, `CodigoQr`. | Implementado y verificado con `axe-core` |
+| 7 | **Arranque orientado a vender**: abre directo en **Vender (POS)** (o asistente inicial guiado). | Implementado y probado |
+| 8 | **Adiós jerga de desarrollo y pills decorativas**: gate estático `scripts/verificar-ui.mjs`. | Implementado (`67` archivos limpios) |
+| 9 | **Topbar liviana y sidebar comercial** con drawer móvil (`390×844`). | Implementado y probado (Playwright) |
+| 10 | **Paleta de comandos (`Ctrl+K`)** con `buscar_rapido_global` y respeto RBAC. | Implementado |
+| 11 | **Multirubro 100% real**: los 8 flags de `perfil_comercio` controlan sidebar, formularios, columnas y reglas backend. | Implementado y probado |
+| 12 | **Edición completa del comercio**: `PanelConfiguracionComercio` con vista previa `58/80/A4` y tema persistido. | Implementado |
+| 13 | **POS ergonómico de mostrador**: `F1–F12`, `+/-`, ajuste por medio en vivo, vuelto/billetes rápidos y botón cobrar sobre el fold en `1366×768` y `1024×768`. | Implementado y probado (Playwright) |
+| 14 | **Escáner HID robusto**: guard de inputs, `preventDefault()`, `Tab`, beep Web Audio y cola serial. | Implementado y probado |
+| 15 | **Feedback claro y confirmaciones seguras**: `Sonner` + `<DialogoConfirmacion>` en acciones destructivas. | Implementado y probado |
+| 16 | **Importación y exportación CSV (`es-AR`)** en UTF-8 BOM + `;` con protección anti *formula injection*. | Implementado y probado |
+| 17 | **Respaldos confiables**: scheduler automático `.sqlite.gz` + `.imagenes.zip`, `integrity_check` y restauración atómica. | Implementado y probado (`fase8_tests.rs`) |
+| 18 | **Hardware Windows nativo**: `winspool.drv` RAW Unicode, TCP 9100, reimpresión desde Ventas y etiquetas JSX por lote. | Código listo *(validación física USB pendiente)* |
+| 19 | **ARCA y cobros digitales reales**: WSAA CMS/PKCS#7, WSFEv1 RG 5616/5614, QR v1 `arca.gob.ar`, Transferencias 3.0 EMVCo (`ar.com.coelsa`) y Mercado Pago Orders/Point. | Código listo + `TransporteMock` *(validación externa con credenciales reales pendiente)* |
 
 ---
 
-## Perfiles multirubro previstos
+## Perfiles multirubro conectados
 
 | Perfil | Variantes | Balanzas EAN-13 | Lotes / Vto. | Series / Garantía | Listas de precios | Combos / Promos | Ctas. ctes. | ARCA / AFIP |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -43,22 +45,17 @@ Las mejoras posteriores al saneamiento de Fase 6 se rigen por 19 mandatos explí
 | **Dietética / Farmacia** | — | Activo | Activo | — | Opcional | Activo | Activo | Opcional |
 | **Electrónica** | Opcional | — | — | Activo | Activo | — | Activo | Opcional |
 
-> **Realidad en `v0.4.0`:** estos 8 flags se guardan y recuperan en `perfil_comercio`, pero **todavía no ocultan ni habilitan pantallas, columnas ni reglas de negocio** (0/8 conectados en UI y comandos). La conexión real se ejecuta en **Fase 7** y **Fase 8**.
+Los 8 flags (`mod_*`) de `perfil_comercio` controlan dinámicamente navegación, formularios, columnas, búsquedas y validaciones en cliente y servidor.
 
 ---
 
-## Estado real de las fases (`v0.4.0`)
+## Resumen de fases completadas (`v0.5.0`)
 
-| Fase | Alcance | Estado real |
+| Fase | Alcance principal | Estado |
 | --- | --- | :---: |
-| **Fase 0 — Fundación** | Tauri v2, SQLite WAL, esquema SQL, motor monetario/fiscal, migrador Blood v1–v7, actualizador firmado y CI | Base completada *(migrador aún no idempotente; FTS5 indexado pero sin consulta)* |
-| **Fase 1 — Seguridad y RBAC** | Argon2id, sesiones CSPRNG, rate-limiting, 25 permisos, PIN supervisor y auditoría | Parcial *(fugas de costo, bypass booleano en `confirmar_venta` y `tienePermiso` sin uso en UI)* |
-| **Fase 2 — Core transaccional** | POS N-mixto, devoluciones prorrateadas, caja billetes ARS, cta. cte. y presupuestos | Parcial *(faltan `ajuste_bps`/vuelto en vivo, `F1–F12`, devolución parcial en UI y cierre de `BE-05/09/10/12`)* |
-| **Fase 3 — Catálogo y compras** | Multi-código/bulto, aumento masivo, balanzas EAN-13, USB HID, compras y proveedores | Parcial *(tablas `.tabla-wrap` rotas, errores tragados, pérdida de campos al editar, sin editores variantes/lotes/combos)* |
-| **Fase 4 — UX, impresión y P&L** | Responsive/`@media print`, ESC/POS, etiquetas SVG, P&L ABC y backups `.sqlite.gz` | Parcial *(spooler USB vía PowerShell roto, sin `@page`, sin scheduler ni restore, `dangerouslySetInnerHTML` SVG)* |
-| **Fase 5 — ARCA y cobros** | WSAA/WSFEv1, cola outbox, QR fiscal, NC automáticas, QR EMVCo y MP | **Simulado / preliminar** *(sin CMS ni HTTP/SOAP; `produccion` bloqueada en Fase 6; real en Fase 10)* |
-| **Fase 6 — Saneamiento** | CVEs `rusqlite`/`pnpm`, bloqueo ARCA producción, CI/CD Node 24 + SHAs, `generar-docs.mjs`, archivo Blood y plan honesto | **En curso** |
-| **Fase 7 — UX/UI, Multirubro y RBAC** | Rediseño completo, los 19 mandatos visuales, gating RBAC, `perfil_comercio`, toasts/modales y POS rápido | Planificada |
-| **Fase 8 — Integridad, Hardware y Backups** | Combos/listas/promos en venta, FTS5 real, `winspool.drv` USB RAW, scheduler/restore `.sqlite.gz`, CSV y WebP | Planificada |
-| **Fase 9 — Testing, A11y y Calidad** | Suite unitaria/integración SQLite real, Playwright E2E/visual/`@media print`, `axe-core` WCAG 2.2 AA+ | Planificada |
-| **Fase 10 — ARCA y Cobros Reales** | WSAA CMS/PKCS#7, WSFEv1 RG 5616/5614, QR fiscal exacto, Transferencias 3.0 COELSA y Mercado Pago real | Planificada |
+| **Fases 0–5** | Fundación Tauri v2, SQLite WAL, seguridad base, transacciones, catálogo, impresión, P&L y base ARCA (`v0.4.0`) | Completadas (saneadas en F6–F10) |
+| **Fase 6 (`cdc036b`)** | CVEs `rusqlite`/`pnpm`, bloqueo temporal ARCA prod, CI/CD Node 24 + SHAs, `generar-docs.mjs`, archivo Blood y honestidad documental | Completada |
+| **Fase 7 (`f284e49`)** | SSOT `vectores_paridad.json`, token single-use supervisor, RBAC integral, `Option<i64>` costos, exactitud `FIN-*`, FTS5, Ley 25.326 y reglas ESLint | Completada |
+| **Fase 8 (`5690dea`)** | Migración `007`, `perfil_comercio`, `winspool.drv`, comprobantes RG 1415 `X`/Z/Cambio, WebP sin EXIF, SKU, CSV, scheduler/restauración backups, `producto_series` y tests | Completada |
+| **Fase 9 (`600405d`)** | Alertas reales, `Ctrl+K`, diagnóstico sin secretos, Playwright E2E + `axe-core` + `break-ui` + `@media print`, `verificar-ui.mjs` y `coverage.thresholds` | Completada |
+| **Fase 10** | Migración `008`, DPAPI `CurrentUser`, WSAA CMS/PKCS#7 + WSFEv1 RG 5616/5614, `qrcode` local (`<CodigoQr />`), EMVCo `ar.com.coelsa`, Mercado Pago Orders/Point y `React.lazy` | Completada en código *(pruebas externas/físicas pendientes)* |

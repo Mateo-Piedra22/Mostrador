@@ -1,0 +1,128 @@
+/**
+ * Renderizador SVG declarativo local de códigos QR (`{ size, rects }`).
+ *
+ * No utiliza `dangerouslySetInnerHTML` ni servicios CDN externos.
+ * Mantiene contraste blanco/negro sobre papel claro incluso en tema Obsidiana
+ * para asegurar lectura fiable por cámaras y billeteras digitales.
+ */
+
+import { Copy, Download } from "lucide-react";
+import { toast } from "sonner";
+
+export interface RectQr {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface GeometriaQr {
+  size: number;
+  rects: RectQr[];
+}
+
+function construirSvgDescarga(geometria: GeometriaQr, tamanoPx: number): string {
+  const { size, rects } = geometria;
+  const total = size + 4;
+  const cuerpo = rects
+    .map((r) => `<rect x="${r.x + 2}" y="${r.y + 2}" width="${r.w}" height="${r.h}" />`)
+    .join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${tamanoPx}" height="${tamanoPx}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="white"/><g fill="black">${cuerpo}</g></svg>`;
+}
+
+export function CodigoQr({
+  geometria,
+  payload,
+  tamanoPx = 192,
+  ariaLabel = "Código QR",
+  clase,
+  mostrarAcciones = false,
+  nombreArchivo = "codigo-qr.svg",
+}: {
+  geometria: GeometriaQr;
+  payload?: string | undefined;
+  tamanoPx?: number | undefined;
+  ariaLabel?: string | undefined;
+  clase?: string | undefined;
+  mostrarAcciones?: boolean | undefined;
+  nombreArchivo?: string | undefined;
+}) {
+  const total = Math.max(1, geometria.size) + 4;
+
+  async function manejarCopiar() {
+    if (!payload) return;
+    try {
+      await navigator.clipboard.writeText(payload);
+      toast.success("Código copiado al portapapeles.");
+    } catch {
+      toast.error("No se pudo copiar el código.");
+    }
+  }
+
+  function manejarDescargar() {
+    const svg = construirSvgDescarga(geometria, Math.max(256, tamanoPx));
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = nombreArchivo;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div
+      style={{
+        display: "inline-flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 8,
+      }}
+    >
+      <div
+        style={{
+          background: "var(--paper-pure-bg)",
+          border: "1px solid var(--paper-line)",
+          borderRadius: "var(--radius-sm)",
+          padding: 8,
+          display: "inline-flex",
+        }}
+      >
+        <svg
+          className={clase}
+          viewBox={`0 0 ${total} ${total}`}
+          width={clase ? undefined : tamanoPx}
+          height={clase ? undefined : tamanoPx}
+          role="img"
+          aria-label={ariaLabel}
+          shapeRendering="crispEdges"
+        >
+          <rect width={total} height={total} fill="var(--paper-pure-bg)" />
+          <g fill="var(--paper-pure-ink)">
+            {geometria.rects.map((r, idx) => (
+              <rect key={`${r.x}-${r.y}-${idx}`} x={r.x + 2} y={r.y + 2} width={r.w} height={r.h} />
+            ))}
+          </g>
+        </svg>
+      </div>
+
+      {mostrarAcciones && (
+        <div className="acciones-fila" style={{ justifyContent: "center" }}>
+          {payload && (
+            <button type="button" className="btn btn-sm" onClick={() => void manejarCopiar()}>
+              <Copy size={14} aria-hidden="true" />
+              <span>Copiar código</span>
+            </button>
+          )}
+          <button type="button" className="btn btn-sm" onClick={manejarDescargar}>
+            <Download size={14} aria-hidden="true" />
+            <span>Descargar SVG</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

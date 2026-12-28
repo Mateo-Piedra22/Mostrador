@@ -36,6 +36,8 @@ pub struct AlertasOperativas {
     pub respaldo_atrasado_horas: Option<i64>,
     /// Cantidad de comprobantes en `cola_arca` con estado `'error'` (0 si `mod_arca_fiscal` está desactivado).
     pub comprobantes_arca_error: i64,
+    /// Días restantes para vencimiento del certificado X.509 de ARCA (`<= 30` o vencido; `None` si no aplica).
+    pub cert_arca_vence_dias: Option<i64>,
 }
 
 /// Resultados consolidados para la paleta de comandos `Ctrl+K` (filtrados por permisos RBAC).
@@ -151,14 +153,25 @@ pub fn obtener_alertas_operativas(conn: &Connection) -> Result<AlertasOperativas
         )
         .optional()?
         .unwrap_or(0);
-    let comprobantes_arca_error: i64 = if mod_arca != 0 {
-        conn.query_row(
+    let (comprobantes_arca_error, cert_arca_vence_dias): (i64, Option<i64>) = if mod_arca != 0 {
+        let errs: i64 = conn.query_row(
             "SELECT COUNT(*) FROM cola_arca WHERE estado = 'error'",
             [],
             |r| r.get(0),
-        )?
+        )?;
+        let cert_vto: String = conn
+            .query_row(
+                "SELECT cert_vencimiento FROM arca_config WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let dias_opt =
+            crate::arca::wsfe::dias_hasta_vto_certificado(&cert_vto).filter(|d| *d <= 30);
+        (errs, dias_opt)
     } else {
-        0
+        (0, None)
     };
 
     Ok(AlertasOperativas {
@@ -170,6 +183,7 @@ pub fn obtener_alertas_operativas(conn: &Connection) -> Result<AlertasOperativas
         lotes_vencidos,
         respaldo_atrasado_horas,
         comprobantes_arca_error,
+        cert_arca_vence_dias,
     })
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -20,17 +20,7 @@ import {
 import { Toaster, toast } from "sonner";
 import { BannerActualizacion } from "./componentes/BannerActualizacion";
 import { LogoMostrador } from "./componentes/LogoMostrador";
-import { PanelArcaCobros } from "./componentes/PanelArcaCobros";
-import { PanelCaja } from "./componentes/PanelCaja";
-import { PanelCatalogo } from "./componentes/PanelCatalogo";
-import { PanelClientes } from "./componentes/PanelClientes";
-import { PanelCompras } from "./componentes/PanelCompras";
-import { PanelConfiguracionComercio } from "./componentes/PanelConfiguracionComercio";
-import { PanelImpresionEtiquetas } from "./componentes/PanelImpresionEtiquetas";
 import { PanelPos } from "./componentes/PanelPos";
-import { PanelPresupuestos } from "./componentes/PanelPresupuestos";
-import { PanelReportes } from "./componentes/PanelReportes";
-import { PanelVentas } from "./componentes/PanelVentas";
 import { PantallaLogin } from "./componentes/PantallaLogin";
 import { AsistenteInicial } from "./componentes/ui/AsistenteInicial";
 import { Drawer } from "./componentes/ui/Drawer";
@@ -38,6 +28,42 @@ import { MenuUsuario } from "./componentes/ui/MenuUsuario";
 import { ModalAtajos } from "./componentes/ui/ModalAtajos";
 import { ModalReautenticacion } from "./componentes/ui/ModalReautenticacion";
 import { PaletaComandos, type ItemNavPaleta } from "./componentes/ui/PaletaComandos";
+import { Skeleton } from "./componentes/ui/Skeleton";
+
+const PanelArcaCobros = lazy(() =>
+  import("./componentes/PanelArcaCobros").then((m) => ({ default: m.PanelArcaCobros })),
+);
+const PanelCaja = lazy(() =>
+  import("./componentes/PanelCaja").then((m) => ({ default: m.PanelCaja })),
+);
+const PanelCatalogo = lazy(() =>
+  import("./componentes/PanelCatalogo").then((m) => ({ default: m.PanelCatalogo })),
+);
+const PanelClientes = lazy(() =>
+  import("./componentes/PanelClientes").then((m) => ({ default: m.PanelClientes })),
+);
+const PanelCompras = lazy(() =>
+  import("./componentes/PanelCompras").then((m) => ({ default: m.PanelCompras })),
+);
+const PanelConfiguracionComercio = lazy(() =>
+  import("./componentes/PanelConfiguracionComercio").then((m) => ({
+    default: m.PanelConfiguracionComercio,
+  })),
+);
+const PanelImpresionEtiquetas = lazy(() =>
+  import("./componentes/PanelImpresionEtiquetas").then((m) => ({
+    default: m.PanelImpresionEtiquetas,
+  })),
+);
+const PanelPresupuestos = lazy(() =>
+  import("./componentes/PanelPresupuestos").then((m) => ({ default: m.PanelPresupuestos })),
+);
+const PanelReportes = lazy(() =>
+  import("./componentes/PanelReportes").then((m) => ({ default: m.PanelReportes })),
+);
+const PanelVentas = lazy(() =>
+  import("./componentes/PanelVentas").then((m) => ({ default: m.PanelVentas })),
+);
 import { ProveedorPerfil, usePerfil } from "./lib/ContextoPerfil";
 import { ProveedorSesion } from "./lib/ContextoSesion";
 import { enEntornoTauri, extraerMensajeError, registrarManejadorSesionInvalida } from "./lib/ipc";
@@ -361,6 +387,18 @@ function AppInterna() {
             accion: () => irAVista("reportes"),
             etiquetaAccion: "Revisar",
           }
+        : alertas &&
+            alertas.cert_arca_vence_dias !== null &&
+            alertas.cert_arca_vence_dias !== undefined &&
+            alertas.cert_arca_vence_dias <= 30
+          ? {
+              texto:
+                alertas.cert_arca_vence_dias < 0
+                  ? "El certificado de facturación electrónica está vencido."
+                  : `El certificado de facturación electrónica vence en ${alertas.cert_arca_vence_dias} ${alertas.cert_arca_vence_dias === 1 ? "día" : "días"}.`,
+              accion: () => irAVista("facturacion"),
+              etiquetaAccion: "Renovar",
+            }
         : alertas && alertas.comprobantes_arca_error > 0
           ? {
               texto: `Hay ${alertas.comprobantes_arca_error} ${alertas.comprobantes_arca_error === 1 ? "comprobante pendiente" : "comprobantes pendientes"} con error.`,
@@ -477,26 +515,36 @@ function AppInterna() {
           >
             {vista === "pos" ? (
               <PanelPos />
-            ) : vista === "ventas" ? (
-              <PanelVentas />
-            ) : vista === "caja" ? (
-              <PanelCaja />
-            ) : vista === "clientes" ? (
-              <PanelClientes />
-            ) : vista === "presupuestos" ? (
-              <PanelPresupuestos onCargadoEnPos={() => irAVista("pos")} />
-            ) : vista === "productos" ? (
-              <PanelCatalogo />
-            ) : vista === "compras" ? (
-              <PanelCompras />
-            ) : vista === "reportes" ? (
-              <PanelReportes />
-            ) : vista === "etiquetas" ? (
-              <PanelImpresionEtiquetas />
-            ) : vista === "facturacion" ? (
-              <PanelArcaCobros />
             ) : (
-              <PanelConfiguracionComercio />
+              <Suspense
+                fallback={
+                  <div className="card">
+                    <Skeleton filas={6} />
+                  </div>
+                }
+              >
+                {vista === "ventas" ? (
+                  <PanelVentas />
+                ) : vista === "caja" ? (
+                  <PanelCaja />
+                ) : vista === "clientes" ? (
+                  <PanelClientes />
+                ) : vista === "presupuestos" ? (
+                  <PanelPresupuestos onCargadoEnPos={() => irAVista("pos")} />
+                ) : vista === "productos" ? (
+                  <PanelCatalogo />
+                ) : vista === "compras" ? (
+                  <PanelCompras />
+                ) : vista === "reportes" ? (
+                  <PanelReportes />
+                ) : vista === "etiquetas" ? (
+                  <PanelImpresionEtiquetas />
+                ) : vista === "facturacion" ? (
+                  <PanelArcaCobros />
+                ) : (
+                  <PanelConfiguracionComercio />
+                )}
+              </Suspense>
             )}
           </main>
         </div>

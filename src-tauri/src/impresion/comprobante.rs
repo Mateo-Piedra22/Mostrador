@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::arca::qr_matriz::{self, QrGeometria};
 use crate::core::dinero::{
     calcular_iva_incluido, formatear_centavos_es, formatear_milesimas_es, Centavos, Milesimas,
     PuntosBase,
@@ -160,6 +161,8 @@ pub struct ComprobanteVenta {
     pub cae_vencimiento: Option<String>,
     /// URL oficial del QR fiscal ARCA v1 (solo si existe CAE real).
     pub qr_url: Option<String>,
+    /// Matriz QR local lista para `<CodigoQr />` (solo si `es_fiscal && qr_url` existe).
+    pub qr_geometria: Option<QrGeometria>,
 }
 
 fn etiqueta_alicuota(bps: u32) -> String {
@@ -525,6 +528,13 @@ pub fn obtener_comprobante_venta(
         anulada: anulada_int != 0,
         cae,
         cae_vencimiento,
+        qr_geometria: if es_fiscal {
+            qr_url
+                .as_deref()
+                .and_then(|u| qr_matriz::generar_qr_svg_geometria(u).ok())
+        } else {
+            None
+        },
         qr_url,
     })
 }

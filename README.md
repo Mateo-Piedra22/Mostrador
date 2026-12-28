@@ -5,7 +5,7 @@
     <strong>Sistema de punto de venta (POS) y gestión comercial local-first para comercios minoristas de Argentina.</strong>
   </p>
   <p>
-    Offline, con aritmética exacta en enteros, arquitectura multirubro en evolución hacia operación profesional completa, impresión térmica ESC/POS y preparación fiscal para ARCA (ex-AFIP).
+    Offline, con aritmética exacta en enteros, arquitectura multirubro real, impresión térmica Windows RAW / ESC-POS, accesibilidad WCAG 2.2 AA+ e integración real preparada para ARCA (ex-AFIP), Transferencias 3.0 y Mercado Pago.
   </p>
 
   <p>
@@ -32,34 +32,37 @@
   </p>
 </div>
 
-> **Estado honesto de `v0.4.0` (en saneamiento — Fase 6):** Mostrador ya compila, ejecuta operaciones locales con SQLite WAL y cuenta con base de seguridad Argon2id, ventas/caja/clientes/catálogo/compras/reportes e impresión ESC/POS por TCP. Sin embargo, tras la auditoría integral de `v0.4.0`:
-> - **ARCA / AFIP:** actualmente es **simulación local de homologación** (`produccion` quedó bloqueada explícitamente en Fase 6). La firma CMS/PKCS#7, WSAA real y WSFEv1 (RG 5616 / RG 5614) llegan en **Fase 10**.
-> - **Cobros digitales:** QR EMVCo es preliminar (ajuste COELSA/CUIT/CBU-CVU en Fase 10) y Mercado Pago almacena solo configuración estática (sin API/OAuth/webhooks todavía).
-> - **Respaldos:** hoy funcionan las copias **manuales** `.sqlite.gz`; el scheduler automático y la restauración atómica verificada llegan en **Fase 8**.
-> - **Multirubro y UX/UI:** los 8 flags de `perfil_comercio` aún se persisten sin adaptar dinámicamente la UI, y el frontend requiere el rediseño operativo, gating RBAC visual y pruebas E2E de **Fases 7–9**. Ver hoja de ruta en [tasks/plan.md](tasks/plan.md).
+> **Estado honesto rumbo a `v0.5.0` (Fases 6–10 completadas en código y pruebas automatizadas):** Mostrador implementa en código la totalidad de los módulos operativos locales, seguridad endurecida, pruebas automatizadas unitarias/E2E/`axe-core` y los clientes reales en Rust puro para **ARCA WSAA/WSFEv1 (RG 5616 / RG 5614 / QR v1 `arca.gob.ar`)**, **QR Transferencias 3.0 EMVCo (`ar.com.coelsa`)** y **Mercado Pago Orders/Point**.
+>
+> **Validaciones externas/físicas pendientes por cada comercio (no ejecutadas en CI ni en este entorno):**
+> - Emisión en vivo con **certificado `.crt`/`.key` real de homologación o producción ARCA**.
+> - Cobros en vivo con **credenciales sandbox/producción de Mercado Pago** (token guardado vía DPAPI).
+> - Escaneo y pago real con **billetera digital sobre Transferencias 3.0**.
+> - Prueba física con **impresora térmica USB Windows (`winspool.drv`)** y cajón de dinero `ESC p`.
+> - **Firma Authenticode** opcional para el instalador Windows (adicional a la firma minisign del actualizador).
 
 ---
 
 ## Por qué Mostrador
 
-- **Local-first**: opera sin Internet sobre **SQLite WAL** en `%LOCALAPPDATA%\Mostrador` (fuera de carpetas sincronizadas como OneDrive).
-- **Exactitud monetaria e impositiva en el núcleo**: todo importe se almacena y opera en `Centavos(i64)`, `Milesimas(i64)` y `PuntosBase(u32)` (`1050 = 10,5% IVA`) con cálculo intermedio `i128` y redondeo *half-up*. *(La migración total de inputs en formularios frontend heredados se completa en Fase 7.)*
-- **Seguridad nativa**: **Argon2id**, sesiones **CSPRNG** de 256 bits (hash SHA-256 en SQLite), matriz de 25 permisos granulares en backend y auditoría. *(Endurecimiento adicional de bypasses y gating frontend en Fases 7–9.)*
-- **Base argentina**: validador CUIT Módulo 11, parser de balanzas EAN-13 (`20–29`), billetes ARS en arqueo y esquema listo para ARCA/AFIP y QR interoperable.
-- **Actualizaciones firmadas**: instalador Windows NSIS firmado con **minisign** y verificación de `latest.json` con checkpoint limpio de SQLite WAL antes de reiniciar.
+- **Local-first**: opera sin Internet sobre **SQLite WAL + FTS5** en `%LOCALAPPDATA%\Mostrador` (fuera de carpetas sincronizadas como OneDrive), con esquema en **versión 8**.
+- **Exactitud monetaria e impositiva**: todo importe se opera en `Centavos(i64)`, `Milesimas(i64)` y `PuntosBase(u32)` (`1050 = 10,5% IVA`) con cálculo intermedio `i128` y redondeo *half-up*, validado contra vectores compartidos (`fixtures/vectores_paridad.json`).
+- **Seguridad nativa**: **Argon2id**, sesiones **CSPRNG** (hash SHA-256), token single-use de supervisor (`BE-04`), matriz de 25 permisos en backend y frontend, secretos en reposo cifrados con **DPAPI `CurrentUser`** en Windows y `unsafe_code = "forbid"`.
+- **Base argentina**: CUIT Módulo 11, CBU/CVU doble DV BCRA, EAN-13/EAN-8 GS1, balanzas EAN-13 (`20–29`), billetes ARS en arqueo, comprobante X RG 1415, RG 5616 (`CondicionIVAReceptorId`) y RG 5614 (Transparencia Fiscal).
+- **Calidad verificada**: `54/54` tests Rust (`--locked`), `56/56` tests Vitest (`15/15` archivos con umbrales de cobertura), `6/6` tests Playwright E2E con **`axe-core`** (WCAG 2.2 AA+, `0` violaciones críticas/serias), gate estático `scripts/verificar-ui.mjs` y `0` warnings de chunks `> 500 kB` en Vite.
 
 ---
 
-## Estado real por módulo (`v0.4.0` + Fase 6)
+## Estado real por módulo (`v0.5.0`)
 
-| Módulo | Estado real | Qué incluye hoy y qué falta |
+| Módulo | Estado en código | Qué incluye hoy y verificación |
 | --- | :---: | --- |
-| **Fundación y datos** | Operativo (con ajustes) | Tauri v2 (`unsafe_code = "forbid"`), SQLite WAL (`rusqlite 0.44.0` / `libsqlite3-sys 0.41.0`, SQLite `3.55.0`), migrador `mostrador.json` (prototipo Blood v1–v7, no idempotente aún), actualizador firmado y CI/CD endurecido en Fase 6. |
-| **Seguridad y RBAC** | Parcial | Argon2id, sesiones revocables, rate-limiting, 25 permisos y auditoría en backend. Pendiente: cerrar bypass booleano de supervisor, fugas de costos, gating `tienePermiso` en frontend y escape estricto SVG (Fases 7–9). |
-| **Core transaccional (POS)** | Parcial | Carritos/esperas persistidos, pagos N-mixtos, devoluciones prorrateadas (`FIN-01/02/03`), caja por billetes ARS, cta. cte. bidireccional (`FIN-08`) y presupuestos (`FIN-09`). Pendiente: rediseño POS `F1–F12`, combos/listas/promos al vender y corrección de ajuste de medios de pago (Fases 7–8). |
-| **Catálogo, balanzas y compras** | Parcial | Categorías, unidades, IVA, listas, productos, historial, aumento masivo, parser EAN-13, USB HID, compras y proveedores. Pendiente: tablas estiladas, editores de variantes/lotes/combos, FTS5 real y virtualización (Fases 7–8). |
-| **Impresión, UX y P&L** | Parcial | Temas **Papel** / **Obsidiana**, ESC/POS PC858 (TCP 9100 funcional; Spooler USB Windows nativo `winspool.drv` en Fase 8), etiquetas SVG, P&L y backups manuales `.sqlite.gz`. Pendiente: comprobante X/A/B/C en `58/80/A4`, `@page`, scheduler/restauración, `axe-core` y E2E Playwright (Fases 7–9). |
-| **ARCA/AFIP y cobros digitales** | Simulado / preliminar | Resguardo PEM, `cola_arca` y simulación local de homologación (**producción bloqueada** en Fase 6). WSAA/WSFEv1 reales (RG 5616 / RG 5614), QR fiscal con importe exacto, Transferencias 3.0 COELSA y Mercado Pago real en **Fase 10**. |
+| **Fundación y datos** | Completo | Tauri v2 (`unsafe_code = "forbid"`), SQLite WAL (`rusqlite 0.44.0` / SQLite `3.55.0`), migraciones idempotentes `001–008`, migrador Blood v1–v7, actualizador firmado minisign y CI/CD endurecido (Node 24 + SHAs + audits bloqueantes). |
+| **Seguridad y RBAC** | Completo | Argon2id, sesiones revocables, rate-limiting, token single-use de supervisor, 25 permisos en Rust y UI, costos protegidos (`Option<i64>`), cierre ciego real, DPAPI `CurrentUser` y exportación de diagnóstico sin secretos. |
+| **Core transaccional (POS)** | Completo | Arranque directo en Vender, atajos `F1–F12`, carrito/esperas persistidos, pagos N-mixtos con ajuste por medio en vivo, devoluciones parciales prorrateadas (`FIN-01..FIN-03`), caja billetes ARS con Reporte Z, cta. cte. (`FIN-08`), presupuestos (`FIN-09`) y escáner HID serial con beep Web Audio. |
+| **Catálogo, balanzas, CSV e imágenes** | Completo | FTS5 sanitizado + paginación, tabla virtualizada, SKU automático (5 modos), imágenes **WebP** locales sin EXIF, variantes/lotes FEFO/series/combos/listas/promos conectados a ventas, balanzas EAN-13, compras multi-ítem e import/export CSV (`es-AR`, UTF-8 BOM + `;`). |
+| **Impresión, UX y P&L** | Completo *(USB físico pendiente)* | Temas **Papel** / **Obsidiana**, `ui/` accesible + `Sonner` + `Ctrl+K` + drawer móvil, comprobantes `X`/`A`/`B`/`C` en `58/80/A4` con `@page`, ESC/POS TCP 9100 + `winspool.drv` RAW Unicode, etiquetas JSX (`EAN-13`/`Code 128B`), QR SVG declarativo local (`qrcode`), P&L ABC y scheduler/restauración atómica `.sqlite.gz`. |
+| **ARCA/AFIP y cobros digitales** | Implementado *(validación externa pendiente)* | RustCrypto pure-Rust (`cms`, `rsa 0.10.0`, `x509-cert`), WSAA CMS/PKCS#7 + cache TA cifrado, WSFEv1 (`FECompUltimoAutorizado`, `FEParamGetCondicionIvaReceptor`, `FECAESolicitar`, RG 5616/5614, `AlicIva`, `CbtesAsoc`, backoff `1m–6h`), QR fiscal v1 `arca.gob.ar`, EMVCo `ar.com.coelsa` y Mercado Pago Orders/Point verificados con `TransporteMock` (cero CAE ficticio). |
 
 ---
 
@@ -67,29 +70,29 @@
 
 ```mermaid
 flowchart LR
-    UI["Frontend React 19\n(TypeScript estricto + Vite)"] --> IPC["Comandos IPC Tauri v2\n(Autorización RBAC por permiso)"]
+    UI["Frontend React 19 (code-splitting lazy)\nTypeScript estricto + Vite + ui/"] --> IPC["Comandos IPC Tauri v2\n(Autorización RBAC por permiso)"]
     IPC --> DOM["Módulos Rust de Dominio\ncore · seguridad · transacciones\ncatalogo · impresion · reportes · arca"]
-    DOM --> DB[("SQLite WAL + FTS5\n%LOCALAPPDATA%\\Mostrador")]
-    DOM --> PRT["Térmica ESC/POS PC858\nTCP 9100 / Spooler (Fase 8 USB RAW)"]
-    DOM --> ARCA["ARCA / AFIP\nCola Outbox (Real en Fase 10)"]
+    DOM --> DB[("SQLite WAL + FTS5 (v8)\n%LOCALAPPDATA%\\Mostrador")]
+    DOM --> SEC["DPAPI CurrentUser\nClave ARCA · TA · Token MP"]
+    DOM --> PRT["Térmica ESC/POS PC858\nwinspool.drv RAW / TCP 9100"]
+    DOM --> ARCA["ARCA WSAA / WSFEv1\nTLS rustls + quick-xml"]
+    DOM --> MP["Mercado Pago Orders / Point\nHTTPS rustls + QR local"]
     IPC --> UPD["Actualizador Firmado\nminisign + latest.json"]
 ```
 
-*(El prototipo histórico Blood ya no reside en `main`; se conserva en el tag anotado `archive/blood-prototype`.)*
+*(El prototipo histórico Blood no reside en `main`; se conserva en el tag anotado `archive/blood-prototype`.)*
 
 ---
 
 ## Instalación rápida (usuarios en Windows)
 
-1. Descargá el último instalador firmado `Mostrador_<versión>_x64-setup.exe` desde [Releases](https://github.com/Mateo-Piedra22/Mostrador/releases/latest).
+1. Descargá el instalador firmado `Mostrador_<versión>_x64-setup.exe` desde [Releases](https://github.com/Mateo-Piedra22/Mostrador/releases/latest).
 2. Ejecutá el instalador (modo usuario actual, no requiere permisos de administrador).
 3. Al abrir **Mostrador**:
    - La base de datos se crea en `%LOCALAPPDATA%\Mostrador\mostrador.sqlite`.
    - Los respaldos `.sqlite.gz` se guardan en `%LOCALAPPDATA%\Mostrador\respaldos\`.
-   - Los certificados ARCA (si se cargan) se resguardan en `%LOCALAPPDATA%\Mostrador\certificados\`.
-4. Consultá la [Guía de Usuario](docs/GUIA_USUARIO.md) para puesta en marcha y operación diaria.
-
-> **Integridad del instalador**: cada release incluye `SHA256SUMS.txt` y firma criptográfica `.sig` verificada automáticamente por el actualizador.
+   - Los secretos (clave privada ARCA, TA y token de Mercado Pago) se cifran con **DPAPI `CurrentUser`** en el equipo.
+4. Consultá la [Guía de Usuario](docs/GUIA_USUARIO.md) para puesta en marcha, credenciales reales de ARCA/Mercado Pago y operación diaria.
 
 ---
 
@@ -102,15 +105,18 @@ flowchart LR
 
 ### Comandos principales
 ```powershell
-pnpm install              # Instala dependencias frontend (0 CVEs en Fase 6)
-pnpm dev                  # Servidor Vite (vista navegador en modo vista previa)
+pnpm install              # Instala dependencias frontend
+pnpm dev                  # Servidor Vite (modo vista previa)
 pnpm exec tauri dev       # App de escritorio completa (Tauri v2 + Rust)
 pnpm exec tauri build     # Compila binario release + instalador Windows NSIS
 
 pnpm docs:generar         # Regenera docs/ESQUEMA_BD.md y docs/COMANDOS_IPC.md
-pnpm docs:verificar       # Verifica sincronización de docs, comandos y versiones (CI)
+pnpm docs:verificar       # Verifica sincronización de docs, comandos y versiones
+node scripts/verificar-ui.mjs  # Gate estático de tokens, tablas, XSS y copy humano
+pnpm test:coverage        # Vitest + umbrales de cobertura V8
+pnpm exec playwright test # E2E visual, responsive, @media print y axe-core
 pnpm audit --audit-level=high
-pnpm verificar:todo       # Ejecuta TS, ESLint, Vitest, Build, Docs, fmt, clippy y cargo test
+pnpm verificar:todo       # Suite integral de verificación
 ```
 
 ---
@@ -119,18 +125,18 @@ pnpm verificar:todo       # Ejecuta TS, ESLint, Vitest, Build, Docs, fmt, clippy
 
 | Documento | Contenido |
 | --- | --- |
-| [docs/GUIA_USUARIO.md](docs/GUIA_USUARIO.md) | Manual práctico honesto de instalación, uso y limitaciones actuales. |
-| [PRODUCT.md](PRODUCT.md) | Visión, 19 mandatos de producto, perfiles multirubro y estado real. |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Arquitectura por capas, invariantes financieros, SQLite WAL y deuda conocida. |
-| [DESIGN.md](DESIGN.md) | Tokens reales de `tokens.css`, contrastes detectados y sistema de diseño objetivo. |
-| [SECURITY.md](SECURITY.md) | Controles activos, hallazgos abiertos de auditoría y reporte de vulnerabilidades. |
-| [docs/MATRIZ_CUMPLIMIENTO_NORMAS.md](docs/MATRIZ_CUMPLIMIENTO_NORMAS.md) | Matriz retroactiva SSOT, IRAM/ISO, OWASP, WCAG y normativa ARCA/leyes AR. |
-| [tasks/plan.md](tasks/plan.md) | Plan maestro Fases 0–5 (historial) y Fases 6–10 (hoja de ruta verificable). |
+| [docs/GUIA_USUARIO.md](docs/GUIA_USUARIO.md) | Manual práctico de instalación, operación diaria, ARCA y cobros digitales. |
+| [PRODUCT.md](PRODUCT.md) | Visión, los 19 mandatos de producto, perfiles multirubro y estado real `v0.5.0`. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Arquitectura por capas, migraciones `001–008`, invariantes `FIN-*` y clientes reales. |
+| [DESIGN.md](DESIGN.md) | Sistema *Operate*, tokens Papel/Obsidiana, biblioteca `ui/`, `Sonner`, `axe-core` y `verificar-ui.mjs`. |
+| [SECURITY.md](SECURITY.md) | Controles activos, DPAPI, RustCrypto, `cargo audit` y reporte de vulnerabilidades. |
+| [docs/MATRIZ_CUMPLIMIENTO_NORMAS.md](docs/MATRIZ_CUMPLIMIENTO_NORMAS.md) | Matriz normativa SSOT, IRAM/ISO, OWASP, WCAG 2.2 AA+, ARCA y leyes AR. |
+| [tasks/plan.md](tasks/plan.md) | Plan maestro Fases 0–10 y checklist de validación externa/física. |
 | [tasks/todo.md](tasks/todo.md) | Checklist operativo con criterios binarios de aceptación. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Guía de contribución, convenciones en español y flujo de Pull Requests. |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Código de conducta (Contributor Covenant v2.1). |
 | [CHANGELOG.md](CHANGELOG.md) | Historial de cambios versionado (`git-cliff`). |
-| [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md) | Tablas, columnas (incluidas migraciones), índices y triggers *(autogenerado)*. |
+| [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md) | Tablas, columnas, índices y triggers *(autogenerado)*. |
 | [docs/COMANDOS_IPC.md](docs/COMANDOS_IPC.md) | Comandos Tauri IPC y permisos RBAC *(autogenerado)*. |
 | [docs/LANZAMIENTOS.md](docs/LANZAMIENTOS.md) | Publicación segura de releases firmados y actualizador automático. |
 
