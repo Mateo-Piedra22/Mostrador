@@ -82,7 +82,7 @@ mod tests {
                         proveedor_id: None,
                         unidad_id: None,
                         alicuota_iva_id: None,
-                        costo_centavos: 300_000,
+                        costo_centavos: Some(300_000),
                         precio_centavos: 400_000,
                         stock_milli: 10_000,
                         stock_min_milli: 2_000,
@@ -110,7 +110,7 @@ mod tests {
             motivo: "Ajuste lista proveedor".to_string(),
         };
         let previa = bd
-            .con_conexion(|conn| previsualizar_aumento_masivo(conn, &filtro))
+            .con_conexion(|conn| previsualizar_aumento_masivo(conn, &actor, &filtro))
             .unwrap();
         assert_eq!(previa.len(), 1);
         assert_eq!(previa[0].valor_nuevo_centavos, 440_000);
@@ -188,7 +188,7 @@ mod tests {
                     proveedor_id: None,
                     unidad_id: None,
                     alicuota_iva_id: None,
-                    costo_centavos: 500_000,
+                    costo_centavos: Some(500_000),
                     precio_centavos: 800_000,
                     stock_milli: 20_000,
                     stock_min_milli: 1_000,
@@ -200,7 +200,7 @@ mod tests {
                     activo: true,
                     codigos: vec![CodigoBarras {
                         id: 0,
-                        codigo: "7790001122334".to_string(),
+                        codigo: "7790001122339".to_string(),
                         es_principal: true,
                         cantidad_bulto_milli: 6_000,
                     }],
@@ -213,17 +213,247 @@ mod tests {
         .unwrap();
 
         let res_bulto = bd
-            .con_conexion(|conn| resolver_codigo_barras_pos(conn, "7790001122334"))
+            .con_conexion(|conn| resolver_codigo_barras_pos(conn, &actor, "7790001122339"))
             .unwrap()
             .unwrap();
         assert_eq!(res_bulto.origen, "codigo_barras");
         assert_eq!(res_bulto.cantidad_milli, 6_000);
 
         let res_balanza = bd
-            .con_conexion(|conn| resolver_codigo_barras_pos(conn, "2000123015005"))
+            .con_conexion(|conn| resolver_codigo_barras_pos(conn, &actor, "2000123015002"))
             .unwrap()
             .unwrap();
         assert_eq!(res_balanza.origen, "balanza_peso");
         assert_eq!(res_balanza.cantidad_milli, 1_500);
+
+        // BE-24: dígito verificador de balanza inválido debe rechazarse
+        let err_dv =
+            bd.con_conexion(|conn| resolver_codigo_barras_pos(conn, &actor, "2000123015005"));
+        assert!(err_dv.is_err());
+    }
+
+    #[test]
+    fn fts5_paginacion_upsert_ids_y_preservacion_costo_rbac() {
+        use super::productos::{
+            listar_productos, obtener_producto_detalle, CodigoBarras, ComponenteCombo,
+            LoteProducto, VarianteProducto,
+        };
+        let bd = BaseDatos::en_memoria().unwrap();
+        let (admin, cajero) = bd
+            .con_conexion(|conn| {
+                let admin = seguridad::resolver_sesion(conn, None)?;
+                let cajero_rol: i64 =
+                    conn.query_row("SELECT id FROM roles WHERE codigo = 'cajero'", [], |r| {
+                        r.get(0)
+                    })?;
+                let admin_rol: i64 =
+                    conn.query_row("SELECT id FROM roles WHERE codigo = 'admin'", [], |r| {
+                        r.get(0)
+                    })?;
+                let admin_id: i64 = conn.query_row(
+                    "SELECT id FROM usuarios WHERE nombre = 'Mostrador'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                seguridad::guardar_usuario(
+                    conn,
+                    &admin,
+                    &seguridad::EntradaUsuario {
+                        id: Some(admin_id),
+                        nombre: "Mostrador".to_string(),
+                        rol_id: admin_rol,
+                        pin: Some("123456".to_string()),
+                        activo: true,
+                    },
+                )?;
+                // Dar catalog.edit temporalmente al cajero (sin catalog.see_cost) para probar BE-08
+                let rol_c = seguridad::listar_roles(conn)?
+                    .into_iter()
+                    .find(|r| r.id == cajero_rol)
+                    .unwrap();
+                let mut perms = rol_c.permisos;
+                perms.push("catalog.edit".to_string());
+                seguridad::guardar_rol(
+                    conn,
+                    &admin,
+                    &seguridad::EntradaRol {
+                        id: Some(rol_c.id),
+                        codigo: rol_c.codigo,
+                        nombre: rol_c.nombre,
+                        descripcion: rol_c.descripcion,
+                        permisos: perms,
+                    },
+                )?;
+                seguridad::guardar_usuario(
+                    conn,
+                    &admin,
+                    &seguridad::EntradaUsuario {
+                        id: None,
+                        nombre: "CajeroEdit".to_string(),
+                        rol_id: cajero_rol,
+                        pin: Some("4321".to_string()),
+                        activo: true,
+                    },
+                )?;
+                seguridad::actualizar_config_seguridad(
+                    conn,
+                    &admin,
+                    &seguridad::ConfigSeguridad {
+                        seguridad_activa: true,
+                        sesion_ttl_min: 60,
+                        max_intentos_login: 5,
+                        bloqueo_login_min: 5,
+                    },
+                )?;
+                let a = seguridad::iniciar_sesion(conn, "Mostrador", "123456")?.sesion;
+                let c = seguridad::iniciar_sesion(conn, "CajeroEdit", "4321")?.sesion;
+                Ok((a, c))
+            })
+            .unwrap();
+
+        bd.con_conexion(|conn| {
+            let p1 = guardar_producto(
+                conn,
+                &admin,
+                &GuardarProductoEntrada {
+                    id: None,
+                    sku: "COMBO-COMP".to_string(),
+                    nombre: "Alfajor Artesanal".to_string(),
+                    variante: String::new(),
+                    marca: "Sur".to_string(),
+                    ubicacion: String::new(),
+                    categoria_id: None,
+                    proveedor_id: None,
+                    unidad_id: None,
+                    alicuota_iva_id: None,
+                    costo_centavos: Some(120_000),
+                    precio_centavos: 250_000,
+                    stock_milli: 10_000,
+                    stock_min_milli: 1_000,
+                    stock_obj_milli: 10_000,
+                    controla_stock: true,
+                    es_pesable: false,
+                    es_combo: false,
+                    favorito: false,
+                    activo: true,
+                    codigos: vec![CodigoBarras {
+                        id: 0,
+                        codigo: "7790895000997".to_string(),
+                        es_principal: true,
+                        cantidad_bulto_milli: 1_000,
+                    }],
+                    variantes: vec![VarianteProducto {
+                        id: 0,
+                        atributos_json: "{\"sabor\":\"Negro\"}".to_string(),
+                        sku_variante: "ALF-NEG".to_string(),
+                        stock_milli: 5_000,
+                        precio_extra_centavos: 0,
+                        activa: true,
+                    }],
+                    lotes: vec![LoteProducto {
+                        id: 0,
+                        lote: "L1".to_string(),
+                        vence_el: "2027-06-01".to_string(),
+                        cantidad_milli: 10_000,
+                    }],
+                    combo_componentes: Vec::new(),
+                },
+            )?;
+            let cb_id_orig = p1.codigos[0].id;
+            let var_id_orig = p1.variantes[0].id;
+            let lote_id_orig = p1.lotes[0].id;
+
+            // BE-08 + BE-21: cajero edita enviando costo_centavos=None y mismos IDs de satélites
+            let editado = guardar_producto(
+                conn,
+                &cajero,
+                &GuardarProductoEntrada {
+                    id: Some(p1.producto.id),
+                    sku: "COMBO-COMP".to_string(),
+                    nombre: "Alfajor Artesanal Premium".to_string(),
+                    variante: String::new(),
+                    marca: "Sur".to_string(),
+                    ubicacion: String::new(),
+                    categoria_id: None,
+                    proveedor_id: None,
+                    unidad_id: None,
+                    alicuota_iva_id: None,
+                    costo_centavos: Some(0), // intento de pisar a 0 sin catalog.see_cost
+                    precio_centavos: 260_000,
+                    stock_milli: 10_000,
+                    stock_min_milli: 1_000,
+                    stock_obj_milli: 10_000,
+                    controla_stock: true,
+                    es_pesable: false,
+                    es_combo: false,
+                    favorito: false,
+                    activo: true,
+                    codigos: p1.codigos,
+                    variantes: p1.variantes,
+                    lotes: p1.lotes,
+                    combo_componentes: Vec::new(),
+                },
+            )?;
+            assert_eq!(editado.producto.costo_centavos, None);
+            assert_eq!(editado.codigos[0].id, cb_id_orig);
+            assert_eq!(editado.variantes[0].id, var_id_orig);
+            assert_eq!(editado.lotes[0].id, lote_id_orig);
+
+            // Admin confirma que costo real sigue intacto ($1.200)
+            let det_admin = obtener_producto_detalle(conn, &admin, p1.producto.id)?;
+            assert_eq!(det_admin.producto.costo_centavos, Some(120_000));
+
+            // BE-22: FTS5 + paginación
+            let pag = listar_productos(
+                conn,
+                &admin,
+                "Artesanal",
+                None,
+                true,
+                false,
+                Some(10),
+                Some(0),
+            )?;
+            assert_eq!(pag.total, 1);
+            assert_eq!(pag.items.len(), 1);
+
+            // BE-36: combo no puede tener ciclo consigo mismo
+            let err_ciclo = guardar_producto(
+                conn,
+                &admin,
+                &GuardarProductoEntrada {
+                    id: Some(p1.producto.id),
+                    sku: "COMBO-COMP".to_string(),
+                    nombre: "Alfajor Artesanal Premium".to_string(),
+                    variante: String::new(),
+                    marca: "Sur".to_string(),
+                    ubicacion: String::new(),
+                    categoria_id: None,
+                    proveedor_id: None,
+                    unidad_id: None,
+                    alicuota_iva_id: None,
+                    costo_centavos: Some(120_000),
+                    precio_centavos: 260_000,
+                    stock_milli: 10_000,
+                    stock_min_milli: 1_000,
+                    stock_obj_milli: 10_000,
+                    controla_stock: true,
+                    es_pesable: false,
+                    es_combo: true,
+                    favorito: false,
+                    activo: true,
+                    codigos: Vec::new(),
+                    variantes: Vec::new(),
+                    lotes: Vec::new(),
+                    combo_componentes: vec![ComponenteCombo {
+                        componente_producto_id: p1.producto.id,
+                        cantidad_milli: 1_000,
+                    }],
+                },
+            );
+            assert!(err_ciclo.is_err());
+            Ok(())
+        })
+        .unwrap();
     }
 }

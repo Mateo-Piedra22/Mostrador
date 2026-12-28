@@ -5,10 +5,14 @@
 //! - Si el medio de pago impacta caja física, se inserta un único `movimientos_caja(tipo='devolucion')`.
 //! - Si el medio de pago requiere cliente (`fiado`), se registra en `cliente_movimientos`.
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::core::dinero::{calcular_total_linea, Centavos, Milesimas};
+use crate::core::dinero::{
+    calcular_iva_incluido, calcular_total_linea, Centavos, Milesimas, PuntosBase,
+};
 use crate::core::fecha::ahora_local_iso;
 use crate::core::validacion::validar_texto_obligatorio;
 use crate::error::ErrorMostrador;
@@ -61,8 +65,8 @@ pub struct DevolucionResumen {
     pub medio_pago_nombre: String,
     /// Monto reembolsado en centavos.
     pub reembolso_centavos: i64,
-    /// Costo devuelto en centavos.
-    pub costo_centavos: i64,
+    /// Costo devuelto en centavos (`None` sin permiso `catalog.see_cost`).
+    pub costo_centavos: Option<i64>,
     /// IVA devuelto prorrateado en centavos.
     pub iva_centavos: i64,
     /// `true` si repuso stock.
@@ -104,7 +108,7 @@ pub fn registrar_devolucion(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((cliente_id, subtotal_venta, iva_venta, total_venta, anulada)) = venta else {
+    let Some((cliente_id, subtotal_venta, _iva_venta, total_venta, anulada)) = venta else {
         return Err(ErrorMostrador::NoEncontrado(format!(
             "Venta #{}",
             entrada.venta_id
@@ -142,11 +146,32 @@ pub fn registrar_devolucion(
     struct LineaDev {
         venta_item_id: i64,
         producto_id: Option<i64>,
+        variante_id: Option<i64>,
         sku: String,
         nombre: String,
         qty_milli: i64,
         bruto_centavos: i64,
         costo_centavos: i64,
+        alicuota_iva_bps: u32,
+    }
+
+    // BE-10: Consolidar cantidades si entrada.items repite el mismo venta_item_id
+    let mut agrupado: HashMap<i64, i64> = HashMap::new();
+    let mut orden_items: Vec<i64> = Vec::new();
+    for it in &entrada.items {
+        if it.cantidad_milli <= 0 {
+            return Err(ErrorMostrador::Validacion(
+                "La cantidad a devolver debe ser mayor a cero.".to_string(),
+            ));
+        }
+        if let Some(prev) = agrupado.get_mut(&it.venta_item_id) {
+            *prev = prev.checked_add(it.cantidad_milli).ok_or_else(|| {
+                ErrorMostrador::Validacion("Overflow al acumular devolución.".to_string())
+            })?;
+        } else {
+            orden_items.push(it.venta_item_id);
+            agrupado.insert(it.venta_item_id, it.cantidad_milli);
+        }
     }
 
     let mut lineas_dev = Vec::new();
@@ -154,53 +179,65 @@ pub fn registrar_devolucion(
     let mut costo_total = 0_i64;
     let mut milli_total = 0_i64;
 
-    for it in &entrada.items {
-        if it.cantidad_milli <= 0 {
-            return Err(ErrorMostrador::Validacion(
-                "La cantidad a devolver debe ser mayor a cero.".to_string(),
-            ));
-        }
-        let fila_vi: Option<(Option<i64>, String, String, i64, i64, i64)> = tx
+    type FilaVentaItemDev = (Option<i64>, Option<i64>, String, String, i64, i64, i64, i64);
+
+    for vi_id in orden_items {
+        let qty_req = agrupado.get(&vi_id).copied().unwrap_or(0);
+        let fila_vi: Option<FilaVentaItemDev> = tx
             .query_row(
-                "SELECT producto_id, sku, nombre, cantidad_milli, precio_unit_centavos, costo_unit_centavos
+                "SELECT producto_id, variante_id, sku, nombre, cantidad_milli,
+                        precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps
                  FROM venta_items
                  WHERE id = ?1 AND venta_id = ?2",
-                params![it.venta_item_id, entrada.venta_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                params![vi_id, entrada.venta_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((pid, sku, nombre, qty_vendida, precio_u, costo_u)) = fila_vi else {
+        let Some((pid, var_id, sku, nombre, qty_vendida, precio_u, costo_u, iva_bps)) = fila_vi
+        else {
             return Err(ErrorMostrador::NoEncontrado(format!(
-                "Línea de venta #{}",
-                it.venta_item_id
+                "Línea de venta #{vi_id}"
             )));
         };
         let qty_ya_dev: i64 = tx.query_row(
             "SELECT COALESCE(SUM(cantidad_milli), 0) FROM devolucion_items WHERE venta_item_id = ?1",
-            [it.venta_item_id],
+            [vi_id],
             |r| r.get(0),
         )?;
         let disponible = qty_vendida.saturating_sub(qty_ya_dev);
-        if it.cantidad_milli > disponible {
+        if qty_req > disponible {
             return Err(ErrorMostrador::Validacion(format!(
                 "Cantidad a devolver excede lo disponible para '{nombre}'."
             )));
         }
 
-        let bruto_linea = calcular_total_linea(Centavos(precio_u), Milesimas(it.cantidad_milli))?.0;
-        let costo_linea = calcular_total_linea(Centavos(costo_u), Milesimas(it.cantidad_milli))?.0;
+        let bruto_linea = calcular_total_linea(Centavos(precio_u), Milesimas(qty_req))?.0;
+        let costo_linea = calcular_total_linea(Centavos(costo_u), Milesimas(qty_req))?.0;
         bruto_total = bruto_total.saturating_add(bruto_linea);
         costo_total = costo_total.saturating_add(costo_linea);
-        milli_total = milli_total.saturating_add(it.cantidad_milli);
+        milli_total = milli_total.saturating_add(qty_req);
 
         lineas_dev.push(LineaDev {
-            venta_item_id: it.venta_item_id,
+            venta_item_id: vi_id,
             producto_id: pid,
+            variante_id: var_id,
             sku,
             nombre,
-            qty_milli: it.cantidad_milli,
+            qty_milli: qty_req,
             bruto_centavos: bruto_linea,
             costo_centavos: costo_linea,
+            alicuota_iva_bps: u32::try_from(iva_bps).unwrap_or(2100),
         });
     }
 
@@ -237,9 +274,22 @@ pub fn registrar_devolucion(
     } else {
         prorratear_i64(total_venta, bruto_total, subtotal_venta).min(saldo_reembolso_disponible)
     };
-    let iva_dev = prorratear_i64(iva_venta, bruto_total, subtotal_venta);
+    // BE-27: IVA calculado por alícuota real de cada línea devuelta (soporta alícuotas mixtas).
+    let mut iva_dev = 0_i64;
+    for l in &lineas_dev {
+        let monto_item = prorratear_i64(reembolso, l.bruto_centavos, bruto_total);
+        iva_dev = iva_dev.saturating_add(
+            calcular_iva_incluido(Centavos(monto_item), PuntosBase(l.alicuota_iva_bps))?.0,
+        );
+    }
 
     let turno_id = caja::obtener_turno_activo_id(&tx)?;
+    // BE-10: exigir turno abierto si el reembolso sale en efectivo físico.
+    if medio.impacta_caja_fisica && reembolso > 0 && turno_id.is_none() {
+        return Err(ErrorMostrador::Validacion(
+            "Abrí un turno de caja antes de registrar un reembolso en efectivo.".to_string(),
+        ));
+    }
     let ahora = ahora_local_iso();
 
     tx.execute(
@@ -281,16 +331,77 @@ pub fn registrar_devolucion(
             ],
         )?;
         if entrada.repone_stock {
+            if let Some(var_id) = l.variante_id {
+                tx.execute(
+                    "UPDATE producto_variantes SET stock_milli = stock_milli + ?1 WHERE id = ?2",
+                    params![l.qty_milli, var_id],
+                )?;
+            }
             if let Some(pid) = l.producto_id {
-                let stk_opt: Option<(i64, i64)> = tx
+                let stk_opt: Option<(i64, i64, i64)> = tx
                     .query_row(
-                        "SELECT stock_milli, controla_stock FROM productos WHERE id = ?1",
+                        "SELECT stock_milli, controla_stock, es_combo FROM productos WHERE id = ?1",
                         [pid],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                if let Some((stk, ctrl)) = stk_opt {
-                    if ctrl != 0 {
+                if let Some((stk, ctrl, es_combo)) = stk_opt {
+                    if es_combo != 0 {
+                        // BE-11: reponer componentes de combos devueltos
+                        let mut stmt_cc = tx.prepare(
+                            "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.stock_milli, p.controla_stock
+                             FROM combo_componentes cc
+                             JOIN productos p ON p.id = cc.componente_producto_id
+                             WHERE cc.combo_producto_id = ?1",
+                        )?;
+                        let comps = stmt_cc
+                            .query_map([pid], |r| {
+                                Ok((
+                                    r.get::<_, i64>(0)?,
+                                    r.get::<_, i64>(1)?,
+                                    r.get::<_, String>(2)?,
+                                    r.get::<_, String>(3)?,
+                                    r.get::<_, i64>(4)?,
+                                    r.get::<_, i64>(5)?,
+                                ))
+                            })?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        drop(stmt_cc);
+                        for (cid, cant_comp, csku, cnom, cstk, cctrl) in comps {
+                            if cctrl == 0 {
+                                continue;
+                            }
+                            let delta_comp = i64::try_from(
+                                (i128::from(cant_comp) * i128::from(l.qty_milli) + 500) / 1000,
+                            )
+                            .unwrap_or(0);
+                            if delta_comp <= 0 {
+                                continue;
+                            }
+                            let nuevo_c = cstk.saturating_add(delta_comp);
+                            tx.execute(
+                                "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
+                                params![nuevo_c, ahora, cid],
+                            )?;
+                            tx.execute(
+                                "INSERT INTO movimientos_stock
+                                    (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
+                                     stock_resultante_milli, motivo, referencia_id, usuario_id)
+                                 VALUES (?1, ?2, ?3, ?4, 'devolucion', ?5, ?6, ?7, ?8, ?9)",
+                                params![
+                                    ahora,
+                                    cid,
+                                    csku,
+                                    cnom,
+                                    delta_comp,
+                                    nuevo_c,
+                                    format!("Devolución #{dev_id} componente de combo '{}'", l.sku),
+                                    dev_id,
+                                    actor.usuario_id
+                                ],
+                            )?;
+                        }
+                    } else if ctrl != 0 {
                         let nuevo = stk.saturating_add(l.qty_milli);
                         tx.execute(
                             "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
@@ -358,23 +469,16 @@ pub fn registrar_devolucion(
         }
     }
 
-    // Nota de crédito automática en cola outbox ARCA si la venta original está fiscalizada
-    if let Ok(cfg_arca) = crate::arca::wsfe::obtener_config_arca(&tx) {
-        if cfg_arca.habilitado && cfg_arca.emitir_nc_automatica {
-            let tiene_factura: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM cola_arca WHERE venta_id = ?1 AND devolucion_id IS NULL",
-                    [entrada.venta_id],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            if tiene_factura > 0 {
-                let _ = crate::arca::wsfe::encolar_nota_credito_devolucion(
-                    &tx,
-                    dev_id,
-                    entrada.venta_id,
-                );
-            }
+    // Nota de crédito automática en cola outbox ARCA si la venta original está fiscalizada (BE-18: no silenciar error)
+    let cfg_arca = crate::arca::wsfe::obtener_config_arca(&tx)?;
+    if cfg_arca.habilitado && cfg_arca.emitir_nc_automatica {
+        let tiene_factura: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM cola_arca WHERE venta_id = ?1 AND devolucion_id IS NULL",
+            [entrada.venta_id],
+            |r| r.get(0),
+        )?;
+        if tiene_factura > 0 {
+            crate::arca::wsfe::encolar_nota_credito_devolucion(&tx, dev_id, entrada.venta_id)?;
         }
     }
 
@@ -391,6 +495,7 @@ pub fn registrar_devolucion(
     )?;
     tx.commit()?;
 
+    let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
     Ok(DevolucionResumen {
         id: dev_id,
         fecha: ahora,
@@ -399,7 +504,7 @@ pub fn registrar_devolucion(
         medio_pago_codigo: medio.codigo,
         medio_pago_nombre: medio.nombre,
         reembolso_centavos: reembolso,
-        costo_centavos: costo_total,
+        costo_centavos: if ver_costos { Some(costo_total) } else { None },
         iva_centavos: iva_dev,
         repone_stock: entrada.repone_stock,
         total_milli: milli_total,
@@ -407,11 +512,13 @@ pub fn registrar_devolucion(
     })
 }
 
-/// Lista devoluciones registradas ordenadas de la más reciente a la más antigua.
+/// Lista devoluciones registradas enmascarando costos sin `catalog.see_cost` (`BE-07`).
 pub fn listar_devoluciones(
     conn: &Connection,
+    actor: &ContextoSesion,
     limite: Option<i64>,
 ) -> Result<Vec<DevolucionResumen>, ErrorMostrador> {
+    let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
     let lim = limite.unwrap_or(50).clamp(1, 200);
     let mut stmt = conn.prepare(
         "SELECT d.id, d.fecha, d.venta_id, d.turno_id, d.medio_pago_codigo,
@@ -433,7 +540,7 @@ pub fn listar_devoluciones(
             medio_pago_codigo: r.get(4)?,
             medio_pago_nombre: r.get(5)?,
             reembolso_centavos: r.get(6)?,
-            costo_centavos: r.get(7)?,
+            costo_centavos: if ver_costos { Some(r.get(7)?) } else { None },
             iva_centavos: r.get(8)?,
             repone_stock: r.get::<_, i64>(9)? != 0,
             total_milli: r.get(10)?,

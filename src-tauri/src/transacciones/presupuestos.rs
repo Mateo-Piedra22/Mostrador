@@ -1,11 +1,10 @@
 //! Presupuestos editables con cálculo real de vencimiento (corrige `FIN-09`).
 
-use chrono::Local;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::core::dinero::{aplicar_bps_half_up, calcular_total_linea, Centavos, Milesimas};
-use crate::core::fecha::{ahora_local_iso, dias_hasta_vencimiento};
+use crate::core::fecha::{ahora_local_iso, dias_hasta_vencimiento, hoy_ar_naive};
 use crate::error::ErrorMostrador;
 use crate::seguridad::{self, ContextoSesion};
 use crate::transacciones::carritos::{EstadoCarrito, LineaCarrito};
@@ -55,8 +54,9 @@ pub struct PresupuestoItem {
     pub cantidad_milli: i64,
     /// Precio unitario.
     pub precio_unit_centavos: i64,
-    /// Costo unitario.
-    pub costo_unit_centavos: i64,
+    /// Costo unitario (`None` si el actor no posee `catalog.see_cost`).
+    #[serde(default)]
+    pub costo_unit_centavos: Option<i64>,
     /// Total de línea.
     pub total_linea_centavos: i64,
 }
@@ -96,6 +96,9 @@ pub struct EntradaPresupuesto {
     pub nota: String,
     /// Ítems del presupuesto.
     pub items: Vec<PresupuestoItem>,
+    /// Token CSPRNG single-use de supervisor si aplica descuento o cambio de precio sin permiso.
+    #[serde(default)]
+    pub token_autorizacion: Option<String>,
 }
 
 fn validez_defecto() -> i64 {
@@ -107,7 +110,7 @@ pub fn listar_presupuestos(
     conn: &Connection,
     estado: Option<&str>,
 ) -> Result<Vec<PresupuestoResumen>, ErrorMostrador> {
-    let hoy = Local::now().date_naive();
+    let hoy = hoy_ar_naive();
     let est_filtro = estado.map(str::trim).unwrap_or("");
     let mut stmt = conn.prepare(
         "SELECT id, fecha, valido_dias, vendedor_nombre, cliente_nombre, total_centavos,
@@ -166,12 +169,14 @@ type FilaPresupuesto = (
     String,
 );
 
-/// Obtiene el detalle completo de un presupuesto.
+/// Obtiene el detalle completo de un presupuesto enmascarando costos sin `catalog.see_cost`.
 pub fn obtener_presupuesto(
     conn: &Connection,
+    actor: &ContextoSesion,
     id: i64,
 ) -> Result<PresupuestoDetalle, ErrorMostrador> {
-    let hoy = Local::now().date_naive();
+    let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
+    let hoy = hoy_ar_naive();
     let row: Option<FilaPresupuesto> = conn
         .query_row(
             "SELECT fecha, valido_dias, vendedor_nombre, cliente_id, cliente_nombre,
@@ -233,7 +238,7 @@ pub fn obtener_presupuesto(
             unidad: r.get(4)?,
             cantidad_milli: r.get(5)?,
             precio_unit_centavos: r.get(6)?,
-            costo_unit_centavos: r.get(7)?,
+            costo_unit_centavos: if ver_costos { Some(r.get(7)?) } else { None },
             total_linea_centavos: r.get(8)?,
         })
     })?;
@@ -276,7 +281,56 @@ pub fn guardar_presupuesto(
         ));
     }
     let valido_dias = entrada.valido_dias.clamp(1, 90);
+    if entrada.descuento_bps > 10_000 {
+        return Err(ErrorMostrador::Validacion(
+            "El descuento no puede superar el 100%.".to_string(),
+        ));
+    }
     let tx = conn.transaction()?;
+
+    // BE-25: Verificar tope/permiso de descuento con token CSPRNG si no posee pos.discount
+    let tope_desc_bps = tx
+        .query_row(
+            "SELECT valor FROM configuracion WHERE clave = 'tope_descuento_manual_bps'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(5000)
+        .min(10_000);
+    let mut token_consumido = false;
+    if entrada.descuento_bps > 0
+        && ((actor.seguridad_activa && !actor.tiene_permiso("pos.discount"))
+            || entrada.descuento_bps > tope_desc_bps)
+    {
+        seguridad::consumir_autorizacion_supervisor(
+            &tx,
+            actor.usuario_id,
+            entrada.token_autorizacion.as_deref(),
+            "pos.discount",
+        )?;
+        token_consumido = true;
+    }
+
+    if let Some(eid) = entrada.id {
+        let est_prev: Option<String> = tx
+            .query_row(
+                "SELECT estado FROM presupuestos WHERE id = ?1",
+                [eid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(est) = est_prev {
+            if est == "convertido" {
+                return Err(ErrorMostrador::Validacion(
+                    "No se puede editar un presupuesto que ya fue convertido a venta.".to_string(),
+                ));
+            }
+        } else {
+            return Err(ErrorMostrador::NoEncontrado(format!("Presupuesto #{eid}")));
+        }
+    }
 
     let cliente_nombre = match entrada.cliente_id {
         Some(cid) => clientes::obtener_cliente(&tx, cid)?.nombre,
@@ -285,6 +339,7 @@ pub fn guardar_presupuesto(
 
     let mut subtotal = 0_i64;
     let mut items_calc = Vec::with_capacity(entrada.items.len());
+    let mut requiere_price_override = false;
     for it in &entrada.items {
         if it.cantidad_milli <= 0 {
             return Err(ErrorMostrador::Validacion(format!(
@@ -292,15 +347,52 @@ pub fn guardar_presupuesto(
                 it.nombre
             )));
         }
+        if it.precio_unit_centavos < 0 {
+            return Err(ErrorMostrador::Validacion(format!(
+                "El precio de '{}' no puede ser negativo.",
+                it.nombre
+            )));
+        }
+        let costo_real = if let Some(pid) = it.producto_id {
+            let row_prod: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT precio_centavos, costo_centavos FROM productos WHERE id = ?1",
+                    [pid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((p_cat, c_cat)) = row_prod {
+                if it.precio_unit_centavos != p_cat {
+                    requiere_price_override = true;
+                }
+                c_cat
+            } else {
+                it.costo_unit_centavos.unwrap_or(0).max(0)
+            }
+        } else {
+            it.costo_unit_centavos.unwrap_or(0).max(0)
+        };
         let linea = calcular_total_linea(
             Centavos(it.precio_unit_centavos),
             Milesimas(it.cantidad_milli),
         )?
         .0;
         subtotal = subtotal.saturating_add(linea);
-        items_calc.push((it, linea));
+        items_calc.push((it, linea, costo_real));
     }
-    let desc_c = aplicar_bps_half_up(subtotal, entrada.descuento_bps.min(10_000))?;
+    if requiere_price_override
+        && actor.seguridad_activa
+        && !actor.tiene_permiso("pos.price_override")
+        && !token_consumido
+    {
+        seguridad::consumir_autorizacion_supervisor(
+            &tx,
+            actor.usuario_id,
+            entrada.token_autorizacion.as_deref(),
+            "pos.price_override",
+        )?;
+    }
+    let desc_c = aplicar_bps_half_up(subtotal, entrada.descuento_bps)?;
     let total = subtotal.saturating_sub(desc_c);
     let ahora = ahora_local_iso();
 
@@ -367,7 +459,7 @@ pub fn guardar_presupuesto(
         nuevo_id
     };
 
-    for (it, linea) in items_calc {
+    for (it, linea, costo_real) in items_calc {
         tx.execute(
             "INSERT INTO presupuesto_items
                 (presupuesto_id, producto_id, sku, nombre, variante, unidad,
@@ -382,22 +474,44 @@ pub fn guardar_presupuesto(
                 it.unidad.trim(),
                 it.cantidad_milli,
                 it.precio_unit_centavos,
-                it.costo_unit_centavos,
+                costo_real,
                 linea
             ],
         )?;
     }
 
     tx.commit()?;
-    obtener_presupuesto(conn, qid)
+    obtener_presupuesto(conn, actor, qid)
 }
 
-/// Reabre un presupuesto previamente convertido (siempre que no esté en uso).
+/// Reabre un presupuesto convertido solo si la venta asociada fue anulada o no existe (`BE-25`).
 pub fn reabrir_presupuesto(
     conn: &Connection,
     actor: &ContextoSesion,
     id: i64,
 ) -> Result<PresupuestoDetalle, ErrorMostrador> {
+    let vid_opt: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT venta_id_convertida FROM presupuestos WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(vid_inner) = vid_opt else {
+        return Err(ErrorMostrador::NoEncontrado(format!("Presupuesto #{id}")));
+    };
+    if let Some(vid) = vid_inner {
+        let anulada: Option<i64> = conn
+            .query_row("SELECT anulada FROM ventas WHERE id = ?1", [vid], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if anulada == Some(0) {
+            return Err(ErrorMostrador::Validacion(format!(
+                "No se puede reabrir el presupuesto #{id}: la venta #{vid} sigue activa."
+            )));
+        }
+    }
     conn.execute(
         "UPDATE presupuestos SET estado = 'abierto', venta_id_convertida = NULL WHERE id = ?1",
         [id],
@@ -410,15 +524,28 @@ pub fn reabrir_presupuesto(
         Some(id),
         &format!("Presupuesto #{id} reabierto"),
     )?;
-    obtener_presupuesto(conn, id)
+    obtener_presupuesto(conn, actor, id)
 }
 
-/// Elimina un presupuesto.
+/// Elimina un presupuesto no convertido (`BE-25`).
 pub fn eliminar_presupuesto(
     conn: &Connection,
     actor: &ContextoSesion,
     id: i64,
 ) -> Result<(), ErrorMostrador> {
+    let estado: Option<String> = conn
+        .query_row("SELECT estado FROM presupuestos WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(est) = estado else {
+        return Err(ErrorMostrador::NoEncontrado(format!("Presupuesto #{id}")));
+    };
+    if est == "convertido" {
+        return Err(ErrorMostrador::Validacion(
+            "No se puede eliminar un presupuesto que ya fue convertido a venta.".to_string(),
+        ));
+    }
     conn.execute("DELETE FROM presupuestos WHERE id = ?1", [id])?;
     seguridad::registrar_auditoria(
         conn,
@@ -431,14 +558,16 @@ pub fn eliminar_presupuesto(
     Ok(())
 }
 
-/// Prepara un [`EstadoCarrito`] para cargar un presupuesto en el POS con refresco opcional de precios.
+/// Prepara un [`EstadoCarrito`] para cargar un presupuesto en el POS leyendo siempre alícuota IVA real (`BE-25`).
 pub fn preparar_conversion_presupuesto(
     conn: &Connection,
+    actor: &ContextoSesion,
     id: i64,
     refrescar_precios: bool,
     forzar_vencido: bool,
 ) -> Result<EstadoCarrito, ErrorMostrador> {
-    let det = obtener_presupuesto(conn, id)?;
+    let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
+    let det = obtener_presupuesto(conn, actor, id)?;
     if det.resumen.estado != "abierto" || det.resumen.venta_id_convertida.is_some() {
         return Err(ErrorMostrador::Validacion(format!(
             "El presupuesto #{id} ya fue convertido a venta."
@@ -452,27 +581,49 @@ pub fn preparar_conversion_presupuesto(
 
     let mut lineas = Vec::with_capacity(det.items.len());
     for (idx, it) in det.items.iter().enumerate() {
-        let (precio, costo, iva_bps) = if refrescar_precios {
-            if let Some(pid) = it.producto_id {
-                let row: Option<(i64, i64, i64)> = conn
-                    .query_row(
-                        "SELECT p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100)
-                         FROM productos p
-                         LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-                         WHERE p.id = ?1",
-                        [pid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()?;
-                match row {
-                    Some((p, c, i)) => (p, c, u32::try_from(i).unwrap_or(2100)),
-                    None => (it.precio_unit_centavos, it.costo_unit_centavos, 2100),
-                }
-            } else {
-                (it.precio_unit_centavos, it.costo_unit_centavos, 2100)
-            }
+        let row_prod = if let Some(pid) = it.producto_id {
+            conn.query_row(
+                "SELECT p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100)
+                 FROM productos p
+                 LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
+                 WHERE p.id = ?1",
+                [pid],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?
         } else {
-            (it.precio_unit_centavos, it.costo_unit_centavos, 2100)
+            None
+        };
+        let (precio, costo_opt, iva_bps) = match (refrescar_precios, row_prod) {
+            (true, Some((p, c, i))) => (
+                p,
+                if ver_costos { Some(c) } else { None },
+                u32::try_from(i).unwrap_or(2100),
+            ),
+            (false, Some((_, _, i))) => (
+                it.precio_unit_centavos,
+                if ver_costos {
+                    it.costo_unit_centavos
+                } else {
+                    None
+                },
+                u32::try_from(i).unwrap_or(2100),
+            ),
+            (_, None) => (
+                it.precio_unit_centavos,
+                if ver_costos {
+                    it.costo_unit_centavos
+                } else {
+                    None
+                },
+                2100,
+            ),
         };
 
         lineas.push(LineaCarrito {
@@ -485,7 +636,7 @@ pub fn preparar_conversion_presupuesto(
             cantidad_milli: it.cantidad_milli,
             precio_unit_centavos: precio,
             precio_orig_centavos: precio,
-            costo_unit_centavos: costo,
+            costo_unit_centavos: costo_opt,
             alicuota_iva_bps: iva_bps,
             nota: String::new(),
         });

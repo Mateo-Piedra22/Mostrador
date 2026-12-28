@@ -25,6 +25,32 @@ export default tseslint.config(
         "error",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
       ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
+          message:
+            "Prohibido dangerouslySetInnerHTML en Mostrador (riesgo XSS). Renderizá JSX declarativo.",
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/componentes/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
+          message:
+            "Prohibido dangerouslySetInnerHTML en Mostrador (riesgo XSS). Renderizá JSX declarativo.",
+        },
+        {
+          selector: "CallExpression[callee.property.name='toFixed']",
+          message:
+            "Prohibido toFixed() en componentes. Usá helpers enteros de src/lib/dinero.ts.",
+        },
+      ],
     },
   },
   {

@@ -29,9 +29,17 @@ pub enum ErrorMostrador {
     #[error("No encontrado: {0}")]
     NoEncontrado(String),
 
-    /// Operación denegada por permisos o estado de sesión.
+    /// Operación denegada por permisos insuficientes.
     #[error("Permiso denegado: {0}")]
     PermisoDenegado(String),
+
+    /// Falta autenticación válida (sin token, inválido o sesión revocada).
+    #[error("{0}")]
+    NoAutenticado(String),
+
+    /// La sesión expiró por tiempo de vida o inactividad.
+    #[error("{0}")]
+    SesionExpirada(String),
 
     /// Error de lectura/escritura en disco.
     #[error("Error de archivo: {0}")]
@@ -54,6 +62,8 @@ impl ErrorMostrador {
             Self::Actualizador(_) => "ACTUALIZADOR",
             Self::NoEncontrado(_) => "NO_ENCONTRADO",
             Self::PermisoDenegado(_) => "PERMISO_DENEGADO",
+            Self::NoAutenticado(_) => "NO_AUTENTICADO",
+            Self::SesionExpirada(_) => "SESION_EXPIRADA",
             Self::Io(_) => "IO",
             Self::Serializacion(_) => "SERIALIZACION",
         }

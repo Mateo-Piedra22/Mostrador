@@ -310,6 +310,17 @@ textarea {
   border-color: var(--accent-hover);
 }
 
+.btn-peligro {
+  background: var(--err);
+  border-color: var(--err);
+  color: #ffffff;
+}
+
+.btn-peligro:hover:not(:disabled) {
+  background: var(--err-text);
+  border-color: var(--err-text);
+}
+
 .btn-sm {
   min-height: 34px;
   padding: 0 10px;

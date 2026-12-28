@@ -4,11 +4,12 @@
 //! limpio de SQLite WAL para evitar bloqueos sobre `mostrador.db-wal` en Windows.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::db::BaseDatos;
 use crate::error::ErrorMostrador;
+use crate::seguridad;
 
 /// Estado estructurado de la verificación de actualizaciones hacia el frontend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,10 +29,14 @@ pub struct EstadoActualizacion {
 }
 
 /// Consulta el endpoint oficial de GitHub Releases (`latest.json`) sin interrumpir la operación.
+/// Requiere sesión válida (`BE-06`).
 #[tauri::command]
 pub async fn verificar_actualizacion(
     app: AppHandle,
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
 ) -> Result<EstadoActualizacion, ErrorMostrador> {
+    bd.con_conexion(|conn| seguridad::resolver_sesion(conn, token.as_deref()))?;
     let version_actual = app.package_info().version.to_string();
     let updater = match app.updater() {
         Ok(u) => u,
@@ -77,8 +82,14 @@ pub async fn verificar_actualizacion(
 }
 
 /// Descarga, instala la actualización disponible, hace checkpoint WAL y reinicia Mostrador.
+/// Requiere permiso `config.manage` (`BE-06`).
 #[tauri::command]
-pub async fn instalar_actualizacion(app: AppHandle) -> Result<String, ErrorMostrador> {
+pub async fn instalar_actualizacion(
+    app: AppHandle,
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+) -> Result<String, ErrorMostrador> {
+    bd.con_conexion(|conn| seguridad::exigir_permiso(conn, token.as_deref(), "config.manage"))?;
     let updater = app
         .updater()
         .map_err(|e| ErrorMostrador::Actualizador(e.to_string()))?;

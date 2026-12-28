@@ -1,6 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
-import { obtenerTokenSesion } from "./seguridad";
-import { enEntornoTauri } from "./tauri";
+import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 
 export interface ConfigImpresora {
   tipo_conexion: "navegador" | "tcp" | "spooler";
@@ -83,8 +81,24 @@ export interface ArchivoRespaldo {
   creado_en: string;
 }
 
-function tok(): string | null {
-  return obtenerTokenSesion();
+export interface BarraEtiqueta {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface GeometriaEtiqueta {
+  formato: string;
+  codigo_mostrado: string;
+  width: number;
+  height: number;
+  bars: BarraEtiqueta[];
+  text: string;
+  text_x: number;
+  text_y: number;
+  font_size: number;
+  aria_label: string;
 }
 
 export async function obtenerConfigImpresora(): Promise<ConfigImpresora> {
@@ -100,24 +114,35 @@ export async function obtenerConfigImpresora(): Promise<ConfigImpresora> {
       copias: 1,
     };
   }
-  return invoke<ConfigImpresora>("obtener_config_impresora", { token: tok() });
+  return invocarSeguro<ConfigImpresora>("obtener_config_impresora", {
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function guardarConfigImpresora(cfg: ConfigImpresora): Promise<ConfigImpresora> {
-  return invoke<ConfigImpresora>("guardar_config_impresora", { token: tok(), cfg });
+  return invocarSeguro<ConfigImpresora>("guardar_config_impresora", {
+    token: obtenerTokenSesion(),
+    cfg,
+  });
 }
 
 export async function imprimirTicketPrueba(): Promise<string> {
-  return invoke<string>("imprimir_ticket_prueba", { token: tok() });
+  return invocarSeguro<string>("imprimir_ticket_prueba", { token: obtenerTokenSesion() });
 }
 
 export async function abrirCajonDinero(): Promise<string> {
-  return invoke<string>("abrir_cajon_dinero", { token: tok() });
+  return invocarSeguro<string>("abrir_cajon_dinero", { token: obtenerTokenSesion() });
 }
 
-export async function generarEtiquetaSvg(formato: "ean13" | "code128", codigo: string): Promise<string> {
-  if (!enEntornoTauri()) return "";
-  return invoke<string>("generar_etiqueta_svg", { token: tok(), formato, codigo });
+export async function generarEtiquetaGeometria(
+  formato: "ean13" | "code128",
+  codigo: string,
+): Promise<GeometriaEtiqueta> {
+  return invocarSeguro<GeometriaEtiqueta>("generar_etiqueta_geometria", {
+    token: obtenerTokenSesion(),
+    formato,
+    codigo,
+  });
 }
 
 export async function generarReportePnl(desde: string, hasta: string): Promise<ReportePnl | null> {
@@ -146,7 +171,11 @@ export async function generarReportePnl(desde: string, hasta: string): Promise<R
       alertas_vencimiento: [],
     };
   }
-  return invoke<ReportePnl>("generar_reporte_pnl", { token: tok(), desde, hasta });
+  return invocarSeguro<ReportePnl>("generar_reporte_pnl", {
+    token: obtenerTokenSesion(),
+    desde,
+    hasta,
+  });
 }
 
 export async function obtenerConfigRespaldo(): Promise<ConfigRespaldo> {
@@ -159,18 +188,25 @@ export async function obtenerConfigRespaldo(): Promise<ConfigRespaldo> {
       ultimo_respaldo_en: "",
     };
   }
-  return invoke<ConfigRespaldo>("obtener_config_respaldo", { token: tok() });
+  return invocarSeguro<ConfigRespaldo>("obtener_config_respaldo", {
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function guardarConfigRespaldo(cfg: ConfigRespaldo): Promise<ConfigRespaldo> {
-  return invoke<ConfigRespaldo>("guardar_config_respaldo", { token: tok(), cfg });
+  return invocarSeguro<ConfigRespaldo>("guardar_config_respaldo", {
+    token: obtenerTokenSesion(),
+    cfg,
+  });
 }
 
 export async function crearRespaldoComprimido(): Promise<ArchivoRespaldo> {
-  return invoke<ArchivoRespaldo>("crear_respaldo_comprimido", { token: tok() });
+  return invocarSeguro<ArchivoRespaldo>("crear_respaldo_comprimido", {
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function listarRespaldos(): Promise<ArchivoRespaldo[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<ArchivoRespaldo[]>("listar_respaldos", { token: tok() });
+  return invocarSeguro<ArchivoRespaldo[]>("listar_respaldos", { token: obtenerTokenSesion() });
 }

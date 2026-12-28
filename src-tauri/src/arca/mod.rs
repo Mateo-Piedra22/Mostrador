@@ -64,7 +64,7 @@ mod tests {
             pto_vta: 1,
             tipo_cmp: 11,
             nro_cmp: 42,
-            importe: 1234.5,
+            importe_centavos: 123_450,
             moneda: "PES".to_string(),
             ctz: 1,
             tipo_doc_rec: 99,
@@ -74,11 +74,12 @@ mod tests {
         })
         .unwrap();
         let b64 = url
-            .strip_prefix("https://www.afip.gob.ar/fe/qr/?p=")
+            .strip_prefix("https://www.arca.gob.ar/fe/qr/?p=")
             .unwrap();
         let json = String::from_utf8(BASE64_STD.decode(b64).unwrap()).unwrap();
         assert!(json.contains("\"ptoVta\":1"));
         assert!(json.contains("\"tipoCmp\":11"));
+        assert!(json.contains("\"importe\":1234.50"));
 
         let tra = construir_tra_xml(chrono::Utc::now(), 99, "wsfe");
         assert!(tra.contains("<service>wsfe</service>"));
@@ -130,7 +131,7 @@ mod tests {
             assert_eq!(proc_n, 2);
             let cola = listar_cola_arca(conn, 10)?;
             assert_eq!(cola.len(), 2);
-            assert!(cola.iter().all(|c| c.estado == "emitido" && c.qr_payload.contains("afip.gob.ar")));
+            assert!(cola.iter().all(|c| c.estado == "emitido" && c.qr_payload.contains("arca.gob.ar")));
             Ok(())
         })
         .unwrap();
@@ -199,8 +200,26 @@ mod tests {
             assert_eq!(cola[0].estado, "pendiente");
             assert!(cola[0].cae.is_empty());
             assert!(cola[0].numero_comprobante.is_none());
+
+            // BE-18: al anular la venta pendiente se cancela en cola_arca
+            super::wsfe::cancelar_o_nc_venta_anulada(conn, vid)?;
+            let cola2 = listar_cola_arca(conn, 10)?;
+            assert_eq!(cola2[0].estado, "anulado");
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn certificados_rechaza_path_traversal() {
+        let dir = std::env::temp_dir().join("mostrador_certs_traversal_test");
+        let pem = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----";
+        assert!(
+            super::certificados::guardar_credencial_pem(&dir, "../evil.pem", pem, false).is_err()
+        );
+        assert!(
+            super::certificados::guardar_credencial_pem(&dir, "sub\\evil.pem", pem, false).is_err()
+        );
+        assert!(super::certificados::guardar_credencial_pem(&dir, "", pem, false).is_err());
     }
 }

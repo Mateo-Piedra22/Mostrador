@@ -1,11 +1,32 @@
 //! CRUD completo de productos multirubro (multi-código, variantes, lotes, combos y kardex).
 
+use std::collections::{HashMap, HashSet};
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::core::fecha::ahora_local_iso;
+use crate::core::fecha::{ahora_local_iso, parsear_fecha_prefijo};
+use crate::core::validacion::{validar_ean13, validar_ean8, validar_sku};
 use crate::error::ErrorMostrador;
 use crate::seguridad::{registrar_auditoria, ContextoSesion};
+
+/// Construye una consulta FTS5 segura por prefijo a partir de texto libre del usuario.
+pub(crate) fn construir_query_fts(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter_map(|tok| {
+            let limpio: String = tok
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect();
+            if limpio.is_empty() {
+                None
+            } else {
+                Some(format!("\"{limpio}\"*"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// Código de barras adicional (o de bulto) vinculado a un producto.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,8 +111,8 @@ pub struct ProductoCatalogo {
     pub alicuota_iva_id: Option<i64>,
     /// Tasa IVA en basis points.
     pub alicuota_iva_bps: i64,
-    /// Costo en centavos (oculto si el actor no tiene `catalog.see_cost`).
-    pub costo_centavos: i64,
+    /// Costo en centavos (`None` si el actor no tiene `catalog.see_cost`).
+    pub costo_centavos: Option<i64>,
     /// Precio base de venta en centavos.
     pub precio_centavos: i64,
     /// Stock en milésimas.
@@ -137,8 +158,9 @@ pub struct GuardarProductoEntrada {
     pub unidad_id: Option<i64>,
     /// Alícuota IVA.
     pub alicuota_iva_id: Option<i64>,
-    /// Costo unitario en centavos.
-    pub costo_centavos: i64,
+    /// Costo unitario en centavos (`None` conserva el valor previo al editar sin `catalog.see_cost`).
+    #[serde(default)]
+    pub costo_centavos: Option<i64>,
     /// Precio de venta en centavos.
     pub precio_centavos: i64,
     /// Stock inicial (solo en alta; en edición se ajusta vía kardex o compra).
@@ -205,7 +227,21 @@ pub struct MovimientoStockItem {
     pub motivo: String,
 }
 
-/// Lista productos del catálogo con filtro opcional de búsqueda (FTS5/LIKE), categoría y estado.
+/// Página de resultados del catálogo con conteo total real (`BE-22`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaginaProductosCatalogo {
+    /// Productos de la página solicitada.
+    pub items: Vec<ProductoCatalogo>,
+    /// Cantidad total que coincide con los filtros.
+    pub total: i64,
+    /// Desplazamiento aplicado.
+    pub offset: i64,
+    /// Límite aplicado.
+    pub limite: i64,
+}
+
+/// Lista productos del catálogo usando FTS5 sanitizado + paginación real (`BE-22`).
+#[allow(clippy::too_many_arguments)]
 pub fn listar_productos(
     conn: &Connection,
     actor: &ContextoSesion,
@@ -213,12 +249,51 @@ pub fn listar_productos(
     categoria_id: Option<i64>,
     solo_activos: bool,
     solo_bajo_stock: bool,
-) -> Result<Vec<ProductoCatalogo>, ErrorMostrador> {
+    limite: Option<i64>,
+    offset: Option<i64>,
+) -> Result<PaginaProductosCatalogo, ErrorMostrador> {
     let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
     let q = busqueda.trim();
+    let fts_q = construir_query_fts(q);
     let patron = format!("%{q}%");
+    let lim = limite.unwrap_or(50).clamp(1, 500);
+    let off = offset.unwrap_or(0).max(0);
 
-    let mut stmt = conn.prepare(
+    let (where_sql, use_fts) = if !q.is_empty() && !fts_q.is_empty() {
+        (
+            "WHERE (p.id IN (SELECT rowid FROM productos_fts WHERE productos_fts MATCH ?1)
+                    OR EXISTS (SELECT 1 FROM producto_codigos_barras cb2 WHERE cb2.producto_id = p.id AND cb2.codigo LIKE ?2))
+               AND (?3 IS NULL OR p.categoria_id = ?3)
+               AND (?4 = 0 OR p.activo = 1)
+               AND (?5 = 0 OR (p.controla_stock = 1 AND p.stock_milli <= p.stock_min_milli))",
+            true,
+        )
+    } else {
+        (
+            "WHERE (?1 = '' OR p.sku LIKE ?2 OR p.nombre LIKE ?2 OR p.marca LIKE ?2 OR p.variante LIKE ?2
+                    OR EXISTS (SELECT 1 FROM producto_codigos_barras cb2 WHERE cb2.producto_id = p.id AND cb2.codigo LIKE ?2))
+               AND (?3 IS NULL OR p.categoria_id = ?3)
+               AND (?4 = 0 OR p.activo = 1)
+               AND (?5 = 0 OR (p.controla_stock = 1 AND p.stock_milli <= p.stock_min_milli))",
+            false,
+        )
+    };
+    let p1 = if use_fts { fts_q.as_str() } else { q };
+
+    let sql_total = format!("SELECT COUNT(*) FROM productos p {where_sql}");
+    let total: i64 = conn.query_row(
+        &sql_total,
+        params![
+            p1,
+            patron,
+            categoria_id,
+            i64::from(solo_activos),
+            i64::from(solo_bajo_stock),
+        ],
+        |r| r.get(0),
+    )?;
+
+    let sql_items = format!(
         "SELECT p.id, p.sku, p.nombre, p.variante, p.marca, p.ubicacion,
                 p.categoria_id, COALESCE(c.nombre, ''),
                 p.proveedor_id, COALESCE(pr.nombre, ''),
@@ -237,22 +312,21 @@ pub fn listar_productos(
          LEFT JOIN proveedores pr ON pr.id = p.proveedor_id
          LEFT JOIN unidades_medida u ON u.id = p.unidad_id
          LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-         WHERE (?1 = '' OR p.sku LIKE ?2 OR p.nombre LIKE ?2 OR p.marca LIKE ?2 OR p.variante LIKE ?2
-                OR EXISTS (SELECT 1 FROM producto_codigos_barras cb2 WHERE cb2.producto_id = p.id AND cb2.codigo LIKE ?2))
-           AND (?3 IS NULL OR p.categoria_id = ?3)
-           AND (?4 = 0 OR p.activo = 1)
-           AND (?5 = 0 OR (p.controla_stock = 1 AND p.stock_milli <= p.stock_min_milli))
+         {where_sql}
          ORDER BY p.favorito DESC, p.nombre ASC
-         LIMIT 500",
-    )?;
+         LIMIT ?6 OFFSET ?7"
+    );
+    let mut stmt = conn.prepare(&sql_items)?;
 
     let rows = stmt.query_map(
         params![
-            q,
+            p1,
             patron,
             categoria_id,
             i64::from(solo_activos),
             i64::from(solo_bajo_stock),
+            lim,
+            off,
         ],
         |r| {
             let costo_raw: i64 = r.get(14)?;
@@ -271,7 +345,7 @@ pub fn listar_productos(
                 unidad_codigo: r.get(11)?,
                 alicuota_iva_id: r.get(12)?,
                 alicuota_iva_bps: r.get(13)?,
-                costo_centavos: if ver_costos { costo_raw } else { 0 },
+                costo_centavos: if ver_costos { Some(costo_raw) } else { None },
                 precio_centavos: r.get(15)?,
                 stock_milli: r.get(16)?,
                 stock_min_milli: r.get(17)?,
@@ -286,11 +360,16 @@ pub fn listar_productos(
         },
     )?;
 
-    let mut out = Vec::new();
+    let mut items = Vec::new();
     for r in rows {
-        out.push(r?);
+        items.push(r?);
     }
-    Ok(out)
+    Ok(PaginaProductosCatalogo {
+        items,
+        total,
+        offset: off,
+        limite: lim,
+    })
 }
 
 /// Obtiene el detalle completo de un producto (incluyendo códigos, variantes, lotes y combos).
@@ -339,7 +418,7 @@ pub fn obtener_producto_detalle(
                     unidad_codigo: r.get(11)?,
                     alicuota_iva_id: r.get(12)?,
                     alicuota_iva_bps: r.get(13)?,
-                    costo_centavos: if ver_costos { costo_raw } else { 0 },
+                    costo_centavos: if ver_costos { Some(costo_raw) } else { None },
                     precio_centavos: r.get(15)?,
                     stock_milli: r.get(16)?,
                     stock_min_milli: r.get(17)?,
@@ -428,23 +507,60 @@ pub fn obtener_producto_detalle(
     })
 }
 
-/// Crea o actualiza un producto de manera atómica, registrando historial de precios y kardex inicial.
+/// Crea o actualiza un producto de forma atómica con `upsert` de satélites (`BE-21`),
+/// preservación de costo sin `catalog.see_cost` (`BE-08`) y validaciones de dominio (`BE-36`).
 pub fn guardar_producto(
     conn: &mut Connection,
     actor: &ContextoSesion,
     entrada: &GuardarProductoEntrada,
 ) -> Result<ProductoDetalle, ErrorMostrador> {
-    let sku = entrada.sku.trim();
+    let sku = validar_sku(&entrada.sku)?;
     let nombre = entrada.nombre.trim();
-    if sku.is_empty() || nombre.is_empty() {
+    if nombre.is_empty() {
         return Err(ErrorMostrador::Validacion(
-            "El SKU y el nombre del producto son obligatorios.".to_string(),
+            "El nombre del producto es obligatorio.".to_string(),
         ));
     }
-    if entrada.precio_centavos < 0 || entrada.costo_centavos < 0 {
+    let puede_ver_costo = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
+    if entrada.precio_centavos < 0 || entrada.costo_centavos.is_some_and(|c| c < 0) {
         return Err(ErrorMostrador::Validacion(
             "Costo y precio no pueden ser negativos.".to_string(),
         ));
+    }
+
+    // Validar códigos, fechas de lotes y JSON de variantes antes de mutar la BD
+    for cb in &entrada.codigos {
+        let code = cb.codigo.trim();
+        if code.is_empty() {
+            continue;
+        }
+        if code.bytes().all(|b| b.is_ascii_digit()) {
+            if code.len() == 13 && !code.starts_with('2') {
+                validar_ean13(code)?;
+            } else if code.len() == 8 {
+                validar_ean8(code)?;
+            }
+        }
+    }
+    for v in &entrada.variantes {
+        if v.sku_variante.trim().is_empty() {
+            continue;
+        }
+        serde_json::from_str::<serde_json::Value>(&v.atributos_json).map_err(|e| {
+            ErrorMostrador::Validacion(format!(
+                "Atributos JSON inválidos en variante '{}': {e}",
+                v.sku_variante
+            ))
+        })?;
+    }
+    for l in &entrada.lotes {
+        let vto = l.vence_el.trim();
+        if !l.lote.trim().is_empty() && !vto.is_empty() && parsear_fecha_prefijo(vto).is_none() {
+            return Err(ErrorMostrador::Validacion(format!(
+                "Fecha de vencimiento inválida en lote '{}' (use YYYY-MM-DD).",
+                l.lote
+            )));
+        }
     }
 
     let ahora = ahora_local_iso();
@@ -460,6 +576,11 @@ pub fn guardar_producto(
             .optional()?;
         let Some((costo_ant, precio_ant)) = anterior else {
             return Err(ErrorMostrador::NoEncontrado(format!("Producto #{pid}")));
+        };
+        let costo_final = if puede_ver_costo {
+            entrada.costo_centavos.unwrap_or(costo_ant)
+        } else {
+            costo_ant
         };
 
         tx.execute(
@@ -481,7 +602,7 @@ pub fn guardar_producto(
                 entrada.proveedor_id,
                 entrada.unidad_id,
                 entrada.alicuota_iva_id,
-                entrada.costo_centavos,
+                costo_final,
                 entrada.precio_centavos,
                 entrada.stock_min_milli,
                 entrada.stock_obj_milli,
@@ -513,7 +634,7 @@ pub fn guardar_producto(
                 ],
             )?;
         }
-        if costo_ant != entrada.costo_centavos {
+        if puede_ver_costo && costo_ant != costo_final {
             tx.execute(
                 "INSERT INTO historial_precios
                     (fecha, producto_id, sku, producto_nombre, campo, valor_anterior_centavos,
@@ -525,7 +646,7 @@ pub fn guardar_producto(
                     sku,
                     nombre,
                     costo_ant,
-                    entrada.costo_centavos,
+                    costo_final,
                     actor.usuario_id,
                     actor.usuario_nombre,
                 ],
@@ -533,6 +654,11 @@ pub fn guardar_producto(
         }
         pid
     } else {
+        let costo_inicial = if puede_ver_costo {
+            entrada.costo_centavos.unwrap_or(0)
+        } else {
+            0
+        };
         tx.execute(
             "INSERT INTO productos
                 (sku, nombre, variante, marca, ubicacion, categoria_id, proveedor_id, unidad_id,
@@ -549,7 +675,7 @@ pub fn guardar_producto(
                 entrada.proveedor_id,
                 entrada.unidad_id,
                 entrada.alicuota_iva_id,
-                entrada.costo_centavos,
+                costo_inicial,
                 entrada.precio_centavos,
                 entrada.stock_milli,
                 entrada.stock_min_milli,
@@ -582,35 +708,82 @@ pub fn guardar_producto(
         nuevo_id
     };
 
-    tx.execute(
-        "DELETE FROM producto_codigos_barras WHERE producto_id = ?1",
-        [prod_id],
-    )?;
-    for (idx, cb) in entrada.codigos.iter().enumerate() {
+    // BE-21: Upsert/diff de códigos de barras preservando IDs y único es_principal = 1
+    let mut ids_codigos_keep = HashSet::new();
+    let codigos_filtrados: Vec<&CodigoBarras> = entrada
+        .codigos
+        .iter()
+        .filter(|cb| !cb.codigo.trim().is_empty())
+        .collect();
+    let indice_principal = codigos_filtrados
+        .iter()
+        .position(|cb| cb.es_principal)
+        .unwrap_or(0);
+    for (idx, cb) in codigos_filtrados.iter().enumerate() {
         let code = cb.codigo.trim();
-        if code.is_empty() {
-            continue;
+        let es_p = idx == indice_principal;
+        if cb.id > 0 {
+            let upd = tx.execute(
+                "UPDATE producto_codigos_barras
+                 SET codigo = ?1, es_principal = ?2, cantidad_bulto_milli = ?3
+                 WHERE id = ?4 AND producto_id = ?5",
+                params![
+                    code,
+                    i64::from(es_p),
+                    cb.cantidad_bulto_milli.max(1),
+                    cb.id,
+                    prod_id
+                ],
+            )?;
+            if upd > 0 {
+                ids_codigos_keep.insert(cb.id);
+                continue;
+            }
         }
         tx.execute(
             "INSERT INTO producto_codigos_barras (producto_id, codigo, es_principal, cantidad_bulto_milli)
              VALUES (?1, ?2, ?3, ?4)",
-            params![
-                prod_id,
-                code,
-                i64::from(cb.es_principal || idx == 0),
-                cb.cantidad_bulto_milli.max(1),
-            ],
+            params![prod_id, code, i64::from(es_p), cb.cantidad_bulto_milli.max(1)],
         )?;
+        ids_codigos_keep.insert(tx.last_insert_rowid());
+    }
+    let existentes_cb: Vec<i64> = tx
+        .prepare("SELECT id FROM producto_codigos_barras WHERE producto_id = ?1")?
+        .query_map([prod_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for eid in existentes_cb {
+        if !ids_codigos_keep.contains(&eid) {
+            tx.execute("DELETE FROM producto_codigos_barras WHERE id = ?1", [eid])?;
+        }
     }
 
-    tx.execute(
-        "DELETE FROM producto_variantes WHERE producto_id = ?1",
-        [prod_id],
-    )?;
+    // BE-21: Upsert/diff de variantes preservando IDs
+    let mut ids_var_keep = HashSet::new();
     for v in &entrada.variantes {
         let sku_v = v.sku_variante.trim();
         if sku_v.is_empty() {
             continue;
+        }
+        if v.id > 0 {
+            let upd = tx.execute(
+                "UPDATE producto_variantes
+                 SET atributos_json = ?1, sku_variante = ?2, stock_milli = ?3,
+                     precio_extra_centavos = ?4, activa = ?5
+                 WHERE id = ?6 AND producto_id = ?7",
+                params![
+                    v.atributos_json,
+                    sku_v,
+                    v.stock_milli,
+                    v.precio_extra_centavos,
+                    i64::from(v.activa),
+                    v.id,
+                    prod_id,
+                ],
+            )?;
+            if upd > 0 {
+                ids_var_keep.insert(v.id);
+                continue;
+            }
         }
         tx.execute(
             "INSERT INTO producto_variantes
@@ -625,37 +798,119 @@ pub fn guardar_producto(
                 i64::from(v.activa),
             ],
         )?;
+        ids_var_keep.insert(tx.last_insert_rowid());
+    }
+    let existentes_var: Vec<i64> = tx
+        .prepare("SELECT id FROM producto_variantes WHERE producto_id = ?1")?
+        .query_map([prod_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for eid in existentes_var {
+        if !ids_var_keep.contains(&eid) {
+            tx.execute("DELETE FROM producto_variantes WHERE id = ?1", [eid])?;
+        }
     }
 
-    tx.execute(
-        "DELETE FROM producto_lotes WHERE producto_id = ?1",
-        [prod_id],
-    )?;
+    // BE-21: Upsert/diff de lotes preservando IDs
+    let mut ids_lote_keep = HashSet::new();
     for l in &entrada.lotes {
         let lote = l.lote.trim();
         if lote.is_empty() {
             continue;
+        }
+        if l.id > 0 {
+            let upd = tx.execute(
+                "UPDATE producto_lotes
+                 SET lote = ?1, vence_el = ?2, cantidad_milli = ?3
+                 WHERE id = ?4 AND producto_id = ?5",
+                params![lote, l.vence_el.trim(), l.cantidad_milli, l.id, prod_id],
+            )?;
+            if upd > 0 {
+                ids_lote_keep.insert(l.id);
+                continue;
+            }
         }
         tx.execute(
             "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli)
              VALUES (?1, ?2, ?3, ?4)",
             params![prod_id, lote, l.vence_el.trim(), l.cantidad_milli],
         )?;
+        ids_lote_keep.insert(tx.last_insert_rowid());
+    }
+    let existentes_lote: Vec<i64> = tx
+        .prepare("SELECT id FROM producto_lotes WHERE producto_id = ?1")?
+        .query_map([prod_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for eid in existentes_lote {
+        if !ids_lote_keep.contains(&eid) {
+            tx.execute("DELETE FROM producto_lotes WHERE id = ?1", [eid])?;
+        }
     }
 
-    tx.execute(
-        "DELETE FROM combo_componentes WHERE combo_producto_id = ?1",
-        [prod_id],
-    )?;
+    // BE-21 & BE-36: Upsert/diff de componentes de combo con detección de ciclos
+    let mut comp_keep = HashSet::new();
     if entrada.es_combo {
+        let mut mapa_comp: HashMap<i64, i64> = HashMap::new();
         for c in &entrada.combo_componentes {
-            if c.componente_producto_id == prod_id || c.cantidad_milli <= 0 {
-                continue;
+            if c.componente_producto_id == prod_id {
+                return Err(ErrorMostrador::Validacion(
+                    "Un combo no puede incluirse a sí mismo como componente.".to_string(),
+                ));
             }
+            if c.cantidad_milli <= 0 {
+                return Err(ErrorMostrador::Validacion(
+                    "La cantidad de cada componente de combo debe ser mayor a cero.".to_string(),
+                ));
+            }
+            let existe_comp: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM productos WHERE id = ?1",
+                [c.componente_producto_id],
+                |r| r.get(0),
+            )?;
+            if existe_comp == 0 {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "El componente de combo #{} no existe.",
+                    c.componente_producto_id
+                )));
+            }
+            let mut pendientes = vec![c.componente_producto_id];
+            let mut visitados = HashSet::new();
+            while let Some(actual) = pendientes.pop() {
+                if actual == prod_id {
+                    return Err(ErrorMostrador::Validacion(
+                        "Ciclo detectado en la composición del combo.".to_string(),
+                    ));
+                }
+                if visitados.insert(actual) {
+                    let hijos: Vec<i64> = tx
+                        .prepare("SELECT componente_producto_id FROM combo_componentes WHERE combo_producto_id = ?1")?
+                        .query_map([actual], |r| r.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    pendientes.extend(hijos);
+                }
+            }
+            mapa_comp.insert(c.componente_producto_id, c.cantidad_milli);
+        }
+        for (cid, qty) in mapa_comp {
             tx.execute(
                 "INSERT INTO combo_componentes (combo_producto_id, componente_producto_id, cantidad_milli)
-                 VALUES (?1, ?2, ?3)",
-                params![prod_id, c.componente_producto_id, c.cantidad_milli],
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(combo_producto_id, componente_producto_id) DO UPDATE SET cantidad_milli = excluded.cantidad_milli",
+                params![prod_id, cid, qty],
+            )?;
+            comp_keep.insert(cid);
+        }
+    }
+    let existentes_cmp: Vec<i64> = tx
+        .prepare(
+            "SELECT componente_producto_id FROM combo_componentes WHERE combo_producto_id = ?1",
+        )?
+        .query_map([prod_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for cid in existentes_cmp {
+        if !comp_keep.contains(&cid) {
+            tx.execute(
+                "DELETE FROM combo_componentes WHERE combo_producto_id = ?1 AND componente_producto_id = ?2",
+                params![prod_id, cid],
             )?;
         }
     }
@@ -709,7 +964,22 @@ pub fn ajustar_stock(
             "Producto #{producto_id}"
         )));
     };
-    let nuevo = actual + delta_milli;
+    let permitir_negativo = tx
+        .query_row(
+            "SELECT valor FROM configuracion WHERE clave = 'permitir_stock_negativo'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some_and(|v| v == "1");
+    let nuevo = actual.checked_add(delta_milli).ok_or_else(|| {
+        ErrorMostrador::Validacion("Desbordamiento al ajustar stock.".to_string())
+    })?;
+    if !permitir_negativo && nuevo < 0 {
+        return Err(ErrorMostrador::Validacion(format!(
+            "El ajuste dejaría stock negativo para '{nombre}'. Habilitá stock negativo en configuración si corresponde."
+        )));
+    }
     tx.execute(
         "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
         params![nuevo, ahora_local_iso(), producto_id],
@@ -791,8 +1061,8 @@ pub struct ResolucionCodigoPos {
     pub unidad: String,
     /// Precio unitario vigente en centavos.
     pub precio_centavos: i64,
-    /// Costo unitario en centavos.
-    pub costo_centavos: i64,
+    /// Costo unitario en centavos (`None` sin permiso `catalog.see_cost`).
+    pub costo_centavos: Option<i64>,
     /// Alícuota de IVA en basis points.
     pub alicuota_iva_bps: i64,
     /// Cantidad resuelta en milésimas (peso de balanza, bulto o paso de unidad).
@@ -804,11 +1074,13 @@ pub struct ResolucionCodigoPos {
 type FilaResolucionBalanza = (i64, String, String, String, String, i64, i64, i64);
 type FilaResolucionCodigo = (i64, String, String, String, String, i64, i64, i64, i64);
 
-/// Resuelve un código escaneado por lector USB HID: primero balanza EAN-13, luego bulto/barra y finalmente SKU.
+/// Resuelve un código escaneado por lector USB HID: primero balanza EAN-13 (valida DV), luego bulto/barra y finalmente SKU.
 pub fn resolver_codigo_barras_pos(
     conn: &Connection,
+    actor: &ContextoSesion,
     codigo: &str,
 ) -> Result<Option<ResolucionCodigoPos>, ErrorMostrador> {
+    let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
     let limpio = codigo.trim();
     if limpio.is_empty() {
         return Ok(None);
@@ -816,6 +1088,11 @@ pub fn resolver_codigo_barras_pos(
 
     let cfg_bal = crate::catalogo::balanza::obtener_config_balanza(conn)?;
     if let Some(lec) = crate::catalogo::balanza::parsear_ean13_balanza(limpio, &cfg_bal) {
+        if !lec.digito_verificador_valido {
+            return Err(ErrorMostrador::Validacion(format!(
+                "Etiqueta de balanza inválida: dígito verificador EAN-13 incorrecto ('{limpio}')."
+            )));
+        }
         let fila: Option<FilaResolucionBalanza> = conn
             .query_row(
                 "SELECT p.id, p.sku, p.nombre, p.variante, COALESCE(u.codigo, 'kg'),
@@ -865,7 +1142,7 @@ pub fn resolver_codigo_barras_pos(
                 variante,
                 unidad,
                 precio_centavos: precio,
-                costo_centavos: costo,
+                costo_centavos: if ver_costos { Some(costo) } else { None },
                 alicuota_iva_bps: iva,
                 cantidad_milli,
                 origen: origen.to_string(),
@@ -908,7 +1185,7 @@ pub fn resolver_codigo_barras_pos(
             variante,
             unidad,
             precio_centavos: precio,
-            costo_centavos: costo,
+            costo_centavos: if ver_costos { Some(costo) } else { None },
             alicuota_iva_bps: iva,
             cantidad_milli: bulto.max(1),
             origen: "codigo_barras".to_string(),
@@ -949,7 +1226,7 @@ pub fn resolver_codigo_barras_pos(
             variante,
             unidad,
             precio_centavos: precio,
-            costo_centavos: costo,
+            costo_centavos: if ver_costos { Some(costo) } else { None },
             alicuota_iva_bps: iva,
             cantidad_milli: paso.max(1),
             origen: "sku".to_string(),

@@ -24,8 +24,8 @@ pub struct TotalPorMedio {
     pub medio_nombre: String,
     /// `true` si ingresa dinero físico al cajón.
     pub impacta_caja_fisica: bool,
-    /// Total recaudado por ventas válidas del turno (centavos).
-    pub monto_centavos: i64,
+    /// Total recaudado por ventas válidas del turno (`None` si arqueo ciego oculta efectivo).
+    pub monto_centavos: Option<i64>,
 }
 
 /// Resumen contable calculado o congelado (snapshot) de un turno de caja.
@@ -37,14 +37,14 @@ pub struct TotalesTurno {
     pub cantidad_anuladas: i64,
     /// Ventas totales netas del turno por medio de pago.
     pub por_medio: Vec<TotalPorMedio>,
-    /// Total de ventas que ingresaron efectivo físico al cajón.
-    pub ventas_efectivo_centavos: i64,
-    /// Ingresos manuales registrados.
-    pub ingresos_centavos: i64,
-    /// Cobros de cuenta corriente que entraron en efectivo.
-    pub cobros_fiado_centavos: i64,
-    /// Egresos, retiros, anulaciones y devoluciones en efectivo (contados UNA sola vez).
-    pub egresos_centavos: i64,
+    /// Total de ventas que ingresaron efectivo físico (`None` en arqueo ciego sin permiso).
+    pub ventas_efectivo_centavos: Option<i64>,
+    /// Ingresos manuales (`None` en arqueo ciego sin permiso).
+    pub ingresos_centavos: Option<i64>,
+    /// Cobros de cuenta corriente en efectivo (`None` en arqueo ciego sin permiso).
+    pub cobros_fiado_centavos: Option<i64>,
+    /// Egresos, retiros, anulaciones y devoluciones (`None` en arqueo ciego sin permiso).
+    pub egresos_centavos: Option<i64>,
     /// Saldo teórico esperado en cajón (`None` cuando aplica arqueo ciego sin permiso).
     pub esperado_visible_centavos: Option<i64>,
 }
@@ -62,8 +62,8 @@ pub struct MovimientoCaja {
     pub tipo: String,
     /// Concepto o descripción.
     pub concepto: String,
-    /// Monto en centavos (positivo).
-    pub monto_centavos: i64,
+    /// Monto en centavos (`None` en arqueo ciego sin permiso `cash.view_expected`).
+    pub monto_centavos: Option<i64>,
     /// Tipo de entidad referenciada (opcional).
     pub referencia_tipo: String,
     /// ID de referencia exacto (opcional).
@@ -203,20 +203,30 @@ pub fn calcular_totales_turno(
          ORDER BY COALESCE(mp.orden, 999) ASC",
     )?;
     let filas_pagos = stmt_pagos.query_map([turno_id], |r| {
-        Ok(TotalPorMedio {
-            medio_codigo: r.get(0)?,
-            medio_nombre: r.get(1)?,
-            impacta_caja_fisica: r.get::<_, i64>(2)? != 0,
-            monto_centavos: r.get::<_, i64>(3)?,
-        })
+        let impacta = r.get::<_, i64>(2)? != 0;
+        let monto = r.get::<_, i64>(3)?;
+        Ok((
+            TotalPorMedio {
+                medio_codigo: r.get(0)?,
+                medio_nombre: r.get(1)?,
+                impacta_caja_fisica: impacta,
+                monto_centavos: if !impacta || mostrar_esperado {
+                    Some(monto)
+                } else {
+                    None
+                },
+            },
+            impacta,
+            monto,
+        ))
     })?;
 
     let mut por_medio = Vec::new();
     let mut ventas_efectivo = 0_i64;
     for f in filas_pagos {
-        let item = f?;
-        if item.impacta_caja_fisica {
-            ventas_efectivo = ventas_efectivo.saturating_add(item.monto_centavos);
+        let (item, impacta, monto) = f?;
+        if impacta {
+            ventas_efectivo = ventas_efectivo.saturating_add(monto);
         }
         por_medio.push(item);
     }
@@ -255,10 +265,26 @@ pub fn calcular_totales_turno(
             cantidad_ventas,
             cantidad_anuladas,
             por_medio,
-            ventas_efectivo_centavos: ventas_efectivo,
-            ingresos_centavos: ingresos,
-            cobros_fiado_centavos: cobros_fiado,
-            egresos_centavos: egresos,
+            ventas_efectivo_centavos: if mostrar_esperado {
+                Some(ventas_efectivo)
+            } else {
+                None
+            },
+            ingresos_centavos: if mostrar_esperado {
+                Some(ingresos)
+            } else {
+                None
+            },
+            cobros_fiado_centavos: if mostrar_esperado {
+                Some(cobros_fiado)
+            } else {
+                None
+            },
+            egresos_centavos: if mostrar_esperado {
+                Some(egresos)
+            } else {
+                None
+            },
             esperado_visible_centavos: if mostrar_esperado {
                 Some(esperado)
             } else {
@@ -272,6 +298,7 @@ pub fn calcular_totales_turno(
 fn listar_movimientos_turno(
     conn: &Connection,
     turno_id: i64,
+    mostrar_esperado: bool,
 ) -> Result<Vec<MovimientoCaja>, ErrorMostrador> {
     let mut stmt = conn.prepare(
         "SELECT id, turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, referencia_id, anulado
@@ -280,13 +307,14 @@ fn listar_movimientos_turno(
          ORDER BY id DESC",
     )?;
     let filas = stmt.query_map([turno_id], |r| {
+        let monto: i64 = r.get(5)?;
         Ok(MovimientoCaja {
             id: r.get(0)?,
             turno_id: r.get(1)?,
             fecha: r.get(2)?,
             tipo: r.get(3)?,
             concepto: r.get(4)?,
-            monto_centavos: r.get(5)?,
+            monto_centavos: if mostrar_esperado { Some(monto) } else { None },
             referencia_tipo: r.get(6)?,
             referencia_id: r.get(7)?,
             anulado: r.get::<_, i64>(8)? != 0,
@@ -373,7 +401,7 @@ fn armar_turno(
         calcular_totales_turno(conn, id, fondo_inicial, mostrar_esperado)?.0
     };
 
-    let movimientos = listar_movimientos_turno(conn, id)?;
+    let movimientos = listar_movimientos_turno(conn, id, mostrar_esperado)?;
     Ok(TurnoCaja {
         id,
         caja_id,
@@ -583,6 +611,17 @@ pub fn cerrar_turno(
                 return Err(ErrorMostrador::Validacion(
                     "Conteo de billetes inválido.".to_string(),
                 ));
+            }
+            let valida: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM denominaciones_efectivo WHERE valor_centavos = ?1 AND activa = 1",
+                [d.valor_centavos],
+                |r| r.get(0),
+            )?;
+            if valida == 0 {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "Denominación no válida o inactiva: {} centavos.",
+                    d.valor_centavos
+                )));
             }
             let parcial = d.valor_centavos.saturating_mul(d.cantidad);
             total = total.saturating_add(parcial);

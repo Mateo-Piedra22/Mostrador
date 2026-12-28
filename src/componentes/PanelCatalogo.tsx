@@ -28,19 +28,42 @@ import {
   type LoteProducto,
   type MovimientoStockItem,
   type ProductoCatalogo,
+  type ProductoDetalle,
   type Promocion,
   type UnidadMedida,
   type VarianteProducto,
   type VistaPreviaAumento,
 } from "../lib/catalogo";
-import { formatearCentavosEs } from "../lib/dinero";
+import { useSesion } from "../lib/ContextoSesion";
+import {
+  formatearBpsEs,
+  formatearCentavosEs,
+  formatearCentavosParaInput,
+  formatearEnteroEs,
+  formatearMilesimasEs,
+  parsearBpsEs,
+  parsearCentavosEs,
+  parsearEnteroNoNegativo,
+  parsearMilesimas,
+  parsearMilesimasConSigno,
+} from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 
 type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas";
 
+const LIMITE_PAGINA = 50;
+
 export function PanelCatalogo() {
+  const { puede } = useSesion();
+  const puedeEditar = puede("catalog.edit");
+  const puedeVerCosto = puede("catalog.see_cost");
+  const puedeConfig = puede("config.manage");
+
   const [pestana, setPestana] = useState<PestanaCatalogo>("productos");
   const [busqueda, setBusqueda] = useState("");
   const [soloBajoStock, setSoloBajoStock] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [totalProductos, setTotalProductos] = useState(0);
   const [productos, setProductos] = useState<ProductoCatalogo[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [unidades, setUnidades] = useState<UnidadMedida[]>([]);
@@ -59,7 +82,8 @@ export function PanelCatalogo() {
     decimales_precio: 2,
   });
 
-  // Formulario de alta / edición de producto
+  // Formulario de alta / edición de producto (detalleOriginal preserva campos no editados — FE-21)
+  const [detalleOriginal, setDetalleOriginal] = useState<ProductoDetalle | null>(null);
   const [editId, setEditId] = useState<number | null>(null);
   const [sku, setSku] = useState("");
   const [nombre, setNombre] = useState("");
@@ -103,8 +127,8 @@ export function PanelCatalogo() {
 
   const cargarTodo = useCallback(async () => {
     try {
-      const [prods, cats, unis, ivas, lsts, hist, prms, bal, kdx] = await Promise.all([
-        listarProductosCatalogo(busqueda, null, false, soloBajoStock),
+      const [pagina, cats, unis, ivas, lsts, hist, prms, bal, kdx] = await Promise.all([
+        listarProductosCatalogo(busqueda, null, false, soloBajoStock, LIMITE_PAGINA, offset),
         listarCategorias(),
         listarUnidades(),
         listarAlicuotasIva(),
@@ -114,7 +138,8 @@ export function PanelCatalogo() {
         obtenerConfigBalanza(),
         listarKardex(editId, 30),
       ]);
-      setProductos(prods);
+      setProductos(pagina.items);
+      setTotalProductos(pagina.total);
       setCategorias(cats);
       setUnidades(unis);
       setAlicuotas(ivas);
@@ -123,16 +148,20 @@ export function PanelCatalogo() {
       setPromos(prms);
       setBalanza(bal);
       setKardex(kdx);
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudo cargar el catálogo." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar el catálogo."),
+      });
     }
-  }, [busqueda, soloBajoStock, editId]);
+  }, [busqueda, soloBajoStock, offset, editId]);
 
   useEffect(() => {
     void cargarTodo();
   }, [cargarTodo]);
 
   function limpiarFormulario() {
+    setDetalleOriginal(null);
     setEditId(null);
     setSku("");
     setNombre("");
@@ -153,12 +182,13 @@ export function PanelCatalogo() {
     try {
       const det = await obtenerProductoDetalle(id);
       const p = det.producto;
+      setDetalleOriginal(det);
       setEditId(p.id);
       setSku(p.sku);
       setNombre(p.nombre);
-      setCostoPesos((p.costo_centavos / 100).toFixed(2));
-      setPrecioPesos((p.precio_centavos / 100).toFixed(2));
-      setStockInicial((p.stock_milli / 1000).toFixed(p.es_pesable ? 3 : 0));
+      setCostoPesos(p.costo_centavos === null ? "" : formatearCentavosParaInput(p.costo_centavos));
+      setPrecioPesos(formatearCentavosParaInput(p.precio_centavos));
+      setStockInicial(formatearMilesimasEs(p.stock_milli));
       setEsPesable(p.es_pesable);
       setCatId(p.categoria_id ? String(p.categoria_id) : "");
       setIvaId(p.alicuota_iva_id ? String(p.alicuota_iva_id) : "");
@@ -168,15 +198,22 @@ export function PanelCatalogo() {
       const kdx = await listarKardex(p.id, 30);
       setKardex(kdx);
       setMensaje({ tipo: "info", texto: `Editando ${p.sku} — ${p.nombre}.` });
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudo cargar el detalle del producto." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar el detalle del producto."),
+      });
     }
   }
 
   function agregarCodigoLista() {
     const code = nuevoCodigo.trim();
     if (!code) return;
-    const bultoMilli = Math.max(1, Math.round((Number(nuevoBulto.replace(",", ".")) || 1) * 1000));
+    const bultoMilli = parsearMilesimas(nuevoBulto || "1", false);
+    if (bultoMilli === null) {
+      setMensaje({ tipo: "err", texto: "Cantidad por bulto inválida." });
+      return;
+    }
     setCodigos((prev) => [
       ...prev,
       {
@@ -193,35 +230,60 @@ export function PanelCatalogo() {
   async function manejarGuardarProducto(ev: FormEvent) {
     ev.preventDefault();
     setMensaje(null);
+
+    let costoC: number | null = null;
+    if (puedeVerCosto && costoPesos.trim() !== "") {
+      const parsed = parsearCentavosEs(costoPesos);
+      if (parsed === null) {
+        setMensaje({ tipo: "err", texto: "El costo ingresado no es válido." });
+        return;
+      }
+      costoC = parsed;
+    } else if (!puedeVerCosto && editId !== null) {
+      // Sin permiso catalog.see_cost se envía null para que Rust preserve el costo real en DB.
+      costoC = null;
+    }
+
+    const precioC = parsearCentavosEs(precioPesos);
+    if (precioC === null) {
+      setMensaje({ tipo: "err", texto: "El precio de venta ingresado no es válido." });
+      return;
+    }
+    const stkMilli = parsearMilesimas(stockInicial || "0", true);
+    if (stkMilli === null) {
+      setMensaje({ tipo: "err", texto: "El stock inicial no es válido." });
+      return;
+    }
+
+    const orig = detalleOriginal?.producto ?? null;
+
     try {
-      const costoC = Math.round((Number(costoPesos.replace(",", ".")) || 0) * 100);
-      const precioC = Math.round((Number(precioPesos.replace(",", ".")) || 0) * 100);
-      const stkMilli = Math.round((Number(stockInicial.replace(",", ".")) || 0) * 1000);
       await guardarProducto({
         id: editId,
         sku,
         nombre,
-        variante: "",
-        marca: "",
-        ubicacion: "",
+        // Preserva atributos existentes no editables aún en este formulario (FE-21).
+        variante: orig?.variante ?? "",
+        marca: orig?.marca ?? "",
+        ubicacion: orig?.ubicacion ?? "",
         categoria_id: catId ? Number(catId) : null,
-        proveedor_id: null,
-        unidad_id: unidades[0]?.id ?? null,
+        proveedor_id: orig?.proveedor_id ?? null,
+        unidad_id: orig?.unidad_id ?? (unidades[0]?.id ?? null),
         alicuota_iva_id: ivaId ? Number(ivaId) : (alicuotas[0]?.id ?? null),
         costo_centavos: costoC,
         precio_centavos: precioC,
         stock_milli: stkMilli,
-        stock_min_milli: 0,
-        stock_obj_milli: 0,
-        controla_stock: true,
+        stock_min_milli: orig?.stock_min_milli ?? 0,
+        stock_obj_milli: orig?.stock_obj_milli ?? 0,
+        controla_stock: orig?.controla_stock ?? true,
         es_pesable: esPesable,
-        es_combo: false,
-        favorito: false,
-        activo: true,
+        es_combo: orig?.es_combo ?? false,
+        favorito: orig?.favorito ?? false,
+        activo: orig?.activo ?? true,
         codigos,
         variantes,
         lotes,
-        combo_componentes: [],
+        combo_componentes: detalleOriginal?.combo_componentes ?? [],
       });
       setMensaje({
         tipo: "ok",
@@ -229,28 +291,35 @@ export function PanelCatalogo() {
       });
       limpiarFormulario();
       await cargarTodo();
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "No se pudo guardar el producto.",
+        texto: extraerMensajeError(err, "No se pudo guardar el producto."),
       });
     }
   }
 
   async function manejarAjusteStock() {
     if (!editId) return;
-    const deltaMilli = Math.round((Number(ajusteDelta.replace(",", ".")) || 0) * 1000);
+    const deltaMilli = parsearMilesimasConSigno(ajusteDelta);
+    if (deltaMilli === null || deltaMilli === 0) {
+      setMensaje({ tipo: "err", texto: "Ingresá un ajuste de stock distinto de cero." });
+      return;
+    }
     try {
       const nuevo = await ajustarStock(editId, deltaMilli, ajusteMotivo);
-      setStockInicial((nuevo / 1000).toFixed(esPesable ? 3 : 0));
+      setStockInicial(formatearMilesimasEs(nuevo));
       setAjusteDelta("0");
       setAjusteMotivo("");
-      setMensaje({ tipo: "ok", texto: `Stock ajustado. Nuevo saldo: ${(nuevo / 1000).toFixed(3)}.` });
+      setMensaje({
+        tipo: "ok",
+        texto: `Stock ajustado. Nuevo saldo: ${formatearMilesimasEs(nuevo)}.`,
+      });
       await cargarTodo();
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "No se pudo ajustar el stock.",
+        texto: extraerMensajeError(err, "No se pudo ajustar el stock."),
       });
     }
   }
@@ -268,19 +337,27 @@ export function PanelCatalogo() {
       setNuevaCat("");
       setMensaje({ tipo: "ok", texto: "Categoría creada." });
       await cargarTodo();
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudo crear la categoría." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo crear la categoría."),
+      });
     }
   }
 
   async function manejarAltaLista(ev: FormEvent) {
     ev.preventDefault();
+    const ajusteBps = parsearBpsEs(nuevaListaAjustePct || "0", true);
+    if (ajusteBps === null) {
+      setMensaje({ tipo: "err", texto: "El porcentaje de ajuste de la lista no es válido." });
+      return;
+    }
     try {
       await guardarListaPrecio({
         id: 0,
         codigo: nuevaListaCod,
         nombre: nuevaListaNom,
-        ajuste_bps: Math.round((Number(nuevaListaAjustePct.replace(",", ".")) || 0) * 100),
+        ajuste_bps: ajusteBps,
         predeterminada: false,
         activa: true,
       });
@@ -289,46 +366,71 @@ export function PanelCatalogo() {
       setNuevaListaAjustePct("0");
       setMensaje({ tipo: "ok", texto: "Lista de precios guardada." });
       await cargarTodo();
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudo guardar la lista de precios." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo guardar la lista de precios."),
+      });
     }
+  }
+
+  function construirFiltroAumento(motivo: string) {
+    const pctBps = parsearBpsEs(pctAumento, true);
+    const redondeoC = parsearCentavosEs(redondeoPesos || "0");
+    if (pctBps === null) {
+      setMensaje({ tipo: "err", texto: "El porcentaje de ajuste no es válido." });
+      return null;
+    }
+    if (redondeoC === null) {
+      setMensaje({ tipo: "err", texto: "El múltiplo de redondeo en pesos no es válido." });
+      return null;
+    }
+    return {
+      categoria_id: null,
+      proveedor_id: null,
+      campo: campoAumento,
+      porcentaje_bps: pctBps,
+      redondeo_multiplo_centavos: redondeoC,
+      motivo,
+    };
   }
 
   async function manejarPreviaAumento() {
     setMensaje(null);
-    const filtro = {
-      categoria_id: null,
-      proveedor_id: null,
-      campo: campoAumento,
-      porcentaje_bps: Math.round((Number(pctAumento.replace(",", ".")) || 0) * 100),
-      redondeo_multiplo_centavos: Math.round((Number(redondeoPesos.replace(",", ".")) || 0) * 100),
-      motivo: motivoAumento || "Vista previa",
-    };
-    const res = await previsualizarAumentoMasivo(filtro);
-    setPrevia(res);
-    setMensaje({ tipo: "info", texto: `Vista previa lista: ${res.length} producto(s) afectados.` });
+    const filtro = construirFiltroAumento(motivoAumento || "Vista previa");
+    if (!filtro) return;
+    try {
+      const res = await previsualizarAumentoMasivo(filtro);
+      setPrevia(res);
+      setMensaje({
+        tipo: "info",
+        texto: `Vista previa lista: ${formatearEnteroEs(res.length)} producto(s) afectados.`,
+      });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo generar la vista previa."),
+      });
+    }
   }
 
   async function manejarAplicarAumento() {
     setMensaje(null);
+    const filtro = construirFiltroAumento(motivoAumento);
+    if (!filtro) return;
     try {
-      const filtro = {
-        categoria_id: null,
-        proveedor_id: null,
-        campo: campoAumento,
-        porcentaje_bps: Math.round((Number(pctAumento.replace(",", ".")) || 0) * 100),
-        redondeo_multiplo_centavos: Math.round((Number(redondeoPesos.replace(",", ".")) || 0) * 100),
-        motivo: motivoAumento,
-      };
       const n = await aplicarAumentoMasivo(filtro);
       setPrevia([]);
       setMotivoAumento("");
-      setMensaje({ tipo: "ok", texto: `Aumento masivo aplicado a ${n} producto(s).` });
+      setMensaje({
+        tipo: "ok",
+        texto: `Aumento masivo aplicado a ${formatearEnteroEs(n)} producto(s).`,
+      });
       await cargarTodo();
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "No se pudo aplicar el aumento masivo.",
+        texto: extraerMensajeError(err, "No se pudo aplicar el aumento masivo."),
       });
     }
   }
@@ -339,10 +441,10 @@ export function PanelCatalogo() {
       const res = await guardarConfigBalanza(balanza);
       setBalanza(res);
       setMensaje({ tipo: "ok", texto: "Configuración de balanza EAN-13 guardada." });
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "Error al guardar la configuración de balanza.",
+        texto: extraerMensajeError(err, "Error al guardar la configuración de balanza."),
       });
     }
   }
@@ -362,8 +464,11 @@ export function PanelCatalogo() {
       setPromoNombre("");
       setMensaje({ tipo: "ok", texto: "Promoción guardada." });
       await cargarTodo();
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudo guardar la promoción." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo guardar la promoción."),
+      });
     }
   }
 
@@ -391,7 +496,7 @@ export function PanelCatalogo() {
           className={`btn btn-sm ${pestana === "productos" ? "btn-primario" : ""}`}
           onClick={() => setPestana("productos")}
         >
-          <Tag size={14} aria-hidden="true" /> Productos ({productos.length})
+          <Tag size={14} aria-hidden="true" /> Productos ({formatearEnteroEs(totalProductos)})
         </button>
         <button
           type="button"
@@ -424,145 +529,159 @@ export function PanelCatalogo() {
 
       {pestana === "productos" && (
         <>
-          <section className="card">
-            <div className="card-head">
-              <h2>{editId ? `Editar producto #${editId}` : "Alta de producto"}</h2>
-              {editId && (
-                <button type="button" className="btn btn-sm" onClick={limpiarFormulario}>
-                  Cancelar edición
-                </button>
-              )}
-            </div>
-            <form className="acciones-fila" onSubmit={(e) => void manejarGuardarProducto(e)}>
-              <input
-                type="text"
-                placeholder="SKU"
-                aria-label="SKU del producto"
-                value={sku}
-                onChange={(e) => setSku(e.target.value)}
-                required
-              />
-              <input
-                type="text"
-                placeholder="Nombre"
-                aria-label="Nombre del producto"
-                value={nombre}
-                onChange={(e) => setNombre(e.target.value)}
-                required
-              />
-              <input
-                type="number"
-                step="0.01"
-                placeholder="Costo $"
-                aria-label="Costo en pesos"
-                value={costoPesos}
-                onChange={(e) => setCostoPesos(e.target.value)}
-              />
-              <input
-                type="number"
-                step="0.01"
-                placeholder="Precio $"
-                aria-label="Precio en pesos"
-                value={precioPesos}
-                onChange={(e) => setPrecioPesos(e.target.value)}
-                required
-              />
-              <input
-                type="number"
-                step="0.001"
-                placeholder="Stock inicial"
-                aria-label="Stock inicial"
-                value={stockInicial}
-                onChange={(e) => setStockInicial(e.target.value)}
-                disabled={editId !== null}
-              />
-              <select aria-label="Categoría" value={catId} onChange={(e) => setCatId(e.target.value)}>
-                <option value="">Sin categoría</option>
-                {categorias.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nombre}
-                  </option>
-                ))}
-              </select>
-              <select aria-label="IVA" value={ivaId} onChange={(e) => setIvaId(e.target.value)}>
-                <option value="">IVA por defecto</option>
-                {alicuotas.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.nombre}
-                  </option>
-                ))}
-              </select>
-              <label className="chip" style={{ cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={esPesable}
-                  onChange={(e) => setEsPesable(e.target.checked)}
-                />{" "}
-                Pesable
-              </label>
-              <button type="submit" className="btn btn-primario">
-                <Plus size={15} aria-hidden="true" /> {editId ? "Actualizar" : "Guardar"}
-              </button>
-            </form>
-
-            <div className="acciones-fila" style={{ marginTop: 10 }}>
-              <input
-                type="text"
-                placeholder="Código de barras / bulto"
-                aria-label="Código de barras adicional"
-                value={nuevoCodigo}
-                onChange={(e) => setNuevoCodigo(e.target.value)}
-              />
-              <input
-                type="number"
-                step="0.001"
-                min="0.001"
-                placeholder="Unid. por bulto"
-                aria-label="Unidades por bulto"
-                value={nuevoBulto}
-                onChange={(e) => setNuevoBulto(e.target.value)}
-              />
-              <button type="button" className="btn btn-sm" onClick={agregarCodigoLista}>
-                Agregar código
-              </button>
-              {codigos.map((cb, idx) => (
-                <span key={`${cb.codigo}-${idx}`} className="chip info">
-                  {cb.codigo} ×{(cb.cantidad_bulto_milli / 1000).toString()}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ minHeight: 20, padding: "0 4px", marginLeft: 4 }}
-                    aria-label={`Quitar código ${cb.codigo}`}
-                    onClick={() => setCodigos((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
+          {puedeEditar && (
+            <section className="card">
+              <div className="card-head">
+                <h2>{editId ? `Editar producto #${editId}` : "Alta de producto"}</h2>
+                {editId && (
+                  <button type="button" className="btn btn-sm" onClick={limpiarFormulario}>
+                    Cancelar edición
                   </button>
-                </span>
-              ))}
-            </div>
-
-            {editId !== null && (
-              <div className="acciones-fila" style={{ marginTop: 10 }}>
+                )}
+              </div>
+              <form className="acciones-fila" onSubmit={(e) => void manejarGuardarProducto(e)}>
                 <input
-                  type="number"
-                  step="0.001"
-                  placeholder="Delta stock (+/-)"
-                  aria-label="Ajuste de stock"
-                  value={ajusteDelta}
-                  onChange={(e) => setAjusteDelta(e.target.value)}
+                  type="text"
+                  placeholder="SKU"
+                  aria-label="SKU del producto"
+                  spellCheck={false}
+                  value={sku}
+                  onChange={(e) => setSku(e.target.value)}
+                  required
                 />
                 <input
                   type="text"
-                  placeholder="Motivo del ajuste de stock"
-                  value={ajusteMotivo}
-                  onChange={(e) => setAjusteMotivo(e.target.value)}
+                  placeholder="Nombre"
+                  aria-label="Nombre del producto"
+                  value={nombre}
+                  onChange={(e) => setNombre(e.target.value)}
+                  required
                 />
-                <button type="button" className="btn btn-sm" onClick={() => void manejarAjusteStock()}>
-                  Ajustar stock (Kardex)
+                {puedeVerCosto && (
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Costo $"
+                    aria-label="Costo en pesos"
+                    value={costoPesos}
+                    onChange={(e) => setCostoPesos(e.target.value)}
+                  />
+                )}
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Precio $"
+                  aria-label="Precio en pesos"
+                  value={precioPesos}
+                  onChange={(e) => setPrecioPesos(e.target.value)}
+                  required
+                />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Stock inicial"
+                  aria-label="Stock inicial"
+                  value={stockInicial}
+                  onChange={(e) => setStockInicial(e.target.value)}
+                  disabled={editId !== null}
+                />
+                <select
+                  aria-label="Categoría"
+                  value={catId}
+                  onChange={(e) => setCatId(e.target.value)}
+                >
+                  <option value="">Sin categoría</option>
+                  {categorias.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nombre}
+                    </option>
+                  ))}
+                </select>
+                <select aria-label="IVA" value={ivaId} onChange={(e) => setIvaId(e.target.value)}>
+                  <option value="">IVA por defecto</option>
+                  {alicuotas.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.nombre}
+                    </option>
+                  ))}
+                </select>
+                <label className="chip" style={{ cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={esPesable}
+                    onChange={(e) => setEsPesable(e.target.checked)}
+                  />{" "}
+                  Pesable
+                </label>
+                <button type="submit" className="btn btn-primario">
+                  <Plus size={15} aria-hidden="true" /> {editId ? "Actualizar" : "Guardar"}
                 </button>
+              </form>
+
+              <div className="acciones-fila" style={{ marginTop: 10 }}>
+                <input
+                  type="text"
+                  placeholder="Código de barras / bulto"
+                  aria-label="Código de barras adicional"
+                  spellCheck={false}
+                  value={nuevoCodigo}
+                  onChange={(e) => setNuevoCodigo(e.target.value)}
+                />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Unid. por bulto"
+                  aria-label="Unidades por bulto"
+                  value={nuevoBulto}
+                  onChange={(e) => setNuevoBulto(e.target.value)}
+                />
+                <button type="button" className="btn btn-sm" onClick={agregarCodigoLista}>
+                  Agregar código
+                </button>
+                {codigos.map((cb, idx) => (
+                  <span key={`${cb.codigo}-${idx}`} className="chip info">
+                    {cb.codigo} ×{formatearMilesimasEs(cb.cantidad_bulto_milli)}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ minHeight: 24, minWidth: 24, padding: "0 4px", marginLeft: 4 }}
+                      aria-label={`Quitar código ${cb.codigo}`}
+                      onClick={() => setCodigos((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
               </div>
-            )}
-          </section>
+
+              {editId !== null && (
+                <div className="acciones-fila" style={{ marginTop: 10 }}>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Delta stock (+/-)"
+                    aria-label="Ajuste de stock"
+                    value={ajusteDelta}
+                    onChange={(e) => setAjusteDelta(e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Motivo del ajuste de stock"
+                    aria-label="Motivo del ajuste de stock"
+                    value={ajusteMotivo}
+                    onChange={(e) => setAjusteMotivo(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void manejarAjusteStock()}
+                  >
+                    Ajustar stock (Kardex)
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="card">
             <div className="card-head">
@@ -572,16 +691,23 @@ export function PanelCatalogo() {
                   <Search size={15} aria-hidden="true" />
                   <input
                     type="search"
+                    aria-label="Buscar producto por SKU, nombre o código"
                     placeholder="Buscar SKU, nombre o código…"
                     value={busqueda}
-                    onChange={(e) => setBusqueda(e.target.value)}
+                    onChange={(e) => {
+                      setBusqueda(e.target.value);
+                      setOffset(0);
+                    }}
                   />
                 </div>
                 <label className="chip" style={{ cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={soloBajoStock}
-                    onChange={(e) => setSoloBajoStock(e.target.checked)}
+                    onChange={(e) => {
+                      setSoloBajoStock(e.target.checked);
+                      setOffset(0);
+                    }}
                   />{" "}
                   Bajo stock
                 </label>
@@ -590,50 +716,59 @@ export function PanelCatalogo() {
                 </button>
               </div>
             </div>
-            <div className="tabla-wrap">
-              <table>
+            <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de productos">
+              <table className="data">
                 <thead>
                   <tr>
                     <th>SKU</th>
                     <th>Producto</th>
                     <th>Categoría</th>
                     <th>IVA</th>
-                    <th>Costo</th>
+                    {puedeVerCosto && <th>Costo</th>}
                     <th>Precio</th>
                     <th>Stock</th>
-                    <th>Acciones</th>
+                    {puedeEditar && <th>Acciones</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {productos.map((p) => (
                     <tr key={p.id}>
                       <td className="mono">{p.sku}</td>
-                      <td>
+                      <td dir="auto">
                         {p.nombre} {p.es_pesable && <span className="chip info">kg</span>}
                       </td>
                       <td>{p.categoria_nombre || "—"}</td>
-                      <td>{(p.alicuota_iva_bps / 100).toFixed(1).replace(".", ",")}%</td>
-                      <td>{formatearCentavosEs(p.costo_centavos)}</td>
-                      <td>
+                      <td className="mono">{formatearBpsEs(p.alicuota_iva_bps, 1)}</td>
+                      {puedeVerCosto && (
+                        <td className="mono">
+                          {p.costo_centavos === null ? "—" : formatearCentavosEs(p.costo_centavos)}
+                        </td>
+                      )}
+                      <td className="mono">
                         <strong>{formatearCentavosEs(p.precio_centavos)}</strong>
                       </td>
-                      <td>
-                        {(p.stock_milli / 1000).toFixed(p.es_pesable ? 3 : 0)} {p.unidad_codigo}
+                      <td className="mono">
+                        {formatearMilesimasEs(p.stock_milli)} {p.unidad_codigo}
                       </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => void manejarEditarProducto(p.id)}
-                        >
-                          <Pencil size={13} aria-hidden="true" /> Editar
-                        </button>
-                      </td>
+                      {puedeEditar && (
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void manejarEditarProducto(p.id)}
+                          >
+                            <Pencil size={13} aria-hidden="true" /> Editar
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                   {productos.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="texto-suave">
+                      <td
+                        colSpan={5 + (puedeVerCosto ? 1 : 0) + (puedeEditar ? 1 : 0)}
+                        className="texto-suave"
+                      >
                         Sin productos para mostrar.
                       </td>
                     </tr>
@@ -641,12 +776,37 @@ export function PanelCatalogo() {
                 </tbody>
               </table>
             </div>
+            {totalProductos > LIMITE_PAGINA && (
+              <div className="acciones-fila" style={{ marginTop: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={offset === 0}
+                  onClick={() => setOffset(Math.max(0, offset - LIMITE_PAGINA))}
+                >
+                  Anterior
+                </button>
+                <span className="texto-suave mono">
+                  {formatearEnteroEs(offset + 1)}–
+                  {formatearEnteroEs(Math.min(offset + productos.length, totalProductos))} de{" "}
+                  {formatearEnteroEs(totalProductos)}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={offset + LIMITE_PAGINA >= totalProductos}
+                  onClick={() => setOffset(offset + LIMITE_PAGINA)}
+                >
+                  Siguiente
+                </button>
+              </div>
+            )}
           </section>
 
           <section className="card">
             <h2>Kardex reciente {editId ? `(Producto #${editId})` : "(Global)"}</h2>
-            <div className="tabla-wrap">
-              <table>
+            <div className="table-wrap" tabIndex={0} role="region" aria-label="Kardex reciente">
+              <table className="data">
                 <thead>
                   <tr>
                     <th>Fecha</th>
@@ -660,11 +820,11 @@ export function PanelCatalogo() {
                 <tbody>
                   {kardex.map((k) => (
                     <tr key={k.id}>
-                      <td>{k.fecha}</td>
+                      <td className="mono">{k.fecha}</td>
                       <td className="mono">{k.sku}</td>
                       <td>{k.tipo}</td>
-                      <td>{(k.delta_milli / 1000).toFixed(3)}</td>
-                      <td>{(k.stock_resultante_milli / 1000).toFixed(3)}</td>
+                      <td className="mono">{formatearMilesimasEs(k.delta_milli)}</td>
+                      <td className="mono">{formatearMilesimasEs(k.stock_resultante_milli)}</td>
                       <td>{k.motivo}</td>
                     </tr>
                   ))}
@@ -686,18 +846,21 @@ export function PanelCatalogo() {
         <div className="modulos-grid">
           <section className="card">
             <h2>Categorías ({categorias.length})</h2>
-            <form className="acciones-fila" onSubmit={(e) => void manejarAltaCategoria(e)}>
-              <input
-                type="text"
-                placeholder="Nueva categoría"
-                value={nuevaCat}
-                onChange={(e) => setNuevaCat(e.target.value)}
-                required
-              />
-              <button type="submit" className="btn btn-primario btn-sm">
-                Agregar
-              </button>
-            </form>
+            {puedeEditar && (
+              <form className="acciones-fila" onSubmit={(e) => void manejarAltaCategoria(e)}>
+                <input
+                  type="text"
+                  placeholder="Nueva categoría"
+                  aria-label="Nombre de nueva categoría"
+                  value={nuevaCat}
+                  onChange={(e) => setNuevaCat(e.target.value)}
+                  required
+                />
+                <button type="submit" className="btn btn-primario btn-sm">
+                  Agregar
+                </button>
+              </form>
+            )}
             <ul>
               {categorias.map((c) => (
                 <li key={c.id}>{c.nombre}</li>
@@ -707,36 +870,42 @@ export function PanelCatalogo() {
 
           <section className="card">
             <h2>Listas de precios ({listas.length})</h2>
-            <form className="acciones-fila" onSubmit={(e) => void manejarAltaLista(e)}>
-              <input
-                type="text"
-                placeholder="Código (ej. may)"
-                value={nuevaListaCod}
-                onChange={(e) => setNuevaListaCod(e.target.value)}
-                required
-              />
-              <input
-                type="text"
-                placeholder="Nombre"
-                value={nuevaListaNom}
-                onChange={(e) => setNuevaListaNom(e.target.value)}
-                required
-              />
-              <input
-                type="number"
-                step="0.5"
-                placeholder="% ajuste"
-                value={nuevaListaAjustePct}
-                onChange={(e) => setNuevaListaAjustePct(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primario btn-sm">
-                Agregar
-              </button>
-            </form>
+            {puedeEditar && (
+              <form className="acciones-fila" onSubmit={(e) => void manejarAltaLista(e)}>
+                <input
+                  type="text"
+                  placeholder="Código (ej. may)"
+                  aria-label="Código de lista"
+                  spellCheck={false}
+                  value={nuevaListaCod}
+                  onChange={(e) => setNuevaListaCod(e.target.value)}
+                  required
+                />
+                <input
+                  type="text"
+                  placeholder="Nombre"
+                  aria-label="Nombre de lista"
+                  value={nuevaListaNom}
+                  onChange={(e) => setNuevaListaNom(e.target.value)}
+                  required
+                />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="% ajuste"
+                  aria-label="Porcentaje de ajuste de la lista"
+                  value={nuevaListaAjustePct}
+                  onChange={(e) => setNuevaListaAjustePct(e.target.value)}
+                />
+                <button type="submit" className="btn btn-primario btn-sm">
+                  Agregar
+                </button>
+              </form>
+            )}
             <ul>
               {listas.map((l) => (
                 <li key={l.id}>
-                  <strong>{l.nombre}</strong> ({(l.ajuste_bps / 100).toFixed(1)}%)
+                  <strong>{l.nombre}</strong> ({formatearBpsEs(l.ajuste_bps, 1)})
                 </li>
               ))}
             </ul>
@@ -748,7 +917,7 @@ export function PanelCatalogo() {
               {alicuotas.map((a) => (
                 <li key={a.id}>
                   Cód. {a.codigo_arca} — <strong>{a.nombre}</strong> (
-                  {(a.tasa_bps / 100).toFixed(1)}%)
+                  {formatearBpsEs(a.tasa_bps, 1)})
                 </li>
               ))}
             </ul>
@@ -762,23 +931,24 @@ export function PanelCatalogo() {
             <h2>Aumento masivo con vista previa</h2>
             <div className="acciones-fila">
               <select
+                aria-label="Campo a ajustar"
                 value={campoAumento}
                 onChange={(e) => setCampoAumento(e.target.value as "precio" | "costo")}
               >
                 <option value="precio">Precio de venta</option>
-                <option value="costo">Costo</option>
+                {puedeVerCosto && <option value="costo">Costo</option>}
               </select>
               <input
-                type="number"
-                step="0.5"
+                type="text"
+                inputMode="decimal"
                 placeholder="% ajuste"
                 aria-label="Porcentaje de ajuste"
                 value={pctAumento}
                 onChange={(e) => setPctAumento(e.target.value)}
               />
               <input
-                type="number"
-                step="1"
+                type="text"
+                inputMode="decimal"
                 placeholder="Redondeo $"
                 aria-label="Redondeo en pesos"
                 value={redondeoPesos}
@@ -787,25 +957,37 @@ export function PanelCatalogo() {
               <input
                 type="text"
                 placeholder="Motivo obligatorio"
+                aria-label="Motivo del aumento masivo"
                 value={motivoAumento}
                 onChange={(e) => setMotivoAumento(e.target.value)}
               />
-              <button type="button" className="btn" onClick={() => void manejarPreviaAumento()}>
+              <button
+                type="button"
+                className="btn"
+                disabled={!puedeEditar}
+                onClick={() => void manejarPreviaAumento()}
+              >
                 Previsualizar
               </button>
               <button
                 type="button"
                 className="btn btn-primario"
-                disabled={previa.length === 0 || !motivoAumento.trim()}
+                disabled={!puedeEditar || previa.length === 0 || !motivoAumento.trim()}
                 onClick={() => void manejarAplicarAumento()}
               >
-                Aplicar a {previa.length}
+                Aplicar a {formatearEnteroEs(previa.length)}
               </button>
             </div>
 
             {previa.length > 0 && (
-              <div className="tabla-wrap" style={{ marginTop: 12 }}>
-                <table>
+              <div
+                className="table-wrap"
+                style={{ marginTop: 12 }}
+                tabIndex={0}
+                role="region"
+                aria-label="Vista previa de aumento masivo"
+              >
+                <table className="data">
                   <thead>
                     <tr>
                       <th>SKU</th>
@@ -818,9 +1000,9 @@ export function PanelCatalogo() {
                     {previa.slice(0, 50).map((it) => (
                       <tr key={it.producto_id}>
                         <td className="mono">{it.sku}</td>
-                        <td>{it.nombre}</td>
-                        <td>{formatearCentavosEs(it.valor_anterior_centavos)}</td>
-                        <td>
+                        <td dir="auto">{it.nombre}</td>
+                        <td className="mono">{formatearCentavosEs(it.valor_anterior_centavos)}</td>
+                        <td className="mono">
                           <strong>{formatearCentavosEs(it.valor_nuevo_centavos)}</strong>
                         </td>
                       </tr>
@@ -833,8 +1015,8 @@ export function PanelCatalogo() {
 
           <section className="card">
             <h2>Historial reciente de precios</h2>
-            <div className="tabla-wrap">
-              <table>
+            <div className="table-wrap" tabIndex={0} role="region" aria-label="Historial de precios">
+              <table className="data">
                 <thead>
                   <tr>
                     <th>Fecha</th>
@@ -848,11 +1030,11 @@ export function PanelCatalogo() {
                 <tbody>
                   {historial.map((h) => (
                     <tr key={h.id}>
-                      <td>{h.fecha}</td>
+                      <td className="mono">{h.fecha}</td>
                       <td className="mono">{h.sku}</td>
                       <td>{h.campo}</td>
-                      <td>{formatearCentavosEs(h.valor_anterior_centavos)}</td>
-                      <td>{formatearCentavosEs(h.valor_nuevo_centavos)}</td>
+                      <td className="mono">{formatearCentavosEs(h.valor_anterior_centavos)}</td>
+                      <td className="mono">{formatearCentavosEs(h.valor_nuevo_centavos)}</td>
                       <td>
                         {h.origen}: {h.motivo}
                       </td>
@@ -881,6 +1063,7 @@ export function PanelCatalogo() {
                 <input
                   type="checkbox"
                   checked={balanza.habilitada}
+                  disabled={!puedeConfig}
                   onChange={(e) => setBalanza({ ...balanza, habilitada: e.target.checked })}
                 />{" "}
                 Habilitada
@@ -890,6 +1073,7 @@ export function PanelCatalogo() {
                 <input
                   type="text"
                   maxLength={2}
+                  disabled={!puedeConfig}
                   value={balanza.prefijo_peso}
                   onChange={(e) => setBalanza({ ...balanza, prefijo_peso: e.target.value })}
                 />
@@ -899,6 +1083,7 @@ export function PanelCatalogo() {
                 <input
                   type="text"
                   maxLength={2}
+                  disabled={!puedeConfig}
                   value={balanza.prefijo_precio}
                   onChange={(e) => setBalanza({ ...balanza, prefijo_precio: e.target.value })}
                 />
@@ -909,8 +1094,14 @@ export function PanelCatalogo() {
                   type="number"
                   min={3}
                   max={7}
+                  disabled={!puedeConfig}
                   value={balanza.largo_codigo}
-                  onChange={(e) => setBalanza({ ...balanza, largo_codigo: Number(e.target.value) })}
+                  onChange={(e) =>
+                    setBalanza({
+                      ...balanza,
+                      largo_codigo: parsearEnteroNoNegativo(e.target.value, 7) ?? 5,
+                    })
+                  }
                 />
               </label>
               <label>
@@ -919,11 +1110,17 @@ export function PanelCatalogo() {
                   type="number"
                   min={3}
                   max={7}
+                  disabled={!puedeConfig}
                   value={balanza.largo_valor}
-                  onChange={(e) => setBalanza({ ...balanza, largo_valor: Number(e.target.value) })}
+                  onChange={(e) =>
+                    setBalanza({
+                      ...balanza,
+                      largo_valor: parsearEnteroNoNegativo(e.target.value, 7) ?? 5,
+                    })
+                  }
                 />
               </label>
-              <button type="submit" className="btn btn-primario">
+              <button type="submit" className="btn btn-primario" disabled={!puedeConfig}>
                 Guardar reglas
               </button>
             </form>
@@ -931,28 +1128,37 @@ export function PanelCatalogo() {
 
           <section className="card">
             <h2>Promociones ({promos.length})</h2>
-            <form onSubmit={(e) => void manejarGuardarPromo(e)} className="acciones-fila">
-              <input
-                type="text"
-                placeholder="Nombre (ej. 2×1 Alfajores)"
-                value={promoNombre}
-                onChange={(e) => setPromoNombre(e.target.value)}
-                required
-              />
-              <select value={promoTipo} onChange={(e) => setPromoTipo(e.target.value)}>
-                <option value="nxm">Lleva N paga M</option>
-                <option value="descuento_pct">% Descuento</option>
-                <option value="precio_fijo">Precio fijo</option>
-              </select>
-              <input
-                type="text"
-                value={promoRegla}
-                onChange={(e) => setPromoRegla(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primario btn-sm">
-                Guardar
-              </button>
-            </form>
+            {puedeEditar && (
+              <form onSubmit={(e) => void manejarGuardarPromo(e)} className="acciones-fila">
+                <input
+                  type="text"
+                  placeholder="Nombre (ej. 2×1 Alfajores)"
+                  aria-label="Nombre de promoción"
+                  value={promoNombre}
+                  onChange={(e) => setPromoNombre(e.target.value)}
+                  required
+                />
+                <select
+                  aria-label="Tipo de promoción"
+                  value={promoTipo}
+                  onChange={(e) => setPromoTipo(e.target.value)}
+                >
+                  <option value="nxm">Lleva N paga M</option>
+                  <option value="descuento_pct">% Descuento</option>
+                  <option value="precio_fijo">Precio fijo</option>
+                </select>
+                <input
+                  type="text"
+                  aria-label="Regla JSON de promoción"
+                  spellCheck={false}
+                  value={promoRegla}
+                  onChange={(e) => setPromoRegla(e.target.value)}
+                />
+                <button type="submit" className="btn btn-primario btn-sm">
+                  Guardar
+                </button>
+              </form>
+            )}
             <ul>
               {promos.map((p) => (
                 <li key={p.id}>

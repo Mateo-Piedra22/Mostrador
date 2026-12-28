@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { formatearCentavosEs, parsearCentavosEs } from "../lib/dinero";
+import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { formatearCentavosEs, parsearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 import { enEntornoTauri } from "../lib/tauri";
 import {
   abrirTurno,
@@ -13,7 +15,11 @@ import {
   type TurnoCaja,
 } from "../lib/transacciones";
 
-/** Panel de Caja y Arqueo por denominaciones de billetes ARS con soporte de arqueo ciego. */
+function mostrarImporteOculto(monto: number | null): string {
+  return monto === null ? "Oculto (arqueo ciego)" : formatearCentavosEs(monto);
+}
+
+/** Panel de Caja y Arqueo por denominaciones de billetes ARS con soporte real de arqueo ciego. */
 export function PanelCaja() {
   const [turno, setTurno] = useState<TurnoCaja | null>(null);
   const [historial, setHistorial] = useState<TurnoCaja[]>([]);
@@ -24,17 +30,26 @@ export function PanelCaja() {
   const [movConcepto, setMovConcepto] = useState("");
   const [movMonto, setMovMonto] = useState("");
   const [notaCierre, setNotaCierre] = useState("");
+  const [movAAnularId, setMovAAnularId] = useState<number | null>(null);
+  const [procesando, setProcesando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
-    const [t, hs, ds] = await Promise.all([
-      obtenerTurnoActivo(),
-      listarTurnos(),
-      listarDenominacionesEfectivo(),
-    ]);
-    setTurno(t);
-    setHistorial(hs);
-    setDenominaciones(ds);
+    try {
+      const [t, hs, ds] = await Promise.all([
+        obtenerTurnoActivo(),
+        listarTurnos(),
+        listarDenominacionesEfectivo(),
+      ]);
+      setTurno(t);
+      setHistorial(hs);
+      setDenominaciones(ds);
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar la información de caja."),
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -61,10 +76,17 @@ export function PanelCaja() {
       setAviso({ tipo: "err", texto: "Fondo inicial inválido." });
       return;
     }
-    const res = await abrirTurno(fondo, "Apertura de turno");
-    setTurno(res);
-    await cargar();
-    setAviso({ tipo: "ok", texto: `Turno #${res.id} abierto.` });
+    try {
+      const res = await abrirTurno(fondo, "Apertura de turno");
+      setTurno(res);
+      await cargar();
+      setAviso({ tipo: "ok", texto: `Turno #${res.id} abierto.` });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo abrir el turno de caja."),
+      });
+    }
   }
 
   async function manejarMovimiento(ev: FormEvent) {
@@ -74,29 +96,61 @@ export function PanelCaja() {
       setAviso({ tipo: "err", texto: "Ingresá un monto positivo válido." });
       return;
     }
-    const res = await registrarMovimientoCaja(movTipo, movConcepto, monto);
-    setTurno(res);
-    setMovConcepto("");
-    setMovMonto("");
-    setAviso({ tipo: "ok", texto: "Movimiento registrado." });
+    try {
+      const res = await registrarMovimientoCaja(movTipo, movConcepto, monto);
+      setTurno(res);
+      setMovConcepto("");
+      setMovMonto("");
+      setAviso({ tipo: "ok", texto: "Movimiento registrado." });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo registrar el movimiento."),
+      });
+    }
+  }
+
+  async function confirmarAnularMovimiento() {
+    if (movAAnularId === null) return;
+    setProcesando(true);
+    try {
+      const res = await anularMovimientoCaja(movAAnularId);
+      setTurno(res);
+      setMovAAnularId(null);
+      setAviso({ tipo: "ok", texto: "Movimiento anulado." });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo anular el movimiento."),
+      });
+    } finally {
+      setProcesando(false);
+    }
   }
 
   async function manejarCerrar() {
     const det = denominaciones
       .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: conteos[d.valor_centavos] ?? 0 }))
       .filter((x) => x.cantidad > 0);
-    const res = await cerrarTurno({
-      contado_centavos: det.length === 0 ? totalBilletes : null,
-      denominaciones: det,
-      nota_cierre: notaCierre,
-    });
-    setConteos({});
-    setNotaCierre("");
-    await cargar();
-    setAviso({
-      tipo: "ok",
-      texto: `Turno #${res.id} cerrado. Contado: ${formatearCentavosEs(res.contado_centavos)}.`,
-    });
+    try {
+      const res = await cerrarTurno({
+        contado_centavos: det.length === 0 ? totalBilletes : null,
+        denominaciones: det,
+        nota_cierre: notaCierre,
+      });
+      setConteos({});
+      setNotaCierre("");
+      await cargar();
+      setAviso({
+        tipo: "ok",
+        texto: `Turno #${res.id} cerrado. Contado: ${formatearCentavosEs(res.contado_centavos)}.`,
+      });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cerrar el turno de caja."),
+      });
+    }
   }
 
   return (
@@ -120,6 +174,7 @@ export function PanelCaja() {
               <input
                 id="caja-fondo"
                 type="text"
+                inputMode="decimal"
                 value={fondoTexto}
                 onChange={(e) => setFondoTexto(e.target.value)}
               />
@@ -139,20 +194,18 @@ export function PanelCaja() {
             <div className="metric-cell">
               <div className="metric-lbl">Ventas efectivo</div>
               <div className="metric-val">
-                {formatearCentavosEs(turno.totales.ventas_efectivo_centavos)}
+                {mostrarImporteOculto(turno.totales.ventas_efectivo_centavos)}
               </div>
             </div>
             <div className="metric-cell">
               <div className="metric-lbl">Egresos / Devoluciones</div>
-              <div className="metric-val">{formatearCentavosEs(turno.totales.egresos_centavos)}</div>
+              <div className="metric-val">
+                {mostrarImporteOculto(turno.totales.egresos_centavos)}
+              </div>
             </div>
             <div className="metric-cell">
               <div className="metric-lbl">Esperado en cajón</div>
-              <div className="metric-val">
-                {turno.esperado_centavos === null
-                  ? "Oculto (arqueo ciego)"
-                  : formatearCentavosEs(turno.esperado_centavos)}
-              </div>
+              <div className="metric-val">{mostrarImporteOculto(turno.esperado_centavos)}</div>
             </div>
           </section>
 
@@ -171,13 +224,16 @@ export function PanelCaja() {
               <input
                 type="text"
                 placeholder="Concepto"
+                aria-label="Concepto del movimiento"
                 value={movConcepto}
                 onChange={(e) => setMovConcepto(e.target.value)}
                 required
               />
               <input
                 type="text"
+                inputMode="decimal"
                 placeholder="Monto $"
+                aria-label="Monto del movimiento"
                 value={movMonto}
                 onChange={(e) => setMovMonto(e.target.value)}
                 required
@@ -187,7 +243,7 @@ export function PanelCaja() {
               </button>
             </form>
 
-            <div className="table-wrap">
+            <div className="table-wrap" tabIndex={0} role="region" aria-label="Movimientos del turno">
               <table className="data">
                 <thead>
                   <tr>
@@ -204,13 +260,15 @@ export function PanelCaja() {
                       <td className="mono">{m.fecha}</td>
                       <td>{m.tipo}</td>
                       <td>{m.concepto}</td>
-                      <td className="mono">{formatearCentavosEs(m.monto_centavos)}</td>
+                      <td className="mono">
+                        {m.monto_centavos === null ? "—" : formatearCentavosEs(m.monto_centavos)}
+                      </td>
                       <td>
                         {!m.anulado && ["ingreso", "egreso", "retiro"].includes(m.tipo) ? (
                           <button
                             type="button"
                             className="btn btn-sm"
-                            onClick={() => void anularMovimientoCaja(m.id).then(setTurno)}
+                            onClick={() => setMovAAnularId(m.id)}
                           >
                             Anular
                           </button>
@@ -243,7 +301,7 @@ export function PanelCaja() {
                     onChange={(e) =>
                       setConteos((prev) => ({
                         ...prev,
-                        [d.valor_centavos]: Math.max(0, Number(e.target.value)),
+                        [d.valor_centavos]: parsearEnteroNoNegativo(e.target.value, 100_000) ?? 0,
                       }))
                     }
                   />
@@ -254,6 +312,7 @@ export function PanelCaja() {
               <input
                 type="text"
                 placeholder="Nota de cierre"
+                aria-label="Nota de cierre"
                 value={notaCierre}
                 onChange={(e) => setNotaCierre(e.target.value)}
                 style={{ flex: 1, minWidth: 200 }}
@@ -268,7 +327,7 @@ export function PanelCaja() {
 
       <section className="card" aria-label="Historial de turnos">
         <h2>Últimos turnos ({historial.length})</h2>
-        <div className="table-wrap">
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Historial de turnos">
           <table className="data">
             <thead>
               <tr>
@@ -301,6 +360,16 @@ export function PanelCaja() {
           </table>
         </div>
       </section>
+
+      <DialogoConfirmacion
+        abierto={movAAnularId !== null}
+        titulo="Anular movimiento de caja"
+        descripcion="Se registrará un contra-asiento que revertirá el impacto en el efectivo esperado del turno."
+        etiquetaConfirmar="Anular movimiento"
+        procesando={procesando}
+        onConfirmar={() => void confirmarAnularMovimiento()}
+        onCancelar={() => setMovAAnularId(null)}
+      />
     </div>
   );
 }

@@ -32,12 +32,24 @@ pub fn validar_pem_clave_privada(contenido: &str) -> Result<(), ErrorMostrador> 
 }
 
 /// Guarda de manera segura un certificado y/o clave privada dentro de `<data_dir>/certificados/`.
+/// Rechaza cualquier `nombre_archivo` con separadores de ruta o referencias `..`.
 pub fn guardar_credencial_pem(
     dir_datos: &Path,
     nombre_archivo: &str,
     contenido: &str,
     es_clave_privada: bool,
 ) -> Result<String, ErrorMostrador> {
+    let nombre = nombre_archivo.trim();
+    if nombre.is_empty()
+        || nombre.contains('/')
+        || nombre.contains('\\')
+        || nombre.contains("..")
+        || Path::new(nombre).file_name().and_then(|n| n.to_str()) != Some(nombre)
+    {
+        return Err(ErrorMostrador::Validacion(
+            "Nombre de archivo de credencial inválido.".to_string(),
+        ));
+    }
     if es_clave_privada {
         validar_pem_clave_privada(contenido)?;
     } else {
@@ -48,7 +60,7 @@ pub fn guardar_credencial_pem(
         ErrorMostrador::Io(format!("No se pudo crear carpeta de certificados: {e}"))
     })?;
 
-    let ruta = dir_certs.join(nombre_archivo);
+    let ruta = dir_certs.join(nombre);
     fs::write(&ruta, contenido)
         .map_err(|e| ErrorMostrador::Io(format!("No se pudo guardar archivo PEM: {e}")))?;
     Ok(ruta.to_string_lossy().to_string())

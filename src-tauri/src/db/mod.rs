@@ -23,24 +23,24 @@ pub struct EstadoSistema {
     pub version_app: String,
     /// Versión del esquema SQLite aplicado.
     pub version_esquema: i64,
-    /// Ruta completa del archivo SQLite en uso.
-    pub ruta_bd: String,
+    /// Ruta completa del archivo SQLite en uso (`Some` solo con permiso `config.manage`).
+    pub ruta_bd: Option<String>,
     /// Modo de journal activo (esperado: `wal`).
     pub modo_journal: String,
     /// Resultado de `PRAGMA integrity_check`.
     pub integridad_ok: bool,
-    /// Cantidad de productos activos.
-    pub total_productos: i64,
-    /// Cantidad de categorías activas.
-    pub total_categorias: i64,
-    /// Cantidad de clientes activos.
-    pub total_clientes: i64,
-    /// Cantidad de ventas registradas.
-    pub total_ventas: i64,
-    /// Cantidad de medios de pago configurados.
-    pub total_medios_pago: i64,
-    /// Cantidad de alícuotas de IVA cargadas.
-    pub total_alicuotas_iva: i64,
+    /// Cantidad de productos activos (`Some` solo con sesión válida).
+    pub total_productos: Option<i64>,
+    /// Cantidad de categorías activas (`Some` solo con sesión válida).
+    pub total_categorias: Option<i64>,
+    /// Cantidad de clientes activos (`Some` solo con sesión válida).
+    pub total_clientes: Option<i64>,
+    /// Cantidad de ventas registradas (`Some` solo con sesión válida).
+    pub total_ventas: Option<i64>,
+    /// Cantidad de medios de pago configurados (`Some` solo con sesión válida).
+    pub total_medios_pago: Option<i64>,
+    /// Cantidad de alícuotas de IVA cargadas (`Some` solo con sesión válida).
+    pub total_alicuotas_iva: Option<i64>,
     /// Perfil multirubro y módulos activos.
     pub modulos: ModulosRubro,
 }
@@ -55,6 +55,7 @@ pub struct BaseDatos {
 impl BaseDatos {
     /// Resuelve la carpeta de datos segura (`%LOCALAPPDATA%\Mostrador`, fuera de OneDrive)
     /// o respeta la variable de entorno `MOSTRADOR_DATA_DIR`.
+    /// Nunca hace fallback a una carpeta relativa `"data"` para evitar escribir en OneDrive.
     #[must_use]
     pub fn resolver_dir_datos() -> PathBuf {
         if let Ok(custom) = std::env::var("MOSTRADOR_DATA_DIR") {
@@ -66,7 +67,19 @@ impl BaseDatos {
         if let Some(dirs) = directories::ProjectDirs::from("ar", "Mostrador", "Mostrador") {
             return dirs.data_local_dir().to_path_buf();
         }
-        PathBuf::from("data")
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_app.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("Mostrador");
+            }
+        }
+        std::env::temp_dir().join("Mostrador")
+    }
+
+    /// Devuelve la carpeta de datos activa de esta instancia de base de datos.
+    #[must_use]
+    pub fn dir_datos(&self) -> &Path {
+        &self.dir_datos
     }
 
     /// Abre (o crea) la base SQLite en modo WAL, ejecuta migraciones y siembra maestros.
@@ -101,7 +114,7 @@ impl BaseDatos {
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;",
         )?;
-        let _ = migraciones::ejecutar_migraciones(conn)?;
+        migraciones::ejecutar_migraciones(conn)?;
         semilla::sembrar_maestros(conn)?;
         Ok(())
     }
@@ -138,41 +151,62 @@ impl BaseDatos {
     /// Ejecuta un checkpoint WAL truncado para liberar locks antes de cerrar o actualizar.
     pub fn cerrar_limpiamente(&self) {
         if let Ok(guard) = self.conn.lock() {
-            let _ = guard.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            if let Err(err) = guard.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+                eprintln!("Advertencia al ejecutar checkpoint WAL: {err}");
+            }
         }
     }
 
-    /// Recolecta métricas y diagnóstico de salud de la base de datos.
-    pub fn obtener_estado(&self, version_app: &str) -> Result<EstadoSistema, ErrorMostrador> {
+    /// Recolecta métricas y diagnóstico de salud de la base de datos según privilegios del solicitante.
+    pub fn obtener_estado(
+        &self,
+        version_app: &str,
+        mostrar_ruta: bool,
+        mostrar_conteos: bool,
+    ) -> Result<EstadoSistema, ErrorMostrador> {
         self.con_conexion(|conn| {
             let modo_journal: String = conn.query_row("PRAGMA journal_mode;", [], |r| r.get(0))?;
             let check: String = conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
             let version_esquema = migraciones::version_actual(conn)?;
-            let total_productos: i64 =
-                conn.query_row("SELECT COUNT(*) FROM productos WHERE activo = 1", [], |r| {
-                    r.get(0)
-                })?;
-            let total_categorias: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM categorias WHERE activa = 1",
-                [],
-                |r| r.get(0),
-            )?;
-            let total_clientes: i64 =
-                conn.query_row("SELECT COUNT(*) FROM clientes WHERE activo = 1", [], |r| {
-                    r.get(0)
-                })?;
-            let total_ventas: i64 =
-                conn.query_row("SELECT COUNT(*) FROM ventas", [], |r| r.get(0))?;
-            let total_medios_pago: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM medios_pago WHERE activo = 1",
-                [],
-                |r| r.get(0),
-            )?;
-            let total_alicuotas_iva: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM alicuotas_iva WHERE activa = 1",
-                [],
-                |r| r.get(0),
-            )?;
+            let (
+                total_productos,
+                total_categorias,
+                total_clientes,
+                total_ventas,
+                total_medios_pago,
+                total_alicuotas_iva,
+            ) = if mostrar_conteos {
+                (
+                    Some(conn.query_row(
+                        "SELECT COUNT(*) FROM productos WHERE activo = 1",
+                        [],
+                        |r| r.get(0),
+                    )?),
+                    Some(conn.query_row(
+                        "SELECT COUNT(*) FROM categorias WHERE activa = 1",
+                        [],
+                        |r| r.get(0),
+                    )?),
+                    Some(conn.query_row(
+                        "SELECT COUNT(*) FROM clientes WHERE activo = 1",
+                        [],
+                        |r| r.get(0),
+                    )?),
+                    Some(conn.query_row("SELECT COUNT(*) FROM ventas", [], |r| r.get(0))?),
+                    Some(conn.query_row(
+                        "SELECT COUNT(*) FROM medios_pago WHERE activo = 1",
+                        [],
+                        |r| r.get(0),
+                    )?),
+                    Some(conn.query_row(
+                        "SELECT COUNT(*) FROM alicuotas_iva WHERE activa = 1",
+                        [],
+                        |r| r.get(0),
+                    )?),
+                )
+            } else {
+                (None, None, None, None, None, None)
+            };
 
             let modulos = conn.query_row(
                 "SELECT rubro_activo, mod_variantes, mod_balanzas_ean13, mod_lotes_vencimientos,
@@ -198,7 +232,11 @@ impl BaseDatos {
             Ok(EstadoSistema {
                 version_app: version_app.to_string(),
                 version_esquema,
-                ruta_bd: self.ruta.to_string_lossy().to_string(),
+                ruta_bd: if mostrar_ruta {
+                    Some(self.ruta.to_string_lossy().to_string())
+                } else {
+                    None
+                },
                 modo_journal: modo_journal.to_lowercase(),
                 integridad_ok: check.eq_ignore_ascii_case("ok"),
                 total_productos,
@@ -212,49 +250,39 @@ impl BaseDatos {
         })
     }
 
-    /// Actualiza el perfil multirubro y sus módulos habilitados.
-    pub fn actualizar_modulos(
-        &self,
+    /// Actualiza el perfil multirubro y sus módulos habilitados en una única conexión.
+    pub fn actualizar_modulos_con_conn(
+        conn: &Connection,
         modulos: &ModulosRubro,
     ) -> Result<ModulosRubro, ErrorMostrador> {
         let ahora = ahora_local_iso();
-        self.con_conexion(|conn| {
-            conn.execute(
-                "UPDATE perfil_comercio SET
-                    rubro_activo = ?1,
-                    mod_variantes = ?2,
-                    mod_balanzas_ean13 = ?3,
-                    mod_lotes_vencimientos = ?4,
-                    mod_series_garantia = ?5,
-                    mod_listas_precios = ?6,
-                    mod_combos_promos = ?7,
-                    mod_cuentas_corrientes = ?8,
-                    mod_arca_fiscal = ?9,
-                    actualizado_en = ?10
-                 WHERE id = 1",
-                rusqlite::params![
-                    modulos.rubro_activo,
-                    i64::from(modulos.mod_variantes),
-                    i64::from(modulos.mod_balanzas_ean13),
-                    i64::from(modulos.mod_lotes_vencimientos),
-                    i64::from(modulos.mod_series_garantia),
-                    i64::from(modulos.mod_listas_precios),
-                    i64::from(modulos.mod_combos_promos),
-                    i64::from(modulos.mod_cuentas_corrientes),
-                    i64::from(modulos.mod_arca_fiscal),
-                    ahora
-                ],
-            )?;
-            conn.execute(
-                "INSERT INTO auditoria (fecha, usuario_nombre, rol_codigo, accion, detalle)
-                 VALUES (?1, 'sistema', 'admin', 'rubro_modulos', ?2)",
-                rusqlite::params![
-                    ahora,
-                    format!("Perfil actualizado a '{}'", modulos.rubro_activo)
-                ],
-            )?;
-            Ok(modulos.clone())
-        })
+        conn.execute(
+            "UPDATE perfil_comercio SET
+                rubro_activo = ?1,
+                mod_variantes = ?2,
+                mod_balanzas_ean13 = ?3,
+                mod_lotes_vencimientos = ?4,
+                mod_series_garantia = ?5,
+                mod_listas_precios = ?6,
+                mod_combos_promos = ?7,
+                mod_cuentas_corrientes = ?8,
+                mod_arca_fiscal = ?9,
+                actualizado_en = ?10
+             WHERE id = 1",
+            rusqlite::params![
+                modulos.rubro_activo,
+                i64::from(modulos.mod_variantes),
+                i64::from(modulos.mod_balanzas_ean13),
+                i64::from(modulos.mod_lotes_vencimientos),
+                i64::from(modulos.mod_series_garantia),
+                i64::from(modulos.mod_listas_precios),
+                i64::from(modulos.mod_combos_promos),
+                i64::from(modulos.mod_cuentas_corrientes),
+                i64::from(modulos.mod_arca_fiscal),
+                ahora
+            ],
+        )?;
+        Ok(modulos.clone())
     }
 }
 
@@ -266,11 +294,11 @@ mod tests {
     #[test]
     fn inicializa_esquema_semilla_y_fts5() {
         let db = BaseDatos::en_memoria().unwrap();
-        let estado = db.obtener_estado("0.4.0").unwrap();
+        let estado = db.obtener_estado("0.4.0", true, true).unwrap();
         assert!(estado.integridad_ok);
-        assert_eq!(estado.version_esquema, 5);
-        assert_eq!(estado.total_alicuotas_iva, 6);
-        assert_eq!(estado.total_medios_pago, 6);
+        assert_eq!(estado.version_esquema, 6);
+        assert_eq!(estado.total_alicuotas_iva, Some(6));
+        assert_eq!(estado.total_medios_pago, Some(6));
 
         // Verifica trigger FTS5
         db.con_conexion(|conn| {
@@ -314,6 +342,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(huerfanos, 0);
+
+        // BE-20: reimportar el mismo JSON legacy debe rechazarse para evitar duplicar datos
+        let dup = db.con_conexion(|conn| migracion_legacy::migrar_json_legacy(conn, json));
+        assert!(dup.is_err());
     }
 
     #[test]
@@ -323,13 +355,17 @@ mod tests {
             chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         let db = BaseDatos::abrir(&tmp).unwrap();
-        let estado = db.obtener_estado("0.4.0").unwrap();
+        let estado = db.obtener_estado("0.4.0", false, false).unwrap();
         assert_eq!(estado.modo_journal, "wal");
         assert!(estado.integridad_ok);
+        assert!(estado.ruta_bd.is_none());
+        assert!(estado.total_ventas.is_none());
         let ruta_bk = db.crear_respaldo_en_caliente().unwrap();
         assert!(ruta_bk.exists());
         db.cerrar_limpiamente();
         drop(db);
-        let _ = std::fs::remove_dir_all(&tmp);
+        if let Err(err) = std::fs::remove_dir_all(&tmp) {
+            eprintln!("No se pudo limpiar carpeta temporal de test: {err}");
+        }
     }
 }

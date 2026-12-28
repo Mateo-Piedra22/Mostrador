@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Plus, Trash2, Truck } from "lucide-react";
+import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import {
   guardarProveedor,
   listarCompras,
@@ -14,7 +15,14 @@ import {
   type Proveedor,
   type ProveedorMovimiento,
 } from "../lib/catalogo";
-import { formatearCentavosEs } from "../lib/dinero";
+import {
+  calcularTotalLinea,
+  formatearCentavosEs,
+  formatearMilesimasEs,
+  parsearCentavosEs,
+  parsearMilesimas,
+} from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 
 export function PanelCompras() {
   const [proveedores, setProveedores] = useState<Proveedor[]>([]);
@@ -22,6 +30,8 @@ export function PanelCompras() {
   const [productos, setProductos] = useState<ProductoCatalogo[]>([]);
   const [provDetalle, setProvDetalle] = useState<Proveedor | null>(null);
   const [movimientosProv, setMovimientosProv] = useState<ProveedorMovimiento[]>([]);
+  const [provASaldar, setProvASaldar] = useState<Proveedor | null>(null);
+  const [procesandoSaldo, setProcesandoSaldo] = useState(false);
 
   // Alta proveedor
   const [provNombre, setProvNombre] = useState("");
@@ -43,16 +53,19 @@ export function PanelCompras() {
 
   const cargar = useCallback(async () => {
     try {
-      const [provs, cmps, prods] = await Promise.all([
+      const [provs, cmps, paginaProds] = await Promise.all([
         listarProveedores(),
         listarCompras(50),
-        listarProductosCatalogo("", null, true, false),
+        listarProductosCatalogo("", null, true, false, 200, 0),
       ]);
       setProveedores(provs);
       setCompras(cmps);
-      setProductos(prods);
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudieron cargar compras y proveedores." });
+      setProductos(paginaProds.items);
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudieron cargar compras y proveedores."),
+      });
     }
   }, []);
 
@@ -63,7 +76,7 @@ export function PanelCompras() {
   const totalCompraCentavos = useMemo(
     () =>
       itemsCompra.reduce(
-        (acc, it) => acc + Math.round((it.cantidad_milli * it.costo_unit_centavos) / 1000),
+        (acc, it) => acc + calcularTotalLinea(it.costo_unit_centavos, it.cantidad_milli),
         0,
       ),
     [itemsCompra],
@@ -89,10 +102,10 @@ export function PanelCompras() {
       setProvTel("");
       setMensaje({ tipo: "ok", texto: "Proveedor guardado." });
       await cargar();
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "No se pudo guardar el proveedor.",
+        texto: extraerMensajeError(err, "No se pudo guardar el proveedor."),
       });
     }
   }
@@ -103,16 +116,24 @@ export function PanelCompras() {
       setMensaje({ tipo: "err", texto: "Seleccioná un producto para agregar." });
       return;
     }
-    const cantMilli = Math.round((Number(compCant.replace(",", ".")) || 1) * 1000);
-    const costoC = Math.round((Number(compCosto.replace(",", ".")) || 0) * 100);
+    const cantMilli = parsearMilesimas(compCant, false);
+    if (cantMilli === null) {
+      setMensaje({ tipo: "err", texto: "Ingresá una cantidad válida mayor a cero." });
+      return;
+    }
+    const costoC = parsearCentavosEs(compCosto || "0");
+    if (costoC === null) {
+      setMensaje({ tipo: "err", texto: "Ingresá un costo unitario válido." });
+      return;
+    }
     setItemsCompra((prev) => [
       ...prev,
       {
         producto_id: prod.id,
         sku: prod.sku,
         nombre: prod.nombre,
-        cantidad_milli: Math.max(1, cantMilli),
-        costo_unit_centavos: Math.max(0, costoC),
+        cantidad_milli: cantMilli,
+        costo_unit_centavos: costoC,
       },
     ]);
     setCompProdId("");
@@ -145,10 +166,10 @@ export function PanelCompras() {
         texto: `Compra #${res.id} registrada por ${formatearCentavosEs(res.total_centavos)}.`,
       });
       await cargar();
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "Error al registrar la compra.",
+        texto: extraerMensajeError(err, "Error al registrar la compra."),
       });
     }
   }
@@ -158,30 +179,40 @@ export function PanelCompras() {
       const movs = await listarMovimientosProveedor(prov.id);
       setProvDetalle(prov);
       setMovimientosProv(movs);
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudo leer la cuenta corriente del proveedor." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo leer la cuenta corriente del proveedor."),
+      });
     }
   }
 
-  async function manejarPagoRapido(prov: Proveedor) {
-    if (prov.saldo_centavos <= 0) return;
+  async function confirmarSaldar(motivo: string) {
+    if (!provASaldar || provASaldar.saldo_centavos <= 0) return;
+    setProcesandoSaldo(true);
     try {
       await registrarPagoProveedor(
-        prov.id,
-        prov.saldo_centavos,
-        "Cancelación de saldo desde panel",
+        provASaldar.id,
+        provASaldar.saldo_centavos,
+        motivo || "Cancelación de saldo desde panel",
         false,
       );
-      setMensaje({ tipo: "ok", texto: `Saldo de ${prov.nombre} cancelado.` });
+      const nombrePagado = provASaldar.nombre;
+      const idPagado = provASaldar.id;
+      const snapshot = provASaldar;
+      setProvASaldar(null);
+      setMensaje({ tipo: "ok", texto: `Saldo de ${nombrePagado} cancelado.` });
       await cargar();
-      if (provDetalle?.id === prov.id) {
-        await manejarVerCtaCte(prov);
+      if (provDetalle?.id === idPagado) {
+        await manejarVerCtaCte(snapshot);
       }
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "No se pudo registrar el pago.",
+        texto: extraerMensajeError(err, "No se pudo registrar el pago."),
       });
+    } finally {
+      setProcesandoSaldo(false);
     }
   }
 
@@ -207,6 +238,7 @@ export function PanelCompras() {
             <input
               type="text"
               placeholder="Razón social / nombre"
+              aria-label="Razón social o nombre"
               value={provNombre}
               onChange={(e) => setProvNombre(e.target.value)}
               required
@@ -214,12 +246,15 @@ export function PanelCompras() {
             <input
               type="text"
               placeholder="CUIT (opcional)"
+              aria-label="CUIT del proveedor"
+              spellCheck={false}
               value={provCuit}
               onChange={(e) => setProvCuit(e.target.value)}
             />
             <input
               type="text"
               placeholder="Teléfono"
+              aria-label="Teléfono del proveedor"
               value={provTel}
               onChange={(e) => setProvTel(e.target.value)}
             />
@@ -233,7 +268,11 @@ export function PanelCompras() {
           <h2>Nueva compra multi-ítem</h2>
           <form onSubmit={(e) => void manejarRegistrarCompra(e)}>
             <div className="acciones-fila">
-              <select value={compProvId} onChange={(e) => setCompProvId(e.target.value)}>
+              <select
+                aria-label="Proveedor"
+                value={compProvId}
+                onChange={(e) => setCompProvId(e.target.value)}
+              >
                 <option value="">Proveedor general</option>
                 {proveedores.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -244,6 +283,7 @@ export function PanelCompras() {
               <input
                 type="text"
                 placeholder="Nro comprobante"
+                aria-label="Número de comprobante"
                 value={compNro}
                 onChange={(e) => setCompNro(e.target.value)}
               />
@@ -258,7 +298,11 @@ export function PanelCompras() {
             </div>
 
             <div className="acciones-fila" style={{ marginTop: 10 }}>
-              <select value={compProdId} onChange={(e) => setCompProdId(e.target.value)}>
+              <select
+                aria-label="Producto de compra"
+                value={compProdId}
+                onChange={(e) => setCompProdId(e.target.value)}
+              >
                 <option value="">Producto…</option>
                 {productos.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -267,16 +311,18 @@ export function PanelCompras() {
                 ))}
               </select>
               <input
-                type="number"
-                step="0.001"
+                type="text"
+                inputMode="decimal"
                 placeholder="Cantidad"
+                aria-label="Cantidad comprada"
                 value={compCant}
                 onChange={(e) => setCompCant(e.target.value)}
               />
               <input
-                type="number"
-                step="0.01"
+                type="text"
+                inputMode="decimal"
                 placeholder="Costo unit. $"
+                aria-label="Costo unitario en pesos"
                 value={compCosto}
                 onChange={(e) => setCompCosto(e.target.value)}
               />
@@ -286,8 +332,8 @@ export function PanelCompras() {
             </div>
 
             {itemsCompra.length > 0 && (
-              <div className="tabla-wrap" style={{ marginTop: 10 }}>
-                <table>
+              <div className="table-wrap" style={{ marginTop: 10 }}>
+                <table className="data">
                   <thead>
                     <tr>
                       <th>SKU</th>
@@ -295,19 +341,19 @@ export function PanelCompras() {
                       <th>Cantidad</th>
                       <th>Costo unit.</th>
                       <th>Subtotal</th>
-                      <th></th>
+                      <th aria-label="Quitar" />
                     </tr>
                   </thead>
                   <tbody>
                     {itemsCompra.map((it, idx) => (
                       <tr key={`${it.sku}-${idx}`}>
                         <td className="mono">{it.sku}</td>
-                        <td>{it.nombre}</td>
-                        <td>{(it.cantidad_milli / 1000).toFixed(3)}</td>
-                        <td>{formatearCentavosEs(it.costo_unit_centavos)}</td>
-                        <td>
+                        <td dir="auto">{it.nombre}</td>
+                        <td className="mono">{formatearMilesimasEs(it.cantidad_milli)}</td>
+                        <td className="mono">{formatearCentavosEs(it.costo_unit_centavos)}</td>
+                        <td className="mono">
                           {formatearCentavosEs(
-                            Math.round((it.cantidad_milli * it.costo_unit_centavos) / 1000),
+                            calcularTotalLinea(it.costo_unit_centavos, it.cantidad_milli),
                           )}
                         </td>
                         <td>
@@ -330,7 +376,7 @@ export function PanelCompras() {
             )}
 
             <div className="acciones-fila" style={{ marginTop: 10, justifyContent: "space-between" }}>
-              <strong>Total: {formatearCentavosEs(totalCompraCentavos)}</strong>
+              <strong className="mono">Total: {formatearCentavosEs(totalCompraCentavos)}</strong>
               <button type="submit" className="btn btn-primario" disabled={itemsCompra.length === 0}>
                 Registrar compra ({itemsCompra.length})
               </button>
@@ -341,8 +387,8 @@ export function PanelCompras() {
 
       <section className="card">
         <h2>Proveedores y saldo en cuenta corriente</h2>
-        <div className="tabla-wrap">
-          <table>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Proveedores">
+          <table className="data">
             <thead>
               <tr>
                 <th>Proveedor</th>
@@ -355,12 +401,12 @@ export function PanelCompras() {
             <tbody>
               {proveedores.map((p) => (
                 <tr key={p.id}>
-                  <td>
+                  <td dir="auto">
                     <strong>{p.nombre}</strong>
                   </td>
                   <td className="mono">{p.cuit || "—"}</td>
                   <td>{p.telefono || "—"}</td>
-                  <td>{formatearCentavosEs(p.saldo_centavos)}</td>
+                  <td className="mono">{formatearCentavosEs(p.saldo_centavos)}</td>
                   <td className="acciones-fila">
                     <button
                       type="button"
@@ -373,7 +419,7 @@ export function PanelCompras() {
                       type="button"
                       className="btn btn-sm"
                       disabled={p.saldo_centavos <= 0}
-                      onClick={() => void manejarPagoRapido(p)}
+                      onClick={() => setProvASaldar(p)}
                     >
                       Saldar
                     </button>
@@ -400,8 +446,8 @@ export function PanelCompras() {
               Cerrar
             </button>
           </div>
-          <div className="tabla-wrap">
-            <table>
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Cuenta corriente proveedor">
+            <table className="data">
               <thead>
                 <tr>
                   <th>Fecha</th>
@@ -413,9 +459,9 @@ export function PanelCompras() {
               <tbody>
                 {movimientosProv.map((m) => (
                   <tr key={m.id}>
-                    <td>{m.fecha}</td>
+                    <td className="mono">{m.fecha}</td>
                     <td>{m.tipo}</td>
-                    <td>{formatearCentavosEs(m.monto_centavos)}</td>
+                    <td className="mono">{formatearCentavosEs(m.monto_centavos)}</td>
                     <td>{m.nota || "—"}</td>
                   </tr>
                 ))}
@@ -434,8 +480,8 @@ export function PanelCompras() {
 
       <section className="card">
         <h2>Compras recientes</h2>
-        <div className="tabla-wrap">
-          <table>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Compras recientes">
+          <table className="data">
             <thead>
               <tr>
                 <th>#</th>
@@ -450,10 +496,10 @@ export function PanelCompras() {
               {compras.map((c) => (
                 <tr key={c.id}>
                   <td className="mono">{c.id}</td>
-                  <td>{c.fecha}</td>
-                  <td>{c.proveedor_nombre}</td>
+                  <td className="mono">{c.fecha}</td>
+                  <td dir="auto">{c.proveedor_nombre}</td>
                   <td>{c.nro_comprobante || "—"}</td>
-                  <td>
+                  <td className="mono">
                     <strong>{formatearCentavosEs(c.total_centavos)}</strong>
                   </td>
                   <td>{c.pagado_de_caja ? "Caja física" : "Cta. cte."}</td>
@@ -470,6 +516,22 @@ export function PanelCompras() {
           </table>
         </div>
       </section>
+
+      <DialogoConfirmacion
+        abierto={provASaldar !== null}
+        titulo={provASaldar ? `Saldar deuda de ${provASaldar.nombre}` : "Saldar proveedor"}
+        descripcion={
+          provASaldar
+            ? `Se registrará un pago por ${formatearCentavosEs(provASaldar.saldo_centavos)} para cancelar el saldo total adeudado.`
+            : ""
+        }
+        etiquetaConfirmar="Confirmar pago"
+        mostrarMotivo
+        motivoPlaceholder="Ej.: transferencia bancaria #1234"
+        procesando={procesandoSaldo}
+        onConfirmar={(motivo) => void confirmarSaldar(motivo)}
+        onCancelar={() => setProvASaldar(null)}
+      />
     </>
   );
 }

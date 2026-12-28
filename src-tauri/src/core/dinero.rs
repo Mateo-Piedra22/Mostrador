@@ -561,4 +561,89 @@ mod tests {
         // 0,5 centavo redondea hacia arriba
         assert_eq!(aplicar_bps_half_up(1, 5_000).unwrap(), 1);
     }
+
+    #[test]
+    fn cumple_vectores_paridad_ssot_dinero() {
+        let raw = include_str!("../../../fixtures/vectores_paridad.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let d = &doc["dinero"];
+
+        for caso in d["parsear_centavos_es"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            let got = parsear_centavos_es(ent).ok().map(|c| c.0);
+            assert_eq!(got, caso["esperado"].as_i64(), "parsear_centavos_es({ent})");
+        }
+        for caso in d["parsear_milesimas"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            let cero = caso["permitir_cero"].as_bool().unwrap();
+            let got = parsear_milesimas(ent, cero).ok().map(|m| m.0);
+            assert_eq!(got, caso["esperado"].as_i64(), "parsear_milesimas({ent})");
+        }
+        for caso in d["formatear_centavos_es"].as_array().unwrap() {
+            let c = caso["centavos"].as_i64().unwrap();
+            let s = caso["simbolo"].as_str().unwrap();
+            assert_eq!(
+                formatear_centavos_es(Centavos(c), s),
+                caso["esperado"].as_str().unwrap()
+            );
+        }
+        for caso in d["formatear_milesimas_es"].as_array().unwrap() {
+            let m = caso["milesimas"].as_i64().unwrap();
+            assert_eq!(
+                formatear_milesimas_es(Milesimas(m)),
+                caso["esperado"].as_str().unwrap()
+            );
+        }
+        for caso in d["aplicar_bps_half_up"].as_array().unwrap() {
+            let m = caso["monto"].as_i64().unwrap();
+            let b = caso["bps"].as_u64().unwrap() as u32;
+            assert_eq!(
+                aplicar_bps_half_up(m, b).unwrap(),
+                caso["esperado"].as_i64().unwrap()
+            );
+        }
+        for caso in d["calcular_iva_incluido"].as_array().unwrap() {
+            let t = caso["total"].as_i64().unwrap();
+            let b = caso["tasa_bps"].as_u64().unwrap() as u32;
+            assert_eq!(
+                calcular_iva_incluido(Centavos(t), PuntosBase(b)).unwrap().0,
+                caso["esperado"].as_i64().unwrap()
+            );
+        }
+        for caso in d["calcular_total_linea"].as_array().unwrap() {
+            let p = caso["precio_unit"].as_i64().unwrap();
+            let q = caso["cantidad"].as_i64().unwrap();
+            assert_eq!(
+                calcular_total_linea(Centavos(p), Milesimas(q)).unwrap().0,
+                caso["esperado"].as_i64().unwrap()
+            );
+        }
+        for caso in d["redondear_comercial"].as_array().unwrap() {
+            let m = caso["monto"].as_i64().unwrap();
+            let p = caso["paso_pesos"].as_i64().unwrap();
+            assert_eq!(
+                redondear_comercial(Centavos(m), p).0,
+                caso["esperado"].as_i64().unwrap()
+            );
+        }
+        for caso in d["precio_desde_markup"].as_array().unwrap() {
+            let c = caso["costo"].as_i64().unwrap();
+            let b = caso["markup_bps"].as_u64().unwrap() as u32;
+            let r = caso["redondeo_pesos"].as_i64().unwrap();
+            assert_eq!(
+                precio_desde_markup(Centavos(c), PuntosBase(b), r)
+                    .unwrap()
+                    .0,
+                caso["esperado"].as_i64().unwrap()
+            );
+        }
+        for caso in d["calcular_margen_bps"].as_array().unwrap() {
+            let c = caso["costo"].as_i64().unwrap();
+            let p = caso["precio"].as_i64().unwrap();
+            assert_eq!(
+                calcular_margen_bps(Centavos(c), Centavos(p)),
+                caso["esperado"].as_i64().unwrap()
+            );
+        }
+    }
 }

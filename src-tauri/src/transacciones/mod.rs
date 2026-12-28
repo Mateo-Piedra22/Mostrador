@@ -24,7 +24,7 @@ mod tests {
         let (prod_id, cli_id) = bd
             .con_conexion(|conn| {
                 let actor = seguridad::resolver_sesion(conn, None)?;
-                let _ = caja::abrir_turno(
+                let _turno = caja::abrir_turno(
                     conn,
                     &actor,
                     &caja::EntradaAbrirTurno {
@@ -63,6 +63,11 @@ mod tests {
     fn fin01_devolucion_efectivo_descuenta_una_sola_vez_en_caja() {
         let (bd, pid, _) = crear_entorno();
         bd.con_conexion(|conn| {
+            // Este test evalúa FIN-01 sin ajuste porcentual en efectivo ($200 neto exacto).
+            conn.execute(
+                "UPDATE medios_pago SET ajuste_bps = 0 WHERE codigo = 'efectivo'",
+                [],
+            )?;
             let actor = seguridad::resolver_sesion(conn, None)?;
             // Venta de 2 u. x $100 = $200 en efectivo (esperado: $1000 + $200 = $1200)
             let v = ventas::confirmar_venta(
@@ -71,6 +76,7 @@ mod tests {
                 &ventas::EntradaConfirmarVenta {
                     items: vec![ventas::EntradaItemVenta {
                         producto_id: Some(pid),
+                        variante_id: None,
                         sku: "SKU-1".to_string(),
                         nombre: "Café Test".to_string(),
                         variante: String::new(),
@@ -93,7 +99,8 @@ mod tests {
                     nota: String::new(),
                     presupuesto_origen_id: None,
                     clave_sesion_carrito: String::new(),
-                    autorizado_por_supervisor: false,
+                    token_autorizacion: None,
+                    lista_precio_id: None,
                 },
             )?;
             assert_eq!(v.vuelto_centavos, 30_000);
@@ -137,6 +144,7 @@ mod tests {
                 &ventas::EntradaConfirmarVenta {
                     items: vec![ventas::EntradaItemVenta {
                         producto_id: Some(pid),
+                        variante_id: None,
                         sku: "SKU-1".to_string(),
                         nombre: "Café Test".to_string(),
                         variante: String::new(),
@@ -159,7 +167,8 @@ mod tests {
                     nota: String::new(),
                     presupuesto_origen_id: None,
                     clave_sesion_carrito: String::new(),
-                    autorizado_por_supervisor: false,
+                    token_autorizacion: None,
+                    lista_precio_id: None,
                 },
             )?;
             assert_eq!(v.total_centavos, 16_000);
@@ -196,6 +205,11 @@ mod tests {
     fn pago_mixto_vuelto_y_arqueo_por_billetes() {
         let (bd, pid, _) = crear_entorno();
         bd.con_conexion(|conn| {
+            // Este test evalúa pago mixto y arqueo sin ajuste porcentual en efectivo ($120 + $80 = $200).
+            conn.execute(
+                "UPDATE medios_pago SET ajuste_bps = 0 WHERE codigo = 'efectivo'",
+                [],
+            )?;
             let actor = seguridad::resolver_sesion(conn, None)?;
             // Venta de $200: $120 efectivo + $80 QR, abonado $200 efectivo → vuelto $80
             let v = ventas::confirmar_venta(
@@ -204,6 +218,7 @@ mod tests {
                 &ventas::EntradaConfirmarVenta {
                     items: vec![ventas::EntradaItemVenta {
                         producto_id: Some(pid),
+                        variante_id: None,
                         sku: "SKU-1".to_string(),
                         nombre: "Café Test".to_string(),
                         variante: String::new(),
@@ -234,7 +249,8 @@ mod tests {
                     nota: String::new(),
                     presupuesto_origen_id: None,
                     clave_sesion_carrito: String::new(),
-                    autorizado_por_supervisor: false,
+                    token_autorizacion: None,
+                    lista_precio_id: None,
                 },
             )?;
             assert_eq!(v.vuelto_centavos, 8_000);
@@ -331,6 +347,7 @@ mod tests {
                     cliente_id: None,
                     descuento_bps: 0,
                     nota: "Cotización".to_string(),
+                    token_autorizacion: None,
                     items: vec![presupuestos::PresupuestoItem {
                         producto_id: Some(pid),
                         sku: "SKU-1".to_string(),
@@ -339,7 +356,7 @@ mod tests {
                         unidad: "u.".to_string(),
                         cantidad_milli: 1_000,
                         precio_unit_centavos: 10_000,
-                        costo_unit_centavos: 5_000,
+                        costo_unit_centavos: Some(5_000),
                         total_linea_centavos: 10_000,
                     }],
                 },
@@ -347,12 +364,378 @@ mod tests {
             assert_eq!(det.resumen.dias_restantes, Some(7));
             assert!(!det.resumen.vencido);
 
-            let carrito =
-                presupuestos::preparar_conversion_presupuesto(conn, det.resumen.id, true, false)?;
+            let carrito = presupuestos::preparar_conversion_presupuesto(
+                conn,
+                &actor,
+                det.resumen.id,
+                true,
+                false,
+            )?;
             assert_eq!(carrito.presupuesto_origen_id, Some(det.resumen.id));
             carritos::guardar_carrito_activo(conn, "caja-1", &carrito)?;
             let loaded = carritos::obtener_carrito_y_esperas(conn, "caja-1")?;
             assert_eq!(loaded.activo.lineas.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn fase7_blindaje_pagos_devoluciones_ciego_combos_y_ley25326() {
+        let (bd, pid, cid) = crear_entorno();
+        bd.con_conexion(|conn| {
+            let actor = seguridad::resolver_sesion(conn, None)?;
+
+            // BE-05: rechaza pago insuficiente ($1 por venta de $200)
+            let err_pago = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(pid),
+                        variante_id: None,
+                        sku: "SKU-1".to_string(),
+                        nombre: "Café Test".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 2_000,
+                        precio_unit_centavos: 10_000,
+                        costo_unit_centavos: 5_000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "qr".to_string(),
+                        monto_centavos: 100,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                },
+            );
+            assert!(err_pago.is_err());
+
+            // BE-12: ajuste_pago_total exacto sobre base neta ($200 con -5% efectivo = $190, ajuste = -$10)
+            let v_ef = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(pid),
+                        variante_id: None,
+                        sku: "SKU-1".to_string(),
+                        nombre: "Café Test".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 2_000,
+                        precio_unit_centavos: 10_000,
+                        costo_unit_centavos: 5_000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "efectivo".to_string(),
+                        monto_centavos: 19_000,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                },
+            )?;
+            assert_eq!(v_ef.ajuste_pago_centavos, -1_000);
+            assert_eq!(v_ef.abonado_centavos, 19_000);
+
+            // BE-10: rechaza devolver cantidad total mayor al repetir mismo venta_item_id
+            let err_dup = devoluciones::registrar_devolucion(
+                conn,
+                &actor,
+                &devoluciones::EntradaDevolucion {
+                    venta_id: v_ef.id,
+                    items: vec![
+                        devoluciones::EntradaItemDevolucion {
+                            venta_item_id: v_ef.items[0].id,
+                            cantidad_milli: 1_500,
+                        },
+                        devoluciones::EntradaItemDevolucion {
+                            venta_item_id: v_ef.items[0].id,
+                            cantidad_milli: 1_500,
+                        },
+                    ],
+                    medio_pago_codigo: "efectivo".to_string(),
+                    repone_stock: true,
+                    motivo: "Intento doble".to_string(),
+                },
+            );
+            assert!(err_dup.is_err());
+
+            // Ley 25.326: exportar y anonimizar cliente preservando ventas/saldo
+            let exp = clientes::exportar_datos_cliente(conn, &actor, cid)?;
+            assert_eq!(exp.cliente.id, cid);
+            assert!(exp.exportado_en.ends_with("-03:00"));
+            let anon = clientes::anonimizar_cliente(conn, &actor, cid, "Solicitud titular")?;
+            assert!(anon.anonimizado);
+            assert!(anon.documento.is_empty());
+            assert!(anon.email.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn fase7_combos_variantes_lotes_fefo_listas_y_promos_en_venta() {
+        let (bd, _pid, _) = crear_entorno();
+        bd.con_conexion(|conn| {
+            let actor = seguridad::resolver_sesion(conn, None)?;
+            // Componente base con 2 lotes (uno vencido y uno vigente)
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
+                 VALUES ('COMP-1', 'Gaseosa 500', 1_000, 2_000, 10_000, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let comp_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli)
+                 VALUES (?1, 'VENCIDO', '2020-01-01', 5_000)",
+                [comp_id],
+            )?;
+            conn.execute(
+                "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli)
+                 VALUES (?1, 'FEFO-1', '2027-02-01', 3_000)",
+                [comp_id],
+            )?;
+            conn.execute(
+                "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli)
+                 VALUES (?1, 'FEFO-2', '2027-08-01', 4_000)",
+                [comp_id],
+            )?;
+            // Combo que consume 2 unidades del componente
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, es_combo, actualizado_en)
+                 VALUES ('COMBO-2X', 'Pack 2 Gaseosas', 2_000, 3_600, 0, 1, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let combo_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO combo_componentes (combo_producto_id, componente_producto_id, cantidad_milli)
+                 VALUES (?1, ?2, 2_000)",
+                rusqlite::params![combo_id, comp_id],
+            )?;
+            // Lista mayorista (-15%) y venta de componente descontando FEFO vigente
+            let may_id: i64 = conn.query_row(
+                "SELECT id FROM listas_precios WHERE codigo = 'mayorista'",
+                [],
+                |r| r.get(0),
+            )?;
+            // Precio mayorista COMP-1: 2000 * 0.85 = 1700 x 2 = 3400
+            let _v1 = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(comp_id),
+                        variante_id: None,
+                        sku: "COMP-1".to_string(),
+                        nombre: "Gaseosa 500".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 2_000,
+                        precio_unit_centavos: 1_700,
+                        costo_unit_centavos: 1_000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "qr".to_string(),
+                        monto_centavos: 3_400,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: Some(may_id),
+                },
+            )?;
+            // Lote vencido intacto (5000), FEFO-1 pasó de 3000 a 1000
+            let l_venc: i64 = conn.query_row(
+                "SELECT cantidad_milli FROM producto_lotes WHERE lote = 'VENCIDO'",
+                [],
+                |r| r.get(0),
+            )?;
+            let l_fefo1: i64 = conn.query_row(
+                "SELECT cantidad_milli FROM producto_lotes WHERE lote = 'FEFO-1'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(l_venc, 5_000);
+            assert_eq!(l_fefo1, 1_000);
+
+            // Vender 1 combo descuenta 2 unidades de COMP-1 (10000 - 2000 - 2000 = 6000)
+            let v_combo = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(combo_id),
+                        variante_id: None,
+                        sku: "COMBO-2X".to_string(),
+                        nombre: "Pack 2 Gaseosas".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 1_000,
+                        precio_unit_centavos: 3_600,
+                        costo_unit_centavos: 2_000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "qr".to_string(),
+                        monto_centavos: 3_600,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                },
+            )?;
+            let stk_comp: i64 = conn.query_row(
+                "SELECT stock_milli FROM productos WHERE id = ?1",
+                [comp_id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(stk_comp, 6_000);
+
+            // Anular el combo repone las 2 unidades al componente (6000 -> 8000)
+            let _an = ventas::anular_venta(conn, &actor, v_combo.id, "Error")?;
+            let stk_comp_post: i64 = conn.query_row(
+                "SELECT stock_milli FROM productos WHERE id = ?1",
+                [comp_id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(stk_comp_post, 8_000);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn fase7_arqueo_ciego_real_oculta_componentes_al_cajero() {
+        let (bd, pid, _) = crear_entorno();
+        bd.con_conexion(|conn| {
+            let admin = seguridad::resolver_sesion(conn, None)?;
+            let admin_rol: i64 =
+                conn.query_row("SELECT id FROM roles WHERE codigo = 'admin'", [], |r| {
+                    r.get(0)
+                })?;
+            let cajero_rol: i64 =
+                conn.query_row("SELECT id FROM roles WHERE codigo = 'cajero'", [], |r| {
+                    r.get(0)
+                })?;
+            let admin_id: i64 = conn.query_row(
+                "SELECT id FROM usuarios WHERE nombre = 'Mostrador'",
+                [],
+                |r| r.get(0),
+            )?;
+            seguridad::guardar_usuario(
+                conn,
+                &admin,
+                &seguridad::EntradaUsuario {
+                    id: Some(admin_id),
+                    nombre: "Mostrador".to_string(),
+                    rol_id: admin_rol,
+                    pin: Some("123456".to_string()),
+                    activo: true,
+                },
+            )?;
+            seguridad::guardar_usuario(
+                conn,
+                &admin,
+                &seguridad::EntradaUsuario {
+                    id: None,
+                    nombre: "CajeroCiego".to_string(),
+                    rol_id: cajero_rol,
+                    pin: Some("5555".to_string()),
+                    activo: true,
+                },
+            )?;
+            conn.execute(
+                "UPDATE configuracion SET valor = '1' WHERE clave = 'arqueo_ciego'",
+                [],
+            )?;
+            seguridad::actualizar_config_seguridad(
+                conn,
+                &admin,
+                &seguridad::ConfigSeguridad {
+                    seguridad_activa: true,
+                    sesion_ttl_min: 60,
+                    max_intentos_login: 5,
+                    bloqueo_login_min: 5,
+                },
+            )?;
+            let cajero = seguridad::iniciar_sesion(conn, "CajeroCiego", "5555")?.sesion;
+            let _venta = ventas::confirmar_venta(
+                conn,
+                &cajero,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(pid),
+                        variante_id: None,
+                        sku: "SKU-1".to_string(),
+                        nombre: "Café Test".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 1_000,
+                        precio_unit_centavos: 10_000,
+                        costo_unit_centavos: 5_000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "efectivo".to_string(),
+                        monto_centavos: 9_500,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                },
+            )?;
+            let t = caja::obtener_turno_activo(conn, &cajero)?.unwrap();
+            assert_eq!(t.esperado_centavos, None);
+            assert_eq!(t.totales.ventas_efectivo_centavos, None);
+            assert_eq!(t.totales.ingresos_centavos, None);
+            assert_eq!(t.totales.cobros_fiado_centavos, None);
+            assert_eq!(t.totales.egresos_centavos, None);
             Ok(())
         })
         .unwrap();

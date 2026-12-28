@@ -133,10 +133,12 @@ pub fn crear_respaldo_comprimido(
         let mut encoder = GzEncoder::new(salida, Compression::default());
         io::copy(&mut entrada, &mut encoder)
             .map_err(|e| ErrorMostrador::Io(format!("Error comprimiendo respaldo: {e}")))?;
-        let _ = encoder
+        encoder
             .finish()
             .map_err(|e| ErrorMostrador::Io(format!("Error finalizando gzip: {e}")))?;
-        let _ = fs::remove_file(&ruta_raw);
+        if let Err(err) = fs::remove_file(&ruta_raw) {
+            eprintln!("No se pudo borrar respaldo crudo temporal: {err}");
+        }
         ruta_gz
     } else {
         ruta_raw
@@ -190,7 +192,12 @@ fn aplicar_retencion(dir_respaldos: &Path, max_conservar: usize) {
     archivos.sort();
     while archivos.len() > max_conservar {
         if let Some(viejo) = archivos.first().cloned() {
-            let _ = fs::remove_file(viejo);
+            if let Err(err) = fs::remove_file(&viejo) {
+                eprintln!(
+                    "No se pudo rotar respaldo antiguo {}: {err}",
+                    viejo.display()
+                );
+            }
             archivos.remove(0);
         }
     }

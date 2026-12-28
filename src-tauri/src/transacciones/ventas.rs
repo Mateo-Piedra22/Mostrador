@@ -3,11 +3,12 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::catalogo::productos::construir_query_fts;
 use crate::core::dinero::{
     aplicar_bps_half_up, calcular_iva_incluido, calcular_total_linea, redondear_comercial,
     Centavos, Milesimas, PuntosBase,
 };
-use crate::core::fecha::ahora_local_iso;
+use crate::core::fecha::{ahora_local_iso, hoy_ar_ymd};
 use crate::error::ErrorMostrador;
 use crate::seguridad::{self, ContextoSesion};
 use crate::transacciones::{caja, carritos, clientes, medios_pago};
@@ -50,6 +51,9 @@ pub struct ProductoPos {
 pub struct EntradaItemVenta {
     /// ID de producto (`None` para ítem libre).
     pub producto_id: Option<i64>,
+    /// ID de variante (opcional, cuando el producto usa variantes por talle/color).
+    #[serde(default)]
+    pub variante_id: Option<i64>,
     /// SKU.
     pub sku: String,
     /// Nombre.
@@ -125,9 +129,12 @@ pub struct EntradaConfirmarVenta {
     /// Clave de sesión cuyo carrito se limpia al confirmar.
     #[serde(default)]
     pub clave_sesion_carrito: String,
-    /// Bandera de autorización previa de supervisor para descuentos/cambios de precio.
+    /// Token CSPRNG single-use emitido por `autorizar_supervisor` (BE-04).
     #[serde(default)]
-    pub autorizado_por_supervisor: bool,
+    pub token_autorizacion: Option<String>,
+    /// Lista de precios aplicada en la venta (BE-11).
+    #[serde(default)]
+    pub lista_precio_id: Option<i64>,
 }
 
 /// Línea persistida de una venta.
@@ -151,8 +158,8 @@ pub struct VentaItemDetalle {
     pub devuelto_milli: i64,
     /// Precio unitario cobrado.
     pub precio_unit_centavos: i64,
-    /// Costo unitario al momento de la venta.
-    pub costo_unit_centavos: i64,
+    /// Costo unitario al momento de la venta (`None` si falta `catalog.see_cost`).
+    pub costo_unit_centavos: Option<i64>,
     /// Alícuota IVA en bps.
     pub alicuota_iva_bps: u32,
     /// Total de la línea en centavos.
@@ -299,8 +306,24 @@ pub fn listar_productos_pos(
 
     let mut out = Vec::new();
     if let Some(q) = q_limpio {
+        let fts_q = construir_query_fts(q);
         let like = format!("%{q}%");
-        let mut stmt = conn.prepare(
+        let (where_q, p1) = if !fts_q.is_empty() {
+            (
+                "(p.id IN (SELECT rowid FROM productos_fts WHERE productos_fts MATCH ?1)
+                  OR EXISTS(SELECT 1 FROM producto_codigos_barras cb WHERE cb.producto_id = p.id AND LOWER(cb.codigo) = LOWER(?2)))",
+                fts_q.as_str(),
+            )
+        } else {
+            (
+                "(LOWER(p.sku) LIKE LOWER(?1)
+                  OR LOWER(p.nombre) LIKE LOWER(?1)
+                  OR LOWER(p.variante) LIKE LOWER(?1)
+                  OR EXISTS(SELECT 1 FROM producto_codigos_barras cb WHERE cb.producto_id = p.id AND LOWER(cb.codigo) = LOWER(?2)))",
+                like.as_str(),
+            )
+        };
+        let sql = format!(
             "SELECT p.id, p.sku,
                     COALESCE((SELECT cb.codigo FROM producto_codigos_barras cb WHERE cb.producto_id = p.id ORDER BY cb.es_principal DESC, cb.id ASC LIMIT 1), ''),
                     p.nombre, p.variante,
@@ -312,15 +335,12 @@ pub fn listar_productos_pos(
              FROM productos p
              LEFT JOIN unidades_medida u ON u.id = p.unidad_id
              LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-             WHERE p.activo = 1
-               AND (LOWER(p.sku) LIKE LOWER(?1)
-                    OR LOWER(p.nombre) LIKE LOWER(?1)
-                    OR LOWER(p.variante) LIKE LOWER(?1)
-                    OR EXISTS(SELECT 1 FROM producto_codigos_barras cb WHERE cb.producto_id = p.id AND LOWER(cb.codigo) = LOWER(?2)))
+             WHERE p.activo = 1 AND {where_q}
              ORDER BY p.favorito DESC, p.nombre ASC
-             LIMIT ?3",
-        )?;
-        let filas = stmt.query_map(params![like, q, lim], |r| {
+             LIMIT ?3"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let filas = stmt.query_map(params![p1, q, lim], |r| {
             Ok(ProductoPos {
                 id: r.get(0)?,
                 sku: r.get(1)?,
@@ -403,28 +423,34 @@ pub fn confirmar_venta(
     let exigir_turno = leer_config_i64(conn, "exigir_turno_abierto", 1) == 1;
     let permitir_negativo = leer_config_i64(conn, "permitir_stock_negativo", 0) == 1;
     let tope_desc_bps =
-        leer_config_i64(conn, "tope_descuento_manual_bps", 5000).clamp(0, 10_000) as u32;
+        u32::try_from(leer_config_i64(conn, "tope_descuento_manual_bps", 5000).clamp(0, 10_000))
+            .unwrap_or(5000);
     let redondeo_pesos = leer_config_i64(conn, "redondeo_pesos", 10);
 
-    if entrada.descuento_bps > 0 {
-        if actor.seguridad_activa
-            && !actor.tiene_permiso("pos.discount")
-            && !entrada.autorizado_por_supervisor
-        {
-            return Err(ErrorMostrador::PermisoDenegado(
-                "No tenés permiso para aplicar descuentos manuales. Solicitá PIN de supervisor."
-                    .to_string(),
-            ));
-        }
-        if entrada.descuento_bps > tope_desc_bps && !entrada.autorizado_por_supervisor {
-            return Err(ErrorMostrador::Validacion(format!(
-                "El descuento supera el tope permitido ({}%).",
-                tope_desc_bps / 100
-            )));
-        }
+    // BE-37: validar rango absoluto de descuento_bps (0..=10000)
+    if entrada.descuento_bps > 10_000 {
+        return Err(ErrorMostrador::Validacion(
+            "El descuento no puede superar el 100%.".to_string(),
+        ));
     }
 
     let tx = conn.transaction()?;
+
+    // BE-04: nunca confiar en un booleano del cliente; validar/consumir token CSPRNG single-use.
+    let mut token_desc_usado = false;
+    if entrada.descuento_bps > 0
+        && ((actor.seguridad_activa && !actor.tiene_permiso("pos.discount"))
+            || entrada.descuento_bps > tope_desc_bps)
+    {
+        seguridad::consumir_autorizacion_supervisor(
+            &tx,
+            actor.usuario_id,
+            entrada.token_autorizacion.as_deref(),
+            "pos.discount",
+        )?;
+        token_desc_usado = true;
+    }
+
     let turno_id = caja::obtener_turno_activo_id(&tx)?;
     if exigir_turno && turno_id.is_none() {
         return Err(ErrorMostrador::Validacion(
@@ -432,9 +458,46 @@ pub fn confirmar_venta(
         ));
     }
 
-    // 1. Validar ítems, precios, stock y calcular subtotal/costo/IVA por producto
+    // BE-11: Resolver lista de precios aplicada (si corresponde) y promociones vigentes hoy (ART)
+    let ajuste_lista_bps: i64 = if let Some(lid) = entrada.lista_precio_id {
+        tx.query_row(
+            "SELECT ajuste_bps FROM listas_precios WHERE id = ?1 AND activa = 1",
+            [lid],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| {
+            ErrorMostrador::Validacion(
+                "La lista de precios seleccionada no existe o está inactiva.".to_string(),
+            )
+        })?
+    } else {
+        0
+    };
+    let hoy_ar = hoy_ar_ymd();
+    let mut promos_activas: Vec<(String, serde_json::Value)> = Vec::new();
+    {
+        let mut stmt_pr = tx.prepare(
+            "SELECT tipo, reglas_json FROM promociones
+             WHERE activa = 1
+               AND (TRIM(desde) = '' OR desde <= ?1)
+               AND (TRIM(hasta) = '' OR hasta >= ?1)",
+        )?;
+        let rows_pr = stmt_pr.query_map([&hoy_ar], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for r in rows_pr {
+            let (tipo, raw) = r?;
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                promos_activas.push((tipo, val));
+            }
+        }
+    }
+
+    // 1. Validar ítems, precios (lista + variante + promo), stock y calcular subtotal/costo/IVA
     struct LineaCalculada {
         producto_id: Option<i64>,
+        variante_id: Option<i64>,
         sku: String,
         nombre: String,
         variante: String,
@@ -445,6 +508,7 @@ pub fn confirmar_venta(
         alicuota_iva_bps: u32,
         total_linea_centavos: i64,
         controla_stock: bool,
+        es_combo: bool,
         stock_actual: i64,
         nota: String,
     }
@@ -452,6 +516,7 @@ pub fn confirmar_venta(
     let mut calculadas = Vec::with_capacity(entrada.items.len());
     let mut subtotal = 0_i64;
     let mut costo_total = 0_i64;
+    let mut requiere_override = false;
 
     for it in &entrada.items {
         if it.cantidad_milli <= 0 {
@@ -467,29 +532,30 @@ pub fn confirmar_venta(
             )));
         }
 
-        let (costo_u, iva_bps, controla_stock, stock_actual, precio_catalogo) =
+        let (costo_u, iva_bps, controla_stock, es_combo, stock_actual, precio_catalogo) =
             if let Some(pid) = it.producto_id {
-                let row: Option<(i64, i64, i64, i64, i64, i64)> = tx
-                .query_row(
-                    "SELECT p.costo_centavos, p.precio_centavos, p.stock_milli, p.controla_stock,
-                                p.activo, COALESCE(a.tasa_bps, 2100)
+                let row: Option<(i64, i64, i64, i64, i64, i64, i64)> = tx
+                    .query_row(
+                        "SELECT p.costo_centavos, p.precio_centavos, p.stock_milli, p.controla_stock,
+                                p.es_combo, p.activo, COALESCE(a.tasa_bps, 2100)
                          FROM productos p
                          LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
                          WHERE p.id = ?1",
-                    [pid],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                        ))
-                    },
-                )
-                .optional()?;
-                let Some((c_u, p_cat, stk, ctrl, act, iva)) = row else {
+                        [pid],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let Some((c_u, p_base, stk, ctrl, combo_i, act, iva)) = row else {
                     return Err(ErrorMostrador::NoEncontrado(format!("Producto #{pid}")));
                 };
                 if act == 0 {
@@ -498,39 +564,130 @@ pub fn confirmar_venta(
                         it.nombre
                     )));
                 }
-                if ctrl != 0 && !permitir_negativo && stk < it.cantidad_milli {
+                let es_c = combo_i != 0;
+                if !es_c && ctrl != 0 && !permitir_negativo && stk < it.cantidad_milli {
                     return Err(ErrorMostrador::Validacion(format!(
                         "Stock insuficiente para '{}'.",
                         it.nombre
                     )));
                 }
+                // Resolver precio por lista de precios (override específico o ajuste_bps)
+                let mut p_resuelto = if let Some(lid) = entrada.lista_precio_id {
+                    let especifico: Option<i64> = tx
+                        .query_row(
+                            "SELECT precio_centavos FROM producto_precios_lista WHERE producto_id = ?1 AND lista_id = ?2",
+                            params![pid, lid],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(p_esp) = especifico {
+                        p_esp
+                    } else if ajuste_lista_bps != 0 {
+                        let mag = u32::try_from(ajuste_lista_bps.unsigned_abs()).unwrap_or(0);
+                        let delta = aplicar_bps_half_up(p_base, mag)?;
+                        if ajuste_lista_bps < 0 {
+                            p_base.saturating_sub(delta).max(0)
+                        } else {
+                            p_base.saturating_add(delta)
+                        }
+                    } else {
+                        p_base
+                    }
+                } else {
+                    p_base
+                };
+                // Sumar extra de variante si se seleccionó variante_id
+                if let Some(var_id) = it.variante_id {
+                    let var_row: Option<(i64, i64, i64)> = tx
+                        .query_row(
+                            "SELECT stock_milli, precio_extra_centavos, activa
+                             FROM producto_variantes WHERE id = ?1 AND producto_id = ?2",
+                            params![var_id, pid],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    let Some((v_stk, v_extra, v_act)) = var_row else {
+                        return Err(ErrorMostrador::Validacion(format!(
+                            "La variante #{var_id} no pertenece a '{}'.",
+                            it.nombre
+                        )));
+                    };
+                    if v_act == 0 {
+                        return Err(ErrorMostrador::Validacion(format!(
+                            "La variante de '{}' está inactiva.",
+                            it.nombre
+                        )));
+                    }
+                    if ctrl != 0 && !permitir_negativo && v_stk < it.cantidad_milli {
+                        return Err(ErrorMostrador::Validacion(format!(
+                            "Stock insuficiente en variante de '{}'.",
+                            it.nombre
+                        )));
+                    }
+                    p_resuelto = p_resuelto.saturating_add(v_extra).max(0);
+                }
+                // Aplicar promoción vigente más favorable al cliente (BE-11)
+                let mut precio_promo = p_resuelto;
+                for (tipo_pr, reglas) in &promos_activas {
+                    let prod_obj = reglas.get("producto_id").and_then(|v| v.as_i64());
+                    if prod_obj.is_some() && prod_obj != Some(pid) {
+                        continue;
+                    }
+                    match tipo_pr.as_str() {
+                        "precio_fijo" => {
+                            if let Some(pf) = reglas.get("precio_centavos").and_then(|v| v.as_i64())
+                            {
+                                if pf >= 0 {
+                                    precio_promo = precio_promo.min(pf);
+                                }
+                            }
+                        }
+                        "descuento_pct" => {
+                            if let Some(bps) = reglas.get("bps").and_then(|v| v.as_u64()) {
+                                let d = aplicar_bps_half_up(
+                                    p_resuelto,
+                                    u32::try_from(bps).unwrap_or(0).min(10_000),
+                                )?;
+                                precio_promo = precio_promo.min(p_resuelto.saturating_sub(d));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 (
                     c_u,
                     u32::try_from(iva).unwrap_or(2100),
                     ctrl != 0,
+                    es_c,
                     stk,
-                    Some(p_cat),
+                    Some((p_resuelto, precio_promo)),
                 )
             } else {
+                // BE-37: validar alícuota IVA contra alícuotas activas para ítems libres
+                let iva_ok: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM alicuotas_iva WHERE tasa_bps = ?1 AND activa = 1",
+                    [i64::from(it.alicuota_iva_bps)],
+                    |r| r.get(0),
+                )?;
+                if iva_ok == 0 {
+                    return Err(ErrorMostrador::Validacion(format!(
+                        "Alícuota de IVA inválida ({} bps) en ítem libre '{}'.",
+                        it.alicuota_iva_bps, it.nombre
+                    )));
+                }
                 (
                     it.costo_unit_centavos.max(0),
-                    it.alicuota_iva_bps.min(10_000),
+                    it.alicuota_iva_bps,
+                    false,
                     false,
                     0,
                     None,
                 )
             };
 
-        if let Some(p_cat) = precio_catalogo {
-            if it.precio_unit_centavos != p_cat
-                && actor.seguridad_activa
-                && !actor.tiene_permiso("pos.price_override")
-                && !entrada.autorizado_por_supervisor
-            {
-                return Err(ErrorMostrador::PermisoDenegado(
-                    "No tenés permiso para modificar precios en caja. Solicitá PIN de supervisor."
-                        .to_string(),
-                ));
+        if let Some((p_lista, p_promo)) = precio_catalogo {
+            if it.precio_unit_centavos != p_lista && it.precio_unit_centavos != p_promo {
+                requiere_override = true;
             }
         }
 
@@ -546,6 +703,7 @@ pub fn confirmar_venta(
 
         calculadas.push(LineaCalculada {
             producto_id: it.producto_id,
+            variante_id: it.variante_id,
             sku: it.sku.trim().to_string(),
             nombre: it.nombre.trim().to_string(),
             variante: it.variante.trim().to_string(),
@@ -556,16 +714,32 @@ pub fn confirmar_venta(
             alicuota_iva_bps: iva_bps,
             total_linea_centavos: total_linea,
             controla_stock,
+            es_combo,
             stock_actual,
             nota: it.nota.trim().to_string(),
         });
     }
 
+    if requiere_override && actor.seguridad_activa && !actor.tiene_permiso("pos.price_override") {
+        if token_desc_usado {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para modificar precios en caja (solicitá autorización de supervisor específica).".to_string(),
+            ));
+        }
+        seguridad::consumir_autorizacion_supervisor(
+            &tx,
+            actor.usuario_id,
+            entrada.token_autorizacion.as_deref(),
+            "pos.price_override",
+        )?;
+    }
+
     let descuento_centavos = aplicar_bps_half_up(subtotal, entrada.descuento_bps)?;
     let neto_desc = subtotal.saturating_sub(descuento_centavos);
 
-    // 2. Validar pagos N-mixtos contra medios de pago activos y calcular ajuste/efectivo/fiado
+    // 2. Validar pagos N-mixtos, cuotas y recalcular ajuste sobre BASE NETA antes del ajuste (BE-05, BE-12, BE-37)
     let mut suma_pagos = 0_i64;
+    let mut suma_base_neta = 0_i64;
     let mut monto_efectivo = 0_i64;
     let mut monto_fiado = 0_i64;
     let mut ajuste_pago_total = 0_i64;
@@ -585,6 +759,26 @@ pub fn confirmar_venta(
                     p.medio_pago_codigo
                 ))
             })?;
+        let cuotas_req = p.cuotas.max(1);
+        if medio.permite_cuotas {
+            let permitidas: Vec<i64> = medio
+                .cuotas_csv
+                .split(',')
+                .filter_map(|s| s.trim().parse::<i64>().ok())
+                .collect();
+            if !permitidas.is_empty() && !permitidas.contains(&cuotas_req) {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "Cuotas ({cuotas_req}) no habilitadas para '{}'.",
+                    medio.nombre
+                )));
+            }
+        } else if cuotas_req != 1 {
+            return Err(ErrorMostrador::Validacion(format!(
+                "El medio '{}' no admite cuotas.",
+                medio.nombre
+            )));
+        }
+
         suma_pagos = suma_pagos.saturating_add(p.monto_centavos);
         if medio.impacta_caja_fisica {
             monto_efectivo = monto_efectivo.saturating_add(p.monto_centavos);
@@ -594,41 +788,87 @@ pub fn confirmar_venta(
         }
         if medio.ajuste_bps != 0 {
             etiquetas_ajuste.push(medio.nombre.clone());
-            // Calcula cuánto ajuste correspondería proporcionalmente si no vino ya reflejado
-            let mag = u32::try_from(medio.ajuste_bps.unsigned_abs()).unwrap_or(0);
-            let aj = aplicar_bps_half_up(p.monto_centavos, mag)?;
-            if medio.ajuste_bps < 0 {
-                ajuste_pago_total = ajuste_pago_total.saturating_sub(aj);
-            } else {
-                ajuste_pago_total = ajuste_pago_total.saturating_add(aj);
+            // BE-12: revertir el factor (10000 + ajuste_bps) / 10000 para hallar base neta exacta
+            let denom = 10_000_i128 + i128::from(medio.ajuste_bps);
+            if denom <= 0 {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "Ajuste inválido en medio '{}'.",
+                    medio.nombre
+                )));
             }
+            let base_i128 = (i128::from(p.monto_centavos) * 10_000 + denom / 2) / denom;
+            let base_i = i64::try_from(base_i128).unwrap_or(p.monto_centavos);
+            let aj_i = p.monto_centavos.saturating_sub(base_i);
+            suma_base_neta = suma_base_neta.saturating_add(base_i);
+            ajuste_pago_total = ajuste_pago_total.saturating_add(aj_i);
+        } else {
+            suma_base_neta = suma_base_neta.saturating_add(p.monto_centavos);
         }
     }
 
-    // Permitimos diferencias solo por redondeo comercial: el total final debe coincidir con suma_pagos
-    let base_esperada = neto_desc.saturating_add(ajuste_pago_total);
-    let redondeado_esperado = redondear_comercial(Centavos(base_esperada), redondeo_pesos).0;
-    let total_final = suma_pagos;
-    let ajuste_pago_centavos = if (suma_pagos - redondeado_esperado).abs() <= 100 * 100 {
-        ajuste_pago_total
+    // BE-05: Rechazar pagos que no cubran (o excedan) el total esperado fuera de tolerancia de redondeo comercial
+    let tolerancia_centavos = if redondeo_pesos > 0 {
+        (redondeo_pesos * 100) / 2 + 100
     } else {
-        0
+        100
     };
+    let total_esperado = if entrada.pagos.len() == 1 {
+        let base_1 = neto_desc.saturating_add(ajuste_pago_total);
+        // Recálculo exacto para pago único desde neto_desc (BE-12)
+        if let Some(p0) = entrada.pagos.first() {
+            if let Some(m0) = medios_pago::obtener_medio_por_codigo(&tx, &p0.medio_pago_codigo)? {
+                let mag = u32::try_from(m0.ajuste_bps.unsigned_abs()).unwrap_or(0);
+                let aj_exacto = aplicar_bps_half_up(neto_desc, mag)?;
+                let b_exacto = if m0.ajuste_bps < 0 {
+                    neto_desc.saturating_sub(aj_exacto)
+                } else {
+                    neto_desc.saturating_add(aj_exacto)
+                };
+                ajuste_pago_total = b_exacto.saturating_sub(neto_desc);
+                redondear_comercial(Centavos(b_exacto), redondeo_pesos).0
+            } else {
+                redondear_comercial(Centavos(base_1), redondeo_pesos).0
+            }
+        } else {
+            redondear_comercial(Centavos(base_1), redondeo_pesos).0
+        }
+    } else {
+        redondear_comercial(
+            Centavos(neto_desc.saturating_add(ajuste_pago_total)),
+            redondeo_pesos,
+        )
+        .0
+    };
+
+    if (suma_pagos - total_esperado).abs() > tolerancia_centavos
+        && (suma_base_neta - neto_desc).abs() > tolerancia_centavos
+    {
+        return Err(ErrorMostrador::Validacion(format!(
+            "La suma de los pagos ({suma_pagos} cent.) no coincide con el total esperado ({total_esperado} cent.)."
+        )));
+    }
+
+    let total_final = suma_pagos;
+    let ajuste_pago_centavos = ajuste_pago_total;
     let redondeo_centavos = total_final
         .saturating_sub(neto_desc)
         .saturating_sub(ajuste_pago_centavos);
 
-    // 3. Vuelto en efectivo (funciona en pago simple y N-mixto)
-    let (abonado, vuelto) = if monto_efectivo > 0 && entrada.abonado_centavos > 0 {
-        if entrada.abonado_centavos < monto_efectivo {
-            return Err(ErrorMostrador::Validacion(
-                "El efectivo abonado no cubre la porción en efectivo.".to_string(),
-            ));
+    // 3. Vuelto en efectivo (BE-37: si omite abonado/0 en efectivo, normaliza al monto efectivo)
+    let (abonado, vuelto) = if monto_efectivo > 0 {
+        if entrada.abonado_centavos > 0 {
+            if entrada.abonado_centavos < monto_efectivo {
+                return Err(ErrorMostrador::Validacion(
+                    "El efectivo abonado no cubre la porción en efectivo.".to_string(),
+                ));
+            }
+            (
+                entrada.abonado_centavos,
+                entrada.abonado_centavos - monto_efectivo,
+            )
+        } else {
+            (monto_efectivo, 0)
         }
-        (
-            entrada.abonado_centavos,
-            entrada.abonado_centavos - monto_efectivo,
-        )
     } else {
         (0, 0)
     };
@@ -693,10 +933,10 @@ pub fn confirmar_venta(
     tx.execute(
         "INSERT INTO ventas
             (fecha, turno_id, usuario_id, vendedor_nombre, cliente_id, cliente_nombre,
-             subtotal_centavos, descuento_bps, descuento_centavos, ajuste_pago_etiqueta,
-             ajuste_pago_centavos, redondeo_centavos, iva_centavos, total_centavos,
-             costo_total_centavos, abonado_centavos, vuelto_centavos, nota, anulada)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 0)",
+             lista_precio_id, subtotal_centavos, descuento_bps, descuento_centavos,
+             ajuste_pago_etiqueta, ajuste_pago_centavos, redondeo_centavos, iva_centavos,
+             total_centavos, costo_total_centavos, abonado_centavos, vuelto_centavos, nota, anulada)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0)",
         params![
             ahora,
             turno_id,
@@ -704,6 +944,7 @@ pub fn confirmar_venta(
             actor.usuario_nombre,
             entrada.cliente_id,
             cliente_nombre,
+            entrada.lista_precio_id,
             subtotal,
             i64::from(entrada.descuento_bps),
             descuento_centavos,
@@ -723,12 +964,13 @@ pub fn confirmar_venta(
     for l in &calculadas {
         tx.execute(
             "INSERT INTO venta_items
-                (venta_id, producto_id, sku, nombre, variante, unidad, cantidad_milli,
+                (venta_id, producto_id, variante_id, sku, nombre, variante, unidad, cantidad_milli,
                  precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps, total_linea_centavos, nota)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 venta_id,
                 l.producto_id,
+                l.variante_id,
                 l.sku,
                 l.nombre,
                 l.variante,
@@ -741,13 +983,105 @@ pub fn confirmar_venta(
                 l.nota
             ],
         )?;
+        if let Some(var_id) = l.variante_id {
+            tx.execute(
+                "UPDATE producto_variantes SET stock_milli = stock_milli - ?1 WHERE id = ?2",
+                params![l.cantidad_milli, var_id],
+            )?;
+        }
         if let Some(pid) = l.producto_id {
-            if l.controla_stock {
+            if l.es_combo {
+                // BE-11: descontar componentes de combo en stock y kardex
+                let mut stmt_cc = tx.prepare(
+                    "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.stock_milli, p.controla_stock
+                     FROM combo_componentes cc
+                     JOIN productos p ON p.id = cc.componente_producto_id
+                     WHERE cc.combo_producto_id = ?1",
+                )?;
+                let comps = stmt_cc
+                    .query_map([pid], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, i64>(5)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt_cc);
+                for (cid, cant_comp, csku, cnom, cstk, cctrl) in comps {
+                    if cctrl == 0 {
+                        continue;
+                    }
+                    let consumo = i64::try_from(
+                        (i128::from(cant_comp) * i128::from(l.cantidad_milli) + 500) / 1000,
+                    )
+                    .unwrap_or(0);
+                    if consumo <= 0 {
+                        continue;
+                    }
+                    if !permitir_negativo && cstk < consumo {
+                        return Err(ErrorMostrador::Validacion(format!(
+                            "Stock insuficiente del componente '{cnom}' para combo '{}'.",
+                            l.nombre
+                        )));
+                    }
+                    let nuevo_c = cstk.saturating_sub(consumo);
+                    tx.execute(
+                        "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
+                        params![nuevo_c, ahora, cid],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO movimientos_stock
+                            (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
+                             stock_resultante_milli, motivo, referencia_id, usuario_id)
+                         VALUES (?1, ?2, ?3, ?4, 'venta', ?5, ?6, ?7, ?8, ?9)",
+                        params![
+                            ahora,
+                            cid,
+                            csku,
+                            cnom,
+                            -consumo,
+                            nuevo_c,
+                            format!("Venta #{venta_id} (combo '{}')", l.sku),
+                            venta_id,
+                            actor.usuario_id
+                        ],
+                    )?;
+                }
+            } else if l.controla_stock {
                 let nuevo_stock = l.stock_actual.saturating_sub(l.cantidad_milli);
                 tx.execute(
                     "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
                     params![nuevo_stock, ahora, pid],
                 )?;
+                // BE-11: descontar lotes no vencidos por orden FEFO si el producto tiene lotes cargados
+                let mut restante = l.cantidad_milli;
+                let mut stmt_l = tx.prepare(
+                    "SELECT id, cantidad_milli FROM producto_lotes
+                     WHERE producto_id = ?1 AND cantidad_milli > 0
+                       AND (TRIM(vence_el) = '' OR vence_el >= ?2)
+                     ORDER BY CASE WHEN TRIM(vence_el) = '' THEN 1 ELSE 0 END, vence_el ASC, id ASC",
+                )?;
+                let lotes_disp = stmt_l
+                    .query_map(params![pid, &hoy_ar], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt_l);
+                for (lid, lqty) in lotes_disp {
+                    if restante <= 0 {
+                        break;
+                    }
+                    let tomar = restante.min(lqty);
+                    tx.execute(
+                        "UPDATE producto_lotes SET cantidad_milli = cantidad_milli - ?1 WHERE id = ?2",
+                        params![tomar, lid],
+                    )?;
+                    restante -= tomar;
+                }
                 tx.execute(
                     "INSERT INTO movimientos_stock
                         (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
@@ -820,11 +1154,10 @@ pub fn confirmar_venta(
         ),
     )?;
 
-    // Encolado automático en outbox offline ARCA si la facturación electrónica está habilitada
-    if let Ok(cfg_arca) = crate::arca::wsfe::obtener_config_arca(&tx) {
-        if cfg_arca.habilitado {
-            let _ = crate::arca::wsfe::encolar_venta_arca(&tx, venta_id);
-        }
+    // Encolado automático en outbox offline ARCA si está habilitada (BE-18: no silenciar errores)
+    let cfg_arca = crate::arca::wsfe::obtener_config_arca(&tx)?;
+    if cfg_arca.habilitado {
+        crate::arca::wsfe::encolar_venta_arca(&tx, venta_id)?;
     }
 
     tx.commit()?;
@@ -946,7 +1279,7 @@ pub fn obtener_venta_detalle(
             cantidad_milli: r.get(6)?,
             devuelto_milli: r.get(7)?,
             precio_unit_centavos: r.get(8)?,
-            costo_unit_centavos: r.get(9)?,
+            costo_unit_centavos: if ver_costos { Some(r.get(9)?) } else { None },
             alicuota_iva_bps: u32::try_from(r.get::<_, i64>(10)?).unwrap_or(2100),
             total_linea_centavos: r.get(11)?,
             nota: r.get(12)?,
@@ -1138,16 +1471,17 @@ pub fn anular_venta(
         params![ahora, venta_id],
     )?;
 
-    // Restaura stock
+    // Restaura stock (productos, variantes y componentes de combos)
     let mut stmt_it = tx.prepare(
-        "SELECT producto_id, sku, nombre, cantidad_milli FROM venta_items WHERE venta_id = ?1",
+        "SELECT producto_id, variante_id, sku, nombre, cantidad_milli FROM venta_items WHERE venta_id = ?1",
     )?;
     let items_rows = stmt_it.query_map([venta_id], |r| {
         Ok((
             r.get::<_, Option<i64>>(0)?,
-            r.get::<_, String>(1)?,
+            r.get::<_, Option<i64>>(1)?,
             r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
         ))
     })?;
     let mut items_vec = Vec::new();
@@ -1156,17 +1490,76 @@ pub fn anular_venta(
     }
     drop(stmt_it);
 
-    for (pid_opt, sku, nombre, qty) in items_vec {
+    for (pid_opt, var_opt, sku, nombre, qty) in items_vec {
+        if let Some(var_id) = var_opt {
+            tx.execute(
+                "UPDATE producto_variantes SET stock_milli = stock_milli + ?1 WHERE id = ?2",
+                params![qty, var_id],
+            )?;
+        }
         if let Some(pid) = pid_opt {
-            let stk_opt: Option<(i64, i64)> = tx
+            let stk_opt: Option<(i64, i64, i64)> = tx
                 .query_row(
-                    "SELECT stock_milli, controla_stock FROM productos WHERE id = ?1",
+                    "SELECT stock_milli, controla_stock, es_combo FROM productos WHERE id = ?1",
                     [pid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            if let Some((stk, ctrl)) = stk_opt {
-                if ctrl != 0 {
+            if let Some((stk, ctrl, es_combo)) = stk_opt {
+                if es_combo != 0 {
+                    let mut stmt_cc = tx.prepare(
+                        "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.stock_milli, p.controla_stock
+                         FROM combo_componentes cc
+                         JOIN productos p ON p.id = cc.componente_producto_id
+                         WHERE cc.combo_producto_id = ?1",
+                    )?;
+                    let comps = stmt_cc
+                        .query_map([pid], |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, i64>(4)?,
+                                r.get::<_, i64>(5)?,
+                            ))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(stmt_cc);
+                    for (cid, cant_comp, csku, cnom, cstk, cctrl) in comps {
+                        if cctrl == 0 {
+                            continue;
+                        }
+                        let delta_c =
+                            i64::try_from((i128::from(cant_comp) * i128::from(qty) + 500) / 1000)
+                                .unwrap_or(0);
+                        if delta_c <= 0 {
+                            continue;
+                        }
+                        let nuevo_c = cstk.saturating_add(delta_c);
+                        tx.execute(
+                            "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
+                            params![nuevo_c, ahora, cid],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO movimientos_stock
+                                (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
+                                 stock_resultante_milli, motivo, referencia_id, usuario_id)
+                             VALUES (?1, ?2, ?3, ?4, 'anulacion', ?5, ?6, ?7, ?8, ?9)",
+                            params![
+                                ahora,
+                                cid,
+                                csku,
+                                cnom,
+                                delta_c,
+                                nuevo_c,
+                                format!("Anulación venta #{venta_id} (combo '{sku}')"),
+                                venta_id,
+                                actor.usuario_id
+                            ],
+                        )?;
+                    }
+                } else if ctrl != 0 {
                     let nuevo = stk.saturating_add(qty);
                     tx.execute(
                         "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
@@ -1266,6 +1659,9 @@ pub fn anular_venta(
             motivo.trim()
         )
     };
+    // BE-18: Cancelar cola pendiente o encolar Nota de Crédito referenciando original si ya tenía CAE
+    crate::arca::wsfe::cancelar_o_nc_venta_anulada(&tx, venta_id)?;
+
     seguridad::registrar_auditoria(
         &tx,
         Some(actor),

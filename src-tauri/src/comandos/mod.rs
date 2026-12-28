@@ -14,17 +14,27 @@ use crate::db::{BaseDatos, EstadoSistema};
 use crate::error::ErrorMostrador;
 use crate::seguridad as svc_seg;
 
-/// Devuelve el estado operativo del sistema: versión, ruta SQLite, modo WAL, integridad y conteos.
+/// Devuelve el estado operativo del sistema.
+/// Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` requiere `config.manage` (`BE-06`).
 #[tauri::command]
 pub fn obtener_estado_sistema(
     app: AppHandle,
     bd: State<'_, BaseDatos>,
+    token: Option<String>,
 ) -> Result<EstadoSistema, ErrorMostrador> {
     let version = app.package_info().version.to_string();
-    bd.obtener_estado(&version)
+    let (mostrar_ruta, mostrar_conteos) =
+        match bd.con_conexion(|conn| svc_seg::resolver_sesion(conn, token.as_deref())) {
+            Ok(ctx) => (
+                !ctx.seguridad_activa || ctx.tiene_permiso("config.manage"),
+                true,
+            ),
+            Err(_) => (false, false),
+        };
+    bd.obtener_estado(&version, mostrar_ruta, mostrar_conteos)
 }
 
-/// Actualiza el perfil multirubro y los módulos activos del comercio (requiere `config.manage`).
+/// Actualiza el perfil multirubro y los módulos activos en una sola transacción auditada (`BE-34`).
 #[tauri::command]
 pub fn actualizar_modulos_rubro(
     token: Option<String>,
@@ -33,17 +43,19 @@ pub fn actualizar_modulos_rubro(
 ) -> Result<ModulosRubro, ErrorMostrador> {
     bd.con_conexion(|conn| {
         let actor = svc_seg::exigir_permiso(conn, token.as_deref(), "config.manage")?;
+        let tx = conn.transaction()?;
+        let actualizado = BaseDatos::actualizar_modulos_con_conn(&tx, &modulos)?;
         svc_seg::registrar_auditoria(
-            conn,
+            &tx,
             Some(&actor),
             "rubro_modulos",
             "perfil_comercio",
             Some(1),
             &format!("Perfil actualizado a '{}'", modulos.rubro_activo),
         )?;
-        Ok(())
-    })?;
-    bd.actualizar_modulos(&modulos)
+        tx.commit()?;
+        Ok(actualizado)
+    })
 }
 
 /// Devuelve la configuración de módulos sugerida para un perfil de rubro.

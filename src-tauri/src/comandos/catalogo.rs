@@ -11,7 +11,7 @@ use crate::catalogo::precios::{
     self, FiltroAumentoMasivo, HistorialPrecioItem, Promocion, VistaPreviaAumento,
 };
 use crate::catalogo::productos::{
-    self, GuardarProductoEntrada, MovimientoStockItem, ProductoCatalogo, ProductoDetalle,
+    self, GuardarProductoEntrada, MovimientoStockItem, PaginaProductosCatalogo, ProductoDetalle,
     ResolucionCodigoPos,
 };
 use crate::db::BaseDatos;
@@ -95,8 +95,9 @@ pub fn guardar_lista_precio(
     bd.con_conexion(|conn| auxiliares::guardar_lista_precio(conn, &entrada))
 }
 
-/// Lista productos del catálogo con filtros opcionales.
+/// Lista productos del catálogo usando FTS5 sanitizado y paginación (`BE-22`).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn listar_productos_catalogo(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
@@ -104,7 +105,9 @@ pub fn listar_productos_catalogo(
     categoria_id: Option<i64>,
     solo_activos: bool,
     solo_bajo_stock: bool,
-) -> Result<Vec<ProductoCatalogo>, ErrorMostrador> {
+    limite: Option<i64>,
+    offset: Option<i64>,
+) -> Result<PaginaProductosCatalogo, ErrorMostrador> {
     let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
     bd.con_conexion(|conn| {
         productos::listar_productos(
@@ -114,6 +117,8 @@ pub fn listar_productos_catalogo(
             categoria_id,
             solo_activos,
             solo_bajo_stock,
+            limite,
+            offset,
         )
     })
 }
@@ -174,8 +179,8 @@ pub fn previsualizar_aumento_masivo(
     token: Option<String>,
     filtro: FiltroAumentoMasivo,
 ) -> Result<Vec<VistaPreviaAumento>, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
-    bd.con_conexion(|conn| precios::previsualizar_aumento_masivo(conn, &filtro))
+    let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    bd.con_conexion(|conn| precios::previsualizar_aumento_masivo(conn, &actor, &filtro))
 }
 
 /// Aplica un aumento masivo de precios o costos con registro en historial.
@@ -189,7 +194,7 @@ pub fn aplicar_aumento_masivo(
     bd.con_conexion(|conn| precios::aplicar_aumento_masivo(conn, &actor, &filtro))
 }
 
-/// Lista el historial de cambios de precios y costos.
+/// Lista el historial de cambios de precios y costos (oculta costos sin `catalog.see_cost`).
 #[tauri::command]
 pub fn listar_historial_precios(
     bd: State<'_, BaseDatos>,
@@ -197,8 +202,8 @@ pub fn listar_historial_precios(
     producto_id: Option<i64>,
     limite: i64,
 ) -> Result<Vec<HistorialPrecioItem>, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
-    bd.con_conexion(|conn| precios::listar_historial_precios(conn, producto_id, limite))
+    let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
+    bd.con_conexion(|conn| precios::listar_historial_precios(conn, &actor, producto_id, limite))
 }
 
 /// Lista las promociones comerciales configuradas.
@@ -262,18 +267,28 @@ pub fn resolver_codigo_barras_pos(
     token: Option<String>,
     codigo: String,
 ) -> Result<Option<ResolucionCodigoPos>, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "pos.sell"))?;
-    bd.con_conexion(|conn| productos::resolver_codigo_barras_pos(conn, &codigo))
+    let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "pos.sell"))?;
+    bd.con_conexion(|conn| productos::resolver_codigo_barras_pos(conn, &actor, &codigo))
 }
 
-/// Lista proveedores.
+/// Lista proveedores (requiere `suppliers.manage` o `purchases.manage`, `BE-06`).
 #[tauri::command]
 pub fn listar_proveedores(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<Vec<Proveedor>, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
-    bd.con_conexion(|conn| compras::listar_proveedores(conn))
+    bd.con_conexion(|conn| {
+        let actor = crate::seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("suppliers.manage")
+            && !actor.tiene_permiso("purchases.manage")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar proveedores.".to_string(),
+            ));
+        }
+        compras::listar_proveedores(conn)
+    })
 }
 
 /// Crea o actualiza un proveedor.
@@ -300,15 +315,25 @@ pub fn registrar_compra(
     bd.con_conexion(|conn| compras::registrar_compra(conn, &actor, &entrada))
 }
 
-/// Lista las compras recientes.
+/// Lista las compras recientes (requiere `purchases.manage` o `reports.view`, `BE-06`).
 #[tauri::command]
 pub fn listar_compras(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     limite: i64,
 ) -> Result<Vec<CompraResumen>, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
-    bd.con_conexion(|conn| compras::listar_compras(conn, limite))
+    bd.con_conexion(|conn| {
+        let actor = crate::seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("purchases.manage")
+            && !actor.tiene_permiso("reports.view")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar compras.".to_string(),
+            ));
+        }
+        compras::listar_compras(conn, limite)
+    })
 }
 
 /// Registra un pago a proveedor.
@@ -335,13 +360,23 @@ pub fn registrar_pago_proveedor(
     })
 }
 
-/// Lista movimientos de cuenta corriente de un proveedor.
+/// Lista movimientos de cuenta corriente de un proveedor (requiere `suppliers.manage` o `purchases.manage`, `BE-06`).
 #[tauri::command]
 pub fn listar_movimientos_proveedor(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     proveedor_id: i64,
 ) -> Result<Vec<ProveedorMovimiento>, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
-    bd.con_conexion(|conn| compras::listar_movimientos_proveedor(conn, proveedor_id))
+    bd.con_conexion(|conn| {
+        let actor = crate::seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("suppliers.manage")
+            && !actor.tiene_permiso("purchases.manage")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar cuentas de proveedores.".to_string(),
+            ));
+        }
+        compras::listar_movimientos_proveedor(conn, proveedor_id)
+    })
 }

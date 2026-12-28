@@ -1,6 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
-import { obtenerTokenSesion } from "./seguridad";
-import { enEntornoTauri } from "./tauri";
+import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 
 export interface ConfigArca {
   habilitado: boolean;
@@ -42,10 +40,6 @@ export interface ConfigCobroDigital {
   mp_user_id: string;
 }
 
-function tok(): string | null {
-  return obtenerTokenSesion();
-}
-
 export async function obtenerConfigArca(): Promise<ConfigArca> {
   if (!enEntornoTauri()) {
     return {
@@ -61,27 +55,34 @@ export async function obtenerConfigArca(): Promise<ConfigArca> {
       emitir_nc_automatica: true,
     };
   }
-  return invoke<ConfigArca>("obtener_config_arca", { token: tok() });
+  return invocarSeguro<ConfigArca>("obtener_config_arca", { token: obtenerTokenSesion() });
 }
 
 export async function guardarConfigArca(cfg: ConfigArca): Promise<ConfigArca> {
-  return invoke<ConfigArca>("guardar_config_arca", { token: tok(), cfg });
+  return invocarSeguro<ConfigArca>("guardar_config_arca", { token: obtenerTokenSesion(), cfg });
 }
 
 export async function cargarCredencialArca(
   tipo: "certificado" | "clave",
   contenidoPem: string,
 ): Promise<ConfigArca> {
-  return invoke<ConfigArca>("cargar_credencial_arca", { token: tok(), tipo, contenidoPem });
+  return invocarSeguro<ConfigArca>("cargar_credencial_arca", {
+    token: obtenerTokenSesion(),
+    tipo,
+    contenidoPem,
+  });
 }
 
 export async function listarColaArca(limite = 100): Promise<ItemColaArca[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<ItemColaArca[]>("listar_cola_arca", { token: tok(), limite });
+  return invocarSeguro<ItemColaArca[]>("listar_cola_arca", {
+    token: obtenerTokenSesion(),
+    limite,
+  });
 }
 
 export async function procesarColaArca(): Promise<number> {
-  return invoke<number>("procesar_cola_arca", { token: tok() });
+  return invocarSeguro<number>("procesar_cola_arca", { token: obtenerTokenSesion() });
 }
 
 export async function obtenerConfigCobroDigital(): Promise<ConfigCobroDigital> {
@@ -97,15 +98,24 @@ export async function obtenerConfigCobroDigital(): Promise<ConfigCobroDigital> {
       mp_user_id: "",
     };
   }
-  return invoke<ConfigCobroDigital>("obtener_config_cobro_digital", { token: tok() });
+  return invocarSeguro<ConfigCobroDigital>("obtener_config_cobro_digital", {
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function guardarConfigCobroDigital(
   cfg: ConfigCobroDigital,
 ): Promise<ConfigCobroDigital> {
-  return invoke<ConfigCobroDigital>("guardar_config_cobro_digital", { token: tok(), cfg });
+  return invocarSeguro<ConfigCobroDigital>("guardar_config_cobro_digital", {
+    token: obtenerTokenSesion(),
+    cfg,
+  });
 }
 
 export async function generarQrCobro(montoCentavos: number, referencia: string): Promise<string> {
-  return invoke<string>("generar_qr_cobro", { token: tok(), montoCentavos, referencia });
+  return invocarSeguro<string>("generar_qr_cobro", {
+    token: obtenerTokenSesion(),
+    montoCentavos,
+    referencia,
+  });
 }

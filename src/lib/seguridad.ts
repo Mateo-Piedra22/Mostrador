@@ -2,10 +2,15 @@
  * Cliente tipado de seguridad, autenticación, roles, permisos y auditoría.
  */
 
-import { invoke } from "@tauri-apps/api/core";
-import { enEntornoTauri } from "./tauri";
+import {
+  enEntornoTauri,
+  guardarTokenSesion,
+  invocarSeguro,
+  limpiarTokenSesion,
+  obtenerTokenSesion,
+} from "./ipc";
 
-const CLAVE_TOKEN_SESION = "mostrador_token_sesion";
+export { guardarTokenSesion, limpiarTokenSesion, obtenerTokenSesion };
 
 export interface ContextoSesion {
   usuario_id: number;
@@ -23,6 +28,11 @@ export interface ResultadoLogin {
 }
 
 export interface UsuarioLogin {
+  id: number;
+  nombre: string;
+}
+
+export interface SupervisorDisponible {
   id: number;
   nombre: string;
 }
@@ -84,6 +94,8 @@ export interface AutorizacionSupervisor {
   rol_codigo: string;
   permiso: string;
   autorizada_en: string;
+  token_autorizacion: string;
+  expira_en: string;
 }
 
 export interface EntradaAuditoria {
@@ -102,21 +114,6 @@ export interface FiltroAuditoria {
   usuario?: string | undefined;
   limite?: number | undefined;
   offset?: number | undefined;
-}
-
-export function obtenerTokenSesion(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.sessionStorage.getItem(CLAVE_TOKEN_SESION);
-}
-
-export function guardarTokenSesion(token: string): void {
-  if (typeof window === "undefined") return;
-  window.sessionStorage.setItem(CLAVE_TOKEN_SESION, token);
-}
-
-export function limpiarTokenSesion(): void {
-  if (typeof window === "undefined") return;
-  window.sessionStorage.removeItem(CLAVE_TOKEN_SESION);
 }
 
 export function tienePermiso(sesion: ContextoSesion | null, permiso: string): boolean {
@@ -172,33 +169,53 @@ const CATALOGO_PREVIEW: PermisoInfo[] = [
 
 export async function listarCatalogoPermisos(): Promise<PermisoInfo[]> {
   if (!enEntornoTauri()) return CATALOGO_PREVIEW;
-  return invoke<PermisoInfo[]>("listar_catalogo_permisos");
+  return invocarSeguro<PermisoInfo[]>("listar_catalogo_permisos");
 }
 
 export async function listarUsuariosLogin(): Promise<UsuarioLogin[]> {
   if (!enEntornoTauri()) return [{ id: 1, nombre: "Mostrador" }];
-  return invoke<UsuarioLogin[]>("listar_usuarios_login");
+  return invocarSeguro<UsuarioLogin[]>("listar_usuarios_login", undefined, {
+    silenciarSesionInvalida: true,
+  });
+}
+
+export async function listarSupervisoresAutorizacion(
+  permiso: string,
+): Promise<SupervisorDisponible[]> {
+  if (!enEntornoTauri()) return [];
+  return invocarSeguro<SupervisorDisponible[]>("listar_supervisores_autorizacion", {
+    token: obtenerTokenSesion(),
+    permiso,
+  });
 }
 
 export async function obtenerSesionActual(): Promise<ContextoSesion> {
   if (!enEntornoTauri()) {
     return {
       usuario_id: 1,
-      usuario_nombre: "Mostrador",
+      usuario_nombre: "Vista previa",
       rol_codigo: "admin",
       rol_nombre: "Administrador",
       permisos: CATALOGO_PREVIEW.map((p) => p.codigo),
       seguridad_activa: false,
     };
   }
-  return invoke<ContextoSesion>("obtener_sesion_actual", { token: obtenerTokenSesion() });
+  return invocarSeguro<ContextoSesion>(
+    "obtener_sesion_actual",
+    { token: obtenerTokenSesion() },
+    { silenciarSesionInvalida: true },
+  );
 }
 
 export async function iniciarSesion(
   usuarioNombre: string,
   pin: string,
 ): Promise<ResultadoLogin> {
-  const res = await invoke<ResultadoLogin>("iniciar_sesion", { usuarioNombre, pin });
+  const res = await invocarSeguro<ResultadoLogin>(
+    "iniciar_sesion",
+    { usuarioNombre, pin },
+    { silenciarSesionInvalida: true },
+  );
   guardarTokenSesion(res.token);
   return res;
 }
@@ -207,22 +224,26 @@ export async function cerrarSesion(): Promise<void> {
   const token = obtenerTokenSesion();
   limpiarTokenSesion();
   if (!enEntornoTauri() || !token) return;
-  await invoke("cerrar_sesion", { token });
+  await invocarSeguro("cerrar_sesion", { token }, { silenciarSesionInvalida: true });
 }
 
 export async function autorizarSupervisor(
-  usuarioSupervisor: string | null,
+  usuarioSupervisor: string,
   pin: string,
   permiso: string,
   motivo: string,
 ): Promise<AutorizacionSupervisor> {
-  return invoke<AutorizacionSupervisor>("autorizar_supervisor", {
-    token: obtenerTokenSesion(),
-    usuarioSupervisor,
-    pin,
-    permiso,
-    motivo,
-  });
+  return invocarSeguro<AutorizacionSupervisor>(
+    "autorizar_supervisor",
+    {
+      token: obtenerTokenSesion(),
+      usuarioSupervisor,
+      pin,
+      permiso,
+      motivo,
+    },
+    { silenciarSesionInvalida: true },
+  );
 }
 
 export async function obtenerConfigSeguridad(): Promise<ConfigSeguridad> {
@@ -234,14 +255,15 @@ export async function obtenerConfigSeguridad(): Promise<ConfigSeguridad> {
       bloqueo_login_min: 5,
     };
   }
-  return invoke<ConfigSeguridad>("obtener_config_seguridad", { token: obtenerTokenSesion() });
+  return invocarSeguro<ConfigSeguridad>("obtener_config_seguridad", {
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function actualizarConfigSeguridad(
   config: ConfigSeguridad,
 ): Promise<ConfigSeguridad> {
-  if (!enEntornoTauri()) return config;
-  return invoke<ConfigSeguridad>("actualizar_config_seguridad", {
+  return invocarSeguro<ConfigSeguridad>("actualizar_config_seguridad", {
     token: obtenerTokenSesion(),
     config,
   });
@@ -270,18 +292,18 @@ export async function listarRoles(): Promise<RolDetalle[]> {
       },
     ];
   }
-  return invoke<RolDetalle[]>("listar_roles", { token: obtenerTokenSesion() });
+  return invocarSeguro<RolDetalle[]>("listar_roles", { token: obtenerTokenSesion() });
 }
 
 export async function guardarRol(entrada: EntradaRol): Promise<RolDetalle> {
-  return invoke<RolDetalle>("guardar_rol", {
+  return invocarSeguro<RolDetalle>("guardar_rol", {
     token: obtenerTokenSesion(),
     entrada,
   });
 }
 
 export async function eliminarRol(rolId: number): Promise<void> {
-  await invoke("eliminar_rol", {
+  await invocarSeguro("eliminar_rol", {
     token: obtenerTokenSesion(),
     rolId,
   });
@@ -292,7 +314,7 @@ export async function listarUsuarios(): Promise<UsuarioResumen[]> {
     return [
       {
         id: 1,
-        nombre: "Mostrador",
+        nombre: "Vista previa",
         rol_id: 1,
         rol_codigo: "admin",
         rol_nombre: "Administrador",
@@ -302,11 +324,11 @@ export async function listarUsuarios(): Promise<UsuarioResumen[]> {
       },
     ];
   }
-  return invoke<UsuarioResumen[]>("listar_usuarios", { token: obtenerTokenSesion() });
+  return invocarSeguro<UsuarioResumen[]>("listar_usuarios", { token: obtenerTokenSesion() });
 }
 
 export async function guardarUsuario(entrada: EntradaUsuario): Promise<UsuarioResumen> {
-  return invoke<UsuarioResumen>("guardar_usuario", {
+  return invocarSeguro<UsuarioResumen>("guardar_usuario", {
     token: obtenerTokenSesion(),
     entrada,
   });
@@ -320,14 +342,14 @@ export async function listarAuditoria(filtro: FiltroAuditoria = {}): Promise<Ent
         fecha: "2026-12-27 22:00:00",
         usuario_nombre: "sistema",
         rol_codigo: "sistema",
-        accion: "migracion_inicial",
+        accion: "vista_previa",
         entidad: "sistema",
         entidad_id: null,
         detalle: "Vista previa web sin runtime Tauri.",
       },
     ];
   }
-  return invoke<EntradaAuditoria[]>("listar_auditoria", {
+  return invocarSeguro<EntradaAuditoria[]>("listar_auditoria", {
     token: obtenerTokenSesion(),
     filtro,
   });

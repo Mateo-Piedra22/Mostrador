@@ -1,7 +1,18 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Pause, Plus, ShoppingCart, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Pause, Plus, ShieldCheck, ShoppingCart, Trash2 } from "lucide-react";
+import { ModalSupervisor } from "./ModalSupervisor";
 import { resolverCodigoBarrasPos, useEscanerHidGlobal } from "../lib/catalogo";
-import { formatearCentavosEs, formatearMilesimasEs, parsearCentavosEs } from "../lib/dinero";
+import { useSesion } from "../lib/ContextoSesion";
+import {
+  aplicarBpsHalfUp,
+  calcularTotalLinea,
+  formatearBpsEs,
+  formatearCentavosEs,
+  formatearMilesimasEs,
+  parsearBpsEs,
+  parsearCentavosEs,
+} from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 import { enEntornoTauri } from "../lib/tauri";
 import {
   aparcarCarrito,
@@ -24,40 +35,80 @@ interface TramoPagoUi {
   id: string;
   codigo: string;
   montoTexto: string;
+  cuotas: number;
+  referencia: string;
 }
 
-/** Punto de Venta operativo con carrito persistido en SQLite y pagos N-mixtos dinámicos. */
+/** Punto de Venta operativo con carrito persistido en SQLite, aritmética exacta y RBAC real. */
 export function PanelPos() {
+  const { puede } = useSesion();
+  const puedeDescuento = puede("pos.discount");
+
   const [busqueda, setBusqueda] = useState("");
   const [productos, setProductos] = useState<ProductoPos[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
   const [clientes, setClientes] = useState<ClienteResumen[]>([]);
   const [lineas, setLineas] = useState<LineaCarrito[]>([]);
   const [esperas, setEsperas] = useState<CarritoEspera[]>([]);
-  const [descuentoPct, setDescuentoPct] = useState(0);
+  const [descuentoTexto, setDescuentoTexto] = useState("0");
   const [clienteId, setClienteId] = useState<number | null>(null);
   const [nota, setNota] = useState("");
   const [presupuestoId, setPresupuestoId] = useState<number | null>(null);
-  const [tramos, setTramos] = useState<TramoPagoUi[]>([{ id: "p-1", codigo: "efectivo", montoTexto: "" }]);
+  const [tramos, setTramos] = useState<TramoPagoUi[]>([
+    { id: "p-1", codigo: "efectivo", montoTexto: "", cuotas: 1, referencia: "" },
+  ]);
   const [abonadoTexto, setAbonadoTexto] = useState("");
+  const [tokenAutorizacion, setTokenAutorizacion] = useState<string | null>(null);
+  const [autorizadoPor, setAutorizadoPor] = useState<string | null>(null);
+  const [modalSupAbierto, setModalSupAbierto] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
+  // Ref para serializar escaneos HID rápidos sin perder ítems por closures stale.
+  const lineasRef = useRef<LineaCarrito[]>(lineas);
+  lineasRef.current = lineas;
+
+  const descuentoBps = useMemo(() => {
+    const parsed = parsearBpsEs(descuentoTexto, false);
+    if (parsed === null) return 0;
+    return Math.min(10_000, Math.max(0, parsed));
+  }, [descuentoTexto]);
+
   const cargarInicial = useCallback(async () => {
-    const [prods, mps, clis, ce] = await Promise.all([
-      listarProductosPos(),
-      listarMediosPago(true),
-      listarClientes(),
-      obtenerCarritoYEsperas("caja-1"),
-    ]);
-    setProductos(prods);
-    setMedios(mps);
-    setClientes(clis);
-    setLineas(ce.activo.lineas);
-    setEsperas(ce.esperas);
-    setDescuentoPct(Math.round(ce.activo.descuento_bps / 100));
-    setClienteId(ce.activo.cliente_id);
-    setNota(ce.activo.nota);
-    setPresupuestoId(ce.activo.presupuesto_origen_id);
+    try {
+      const [prods, mps, clis, ce] = await Promise.all([
+        listarProductosPos(),
+        listarMediosPago(true),
+        listarClientes(),
+        obtenerCarritoYEsperas("caja-1"),
+      ]);
+      setProductos(prods);
+      setMedios(mps);
+      setClientes(clis);
+      setLineas(ce.activo.lineas);
+      lineasRef.current = ce.activo.lineas;
+      setEsperas(ce.esperas);
+      setDescuentoTexto(
+        ce.activo.descuento_bps === 0
+          ? "0"
+          : formatearBpsEs(ce.activo.descuento_bps, 2).replace("%", ""),
+      );
+      setClienteId(ce.activo.cliente_id);
+      setNota(ce.activo.nota);
+      setPresupuestoId(ce.activo.presupuesto_origen_id);
+      if (mps[0]) {
+        const primerCodigo = mps[0].codigo;
+        setTramos((prev) =>
+          prev.length === 1 && !mps.some((m) => m.codigo === prev[0]?.codigo)
+            ? [{ id: "p-1", codigo: primerCodigo, montoTexto: "", cuotas: 1, referencia: "" }]
+            : prev,
+        );
+      }
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar el punto de venta."),
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -67,56 +118,90 @@ export function PanelPos() {
   const subtotal = useMemo(
     () =>
       lineas.reduce(
-        (acc, l) => acc + Math.round((l.precio_unit_centavos * l.cantidad_milli) / 1000),
+        (acc, l) => acc + calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
         0,
       ),
     [lineas],
   );
   const descuentoCentavos = useMemo(
-    () => Math.round((subtotal * descuentoPct) / 100),
-    [subtotal, descuentoPct],
+    () => aplicarBpsHalfUp(subtotal, descuentoBps),
+    [subtotal, descuentoBps],
   );
-  const totalNeto = Math.max(0, subtotal - descuentoCentavos);
+  const baseNeta = Math.max(0, subtotal - descuentoCentavos);
 
-  async function persistir(nuevasLineas: LineaCarrito[], desc = descuentoPct, cli = clienteId, n = nota) {
-    setLineas(nuevasLineas);
-    await guardarCarritoActivo({
-      lineas: nuevasLineas,
-      descuento_bps: desc * 100,
-      cliente_id: cli,
-      nota: n,
-      presupuesto_origen_id: presupuestoId,
-    });
-  }
+  // Ajuste por medio de pago en vivo cuando hay un único tramo.
+  const ajustePagoCentavos = useMemo(() => {
+    if (tramos.length !== 1) return 0;
+    const medio = medios.find((m) => m.codigo === tramos[0]?.codigo);
+    if (!medio || medio.ajuste_bps === 0) return 0;
+    return aplicarBpsHalfUp(baseNeta, medio.ajuste_bps);
+  }, [tramos, medios, baseNeta]);
+
+  const totalNeto = Math.max(0, baseNeta + ajustePagoCentavos);
+
+  const abonadoCentavos = useMemo(
+    () => (abonadoTexto.trim() ? parsearCentavosEs(abonadoTexto) : null),
+    [abonadoTexto],
+  );
+  const vueltoPrevio = useMemo(() => {
+    if (abonadoCentavos === null || abonadoCentavos < totalNeto) return null;
+    return abonadoCentavos - totalNeto;
+  }, [abonadoCentavos, totalNeto]);
+
+  const persistir = useCallback(
+    async (
+      nuevasLineas: LineaCarrito[],
+      descBps = descuentoBps,
+      cli = clienteId,
+      n = nota,
+      presId = presupuestoId,
+    ) => {
+      lineasRef.current = nuevasLineas;
+      setLineas(nuevasLineas);
+      try {
+        await guardarCarritoActivo({
+          lineas: nuevasLineas,
+          descuento_bps: descBps,
+          cliente_id: cli,
+          nota: n,
+          presupuesto_origen_id: presId,
+        });
+      } catch (err) {
+        setAviso({
+          tipo: "err",
+          texto: extraerMensajeError(err, "No se pudo guardar el carrito en SQLite."),
+        });
+      }
+    },
+    [descuentoBps, clienteId, nota, presupuestoId],
+  );
 
   async function agregarProducto(p: ProductoPos) {
-    const existente = lineas.find((l) => l.producto_id === p.id);
-    let nuevas: LineaCarrito[];
-    if (existente) {
-      nuevas = lineas.map((l) =>
-        l.linea_id === existente.linea_id
-          ? { ...l, cantidad_milli: l.cantidad_milli + p.paso_milli }
-          : l,
-      );
-    } else {
-      nuevas = [
-        ...lineas,
-        {
-          linea_id: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          producto_id: p.id,
-          sku: p.sku,
-          nombre: p.nombre,
-          variante: p.variante,
-          unidad: p.unidad,
-          cantidad_milli: p.paso_milli,
-          precio_unit_centavos: p.precio_centavos,
-          precio_orig_centavos: p.precio_centavos,
-          costo_unit_centavos: p.costo_centavos ?? 0,
-          alicuota_iva_bps: p.alicuota_iva_bps,
-          nota: "",
-        },
-      ];
-    }
+    const actuales = lineasRef.current;
+    const existente = actuales.find((l) => l.producto_id === p.id);
+    const nuevas = existente
+      ? actuales.map((l) =>
+          l.linea_id === existente.linea_id
+            ? { ...l, cantidad_milli: l.cantidad_milli + p.paso_milli }
+            : l,
+        )
+      : [
+          ...actuales,
+          {
+            linea_id: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            producto_id: p.id,
+            sku: p.sku,
+            nombre: p.nombre,
+            variante: p.variante,
+            unidad: p.unidad,
+            cantidad_milli: p.paso_milli,
+            precio_unit_centavos: p.precio_centavos,
+            precio_orig_centavos: p.precio_centavos,
+            costo_unit_centavos: p.costo_centavos,
+            alicuota_iva_bps: p.alicuota_iva_bps,
+            nota: "",
+          },
+        ];
     await persistir(nuevas);
   }
 
@@ -129,15 +214,16 @@ export function PanelPos() {
           setAviso({ tipo: "err", texto: `No se encontró un producto para el código "${codigo}".` });
           return;
         }
-        const existente = lineas.find((l) => l.producto_id === res.producto_id);
+        const actuales = lineasRef.current;
+        const existente = actuales.find((l) => l.producto_id === res.producto_id);
         const nuevas: LineaCarrito[] = existente
-          ? lineas.map((l) =>
+          ? actuales.map((l) =>
               l.linea_id === existente.linea_id
                 ? { ...l, cantidad_milli: l.cantidad_milli + res.cantidad_milli }
                 : l,
             )
           : [
-              ...lineas,
+              ...actuales,
               {
                 linea_id: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                 producto_id: res.producto_id,
@@ -153,23 +239,19 @@ export function PanelPos() {
                 nota: "",
               },
             ];
-        setLineas(nuevas);
-        await guardarCarritoActivo({
-          lineas: nuevas,
-          descuento_bps: descuentoPct * 100,
-          cliente_id: clienteId,
-          nota,
-          presupuesto_origen_id: presupuestoId,
-        });
+        await persistir(nuevas);
         setAviso({
           tipo: "ok",
           texto: `Escaneado (${res.origen}): ${res.nombre} (+${formatearMilesimasEs(res.cantidad_milli)} ${res.unidad}).`,
         });
-      } catch {
-        setAviso({ tipo: "err", texto: `Error al resolver el código "${codigo}".` });
+      } catch (err) {
+        setAviso({
+          tipo: "err",
+          texto: extraerMensajeError(err, `Error al resolver el código "${codigo}".`),
+        });
       }
     },
-    [lineas, descuentoPct, clienteId, nota, presupuestoId],
+    [persistir],
   );
 
   useEscanerHidGlobal((codigo) => {
@@ -178,8 +260,15 @@ export function PanelPos() {
 
   async function manejarBuscar(ev: FormEvent) {
     ev.preventDefault();
-    const res = await listarProductosPos(busqueda);
-    setProductos(res);
+    try {
+      const res = await listarProductosPos(busqueda);
+      setProductos(res);
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo buscar productos."),
+      });
+    }
   }
 
   async function manejarCobrar() {
@@ -191,21 +280,37 @@ export function PanelPos() {
       setAviso({ tipo: "err", texto: "Agregá al menos un producto al ticket." });
       return;
     }
+    if (descuentoBps > 0 && !puedeDescuento && !tokenAutorizacion) {
+      setModalSupAbierto(true);
+      setAviso({
+        tipo: "info",
+        texto: "Se requiere autorización de supervisor para aplicar el descuento.",
+      });
+      return;
+    }
     const pagos =
       tramos.length === 1
-        ? [{ medio_pago_codigo: tramos[0]?.codigo ?? "efectivo", monto_centavos: totalNeto, cuotas: 1, referencia: "" }]
+        ? [
+            {
+              medio_pago_codigo: tramos[0]?.codigo ?? "efectivo",
+              monto_centavos: totalNeto,
+              cuotas: tramos[0]?.cuotas ?? 1,
+              referencia: tramos[0]?.referencia ?? "",
+            },
+          ]
         : tramos.map((t) => ({
             medio_pago_codigo: t.codigo,
             monto_centavos: parsearCentavosEs(t.montoTexto) ?? 0,
-            cuotas: 1,
-            referencia: "",
+            cuotas: t.cuotas,
+            referencia: t.referencia,
           }));
-    const abonado = abonadoTexto.trim() ? (parsearCentavosEs(abonadoTexto) ?? 0) : 0;
+    const abonado = abonadoCentavos ?? 0;
 
     try {
       const venta = await confirmarVenta({
         items: lineas.map((l) => ({
           producto_id: l.producto_id,
+          variante_id: l.variante_id ?? null,
           sku: l.sku,
           nombre: l.nombre,
           variante: l.variante,
@@ -217,65 +322,86 @@ export function PanelPos() {
           nota: l.nota,
         })),
         pagos,
-        descuento_bps: descuentoPct * 100,
+        descuento_bps: descuentoBps,
         cliente_id: clienteId,
         abonado_centavos: abonado,
         nota,
         presupuesto_origen_id: presupuestoId,
         clave_sesion_carrito: "caja-1",
-        autorizado_por_supervisor: false,
+        token_autorizacion: tokenAutorizacion,
       });
+      setTokenAutorizacion(null);
+      setAutorizadoPor(null);
       await cargarInicial();
       setAbonadoTexto("");
-      setTramos([{ id: "p-1", codigo: medios[0]?.codigo ?? "efectivo", montoTexto: "" }]);
+      setTramos([
+        { id: "p-1", codigo: medios[0]?.codigo ?? "efectivo", montoTexto: "", cuotas: 1, referencia: "" },
+      ]);
       setAviso({
         tipo: "ok",
         texto: `Venta #${venta.id} confirmada por ${formatearCentavosEs(venta.total_centavos)}. Vuelto: ${formatearCentavosEs(venta.vuelto_centavos)}.`,
       });
     } catch (err) {
-      const msg =
-        err && typeof err === "object" && "mensaje" in err
-          ? String((err as { mensaje: unknown }).mensaje)
-          : "No se pudo confirmar la venta.";
-      setAviso({ tipo: "err", texto: msg });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo confirmar la venta."),
+      });
     }
   }
 
   async function manejarAparcar() {
     if (!enEntornoTauri() || lineas.length === 0) return;
-    const res = await aparcarCarrito("", {
-      lineas,
-      descuento_bps: descuentoPct * 100,
-      cliente_id: clienteId,
-      nota,
-      presupuesto_origen_id: presupuestoId,
-    });
-    setLineas(res.activo.lineas);
-    setEsperas(res.esperas);
-    setAviso({ tipo: "ok", texto: "Ticket puesto en espera." });
+    try {
+      const res = await aparcarCarrito("", {
+        lineas,
+        descuento_bps: descuentoBps,
+        cliente_id: clienteId,
+        nota,
+        presupuesto_origen_id: presupuestoId,
+      });
+      lineasRef.current = res.activo.lineas;
+      setLineas(res.activo.lineas);
+      setEsperas(res.esperas);
+      setAviso({ tipo: "ok", texto: "Ticket puesto en espera." });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo poner el ticket en espera."),
+      });
+    }
   }
 
   async function manejarGuardarPresupuesto() {
     if (!enEntornoTauri() || lineas.length === 0) return;
-    await guardarPresupuesto({
-      id: null,
-      valido_dias: 7,
-      cliente_id: clienteId,
-      descuento_bps: descuentoPct * 100,
-      nota,
-      items: lineas.map((l) => ({
-        producto_id: l.producto_id,
-        sku: l.sku,
-        nombre: l.nombre,
-        variante: l.variante,
-        unidad: l.unidad,
-        cantidad_milli: l.cantidad_milli,
-        precio_unit_centavos: l.precio_unit_centavos,
-        costo_unit_centavos: l.costo_unit_centavos,
-        total_linea_centavos: Math.round((l.precio_unit_centavos * l.cantidad_milli) / 1000),
-      })),
-    });
-    setAviso({ tipo: "ok", texto: "Presupuesto guardado con vencimiento real." });
+    try {
+      await guardarPresupuesto({
+        id: null,
+        valido_dias: 7,
+        cliente_id: clienteId,
+        descuento_bps: descuentoBps,
+        nota,
+        token_autorizacion: tokenAutorizacion,
+        items: lineas.map((l) => ({
+          producto_id: l.producto_id,
+          sku: l.sku,
+          nombre: l.nombre,
+          variante: l.variante,
+          unidad: l.unidad,
+          cantidad_milli: l.cantidad_milli,
+          precio_unit_centavos: l.precio_unit_centavos,
+          costo_unit_centavos: l.costo_unit_centavos,
+          total_linea_centavos: calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
+        })),
+      });
+      setTokenAutorizacion(null);
+      setAutorizadoPor(null);
+      setAviso({ tipo: "ok", texto: "Presupuesto guardado con vencimiento real." });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo guardar el presupuesto."),
+      });
+    }
   }
 
   return (
@@ -310,7 +436,7 @@ export function PanelPos() {
           {productos.length === 0 ? (
             <p className="texto-suave">
               No hay productos cargados todavía. Podés migrar tu respaldo desde Fundación o
-              cargarlos en la Fase 3.
+              cargarlos en Catálogo y Precios.
             </p>
           ) : (
             <div className="modulos-grid">
@@ -321,10 +447,10 @@ export function PanelPos() {
                   className="modulo-check"
                   onClick={() => void agregarProducto(p)}
                 >
-                  <Plus size={16} aria-hidden="true" />
+                  <Plus size={16} aria-hidden="true" style={{ flexShrink: 0 }} />
                   <div style={{ textAlign: "left", minWidth: 0 }}>
-                    <strong>{p.nombre}</strong>
-                    <span className="mono">
+                    <strong dir="auto">{p.nombre}</strong>
+                    <span className="mono" style={{ overflowWrap: "anywhere" }}>
                       {p.sku} · {formatearCentavosEs(p.precio_centavos)} · Stock{" "}
                       {formatearMilesimasEs(p.stock_milli)} {p.unidad}
                     </span>
@@ -343,9 +469,17 @@ export function PanelPos() {
                   type="button"
                   className="btn btn-sm"
                   onClick={async () => {
-                    const res = await retomarCarrito(es.id);
-                    setLineas(res.activo.lineas);
-                    setEsperas(res.esperas);
+                    try {
+                      const res = await retomarCarrito(es.id);
+                      lineasRef.current = res.activo.lineas;
+                      setLineas(res.activo.lineas);
+                      setEsperas(res.esperas);
+                    } catch (err) {
+                      setAviso({
+                        tipo: "err",
+                        texto: extraerMensajeError(err, "No se pudo retomar el ticket en espera."),
+                      });
+                    }
                   }}
                 >
                   Retomar {es.etiqueta} ({es.estado.lineas.length})
@@ -386,13 +520,13 @@ export function PanelPos() {
                 ) : (
                   lineas.map((l) => (
                     <tr key={l.linea_id}>
-                      <td>{l.nombre}</td>
+                      <td dir="auto">{l.nombre}</td>
                       <td className="mono">
                         {formatearMilesimasEs(l.cantidad_milli)} {l.unidad}
                       </td>
                       <td className="mono" style={{ whiteSpace: "nowrap" }}>
                         {formatearCentavosEs(
-                          Math.round((l.precio_unit_centavos * l.cantidad_milli) / 1000),
+                          calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
                         )}
                       </td>
                       <td>
@@ -420,7 +554,11 @@ export function PanelPos() {
               <select
                 id="pos-cliente"
                 value={clienteId ?? ""}
-                onChange={(e) => setClienteId(e.target.value ? Number(e.target.value) : null)}
+                onChange={(e) => {
+                  const next = e.target.value ? Number(e.target.value) : null;
+                  setClienteId(next);
+                  void persistir(lineasRef.current, descuentoBps, next, nota);
+                }}
               >
                 <option value="">Consumidor final</option>
                 {clientes.map((c) => (
@@ -432,14 +570,37 @@ export function PanelPos() {
             </div>
             <div className="campo">
               <label htmlFor="pos-desc">Descuento (%)</label>
-              <input
-                id="pos-desc"
-                type="number"
-                min={0}
-                max={100}
-                value={descuentoPct}
-                onChange={(e) => setDescuentoPct(Number(e.target.value))}
-              />
+              <div className="input-con-boton">
+                <input
+                  id="pos-desc"
+                  type="text"
+                  inputMode="decimal"
+                  disabled={!puedeDescuento && !tokenAutorizacion}
+                  value={descuentoTexto}
+                  onChange={(e) => {
+                    const txt = e.target.value;
+                    setDescuentoTexto(txt);
+                    const bps = parsearBpsEs(txt, false);
+                    if (bps !== null && bps <= 10_000) {
+                      void persistir(lineasRef.current, bps, clienteId, nota);
+                    }
+                  }}
+                />
+                {!puedeDescuento && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setModalSupAbierto(true)}
+                    title="Solicitar autorización de supervisor para aplicar descuento"
+                  >
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    <span>{tokenAutorizacion ? "Autorizado" : "Autorizar"}</span>
+                  </button>
+                )}
+              </div>
+              {autorizadoPor && (
+                <small className="texto-suave">Autorizado por {autorizadoPor}.</small>
+              )}
             </div>
           </div>
 
@@ -458,20 +619,35 @@ export function PanelPos() {
                   {medios.map((m) => (
                     <option key={m.codigo} value={m.codigo}>
                       {m.nombre}
+                      {m.ajuste_bps !== 0
+                        ? ` (${m.ajuste_bps > 0 ? "+" : ""}${formatearBpsEs(m.ajuste_bps, 1)})`
+                        : ""}
                     </option>
                   ))}
                 </select>
                 {tramos.length > 1 && (
-                  <input
-                    type="text"
-                    placeholder="Monto $"
-                    value={t.montoTexto}
-                    onChange={(e) =>
-                      setTramos((prev) =>
-                        prev.map((x) => (x.id === t.id ? { ...x, montoTexto: e.target.value } : x)),
-                      )
-                    }
-                  />
+                  <>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Monto $"
+                      aria-label={`Monto tramo ${idx + 1}`}
+                      value={t.montoTexto}
+                      onChange={(e) =>
+                        setTramos((prev) =>
+                          prev.map((x) => (x.id === t.id ? { ...x, montoTexto: e.target.value } : x)),
+                        )
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={`Quitar medio de pago ${idx + 1}`}
+                      onClick={() => setTramos((prev) => prev.filter((x) => x.id !== t.id))}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </>
                 )}
               </div>
             ))}
@@ -485,6 +661,8 @@ export function PanelPos() {
                     id: `p-${Date.now()}`,
                     codigo: medios[1]?.codigo ?? "qr",
                     montoTexto: "",
+                    cuotas: 1,
+                    referencia: "",
                   },
                 ])
               }
@@ -498,15 +676,30 @@ export function PanelPos() {
             <input
               id="pos-abonado"
               type="text"
+              inputMode="decimal"
               placeholder="Ej.: 20000"
               value={abonadoTexto}
               onChange={(e) => setAbonadoTexto(e.target.value)}
             />
+            {vueltoPrevio !== null && (
+              <small className="texto-suave mono">
+                Vuelto estimado: {formatearCentavosEs(vueltoPrevio)}
+              </small>
+            )}
           </div>
 
           <div className="metric-cell">
             <div className="metric-lbl">Total a cobrar</div>
             <div className="metric-val">{formatearCentavosEs(totalNeto)}</div>
+            {(descuentoCentavos > 0 || ajustePagoCentavos !== 0) && (
+              <div className="metric-sub mono">
+                Subtotal: {formatearCentavosEs(subtotal)}
+                {descuentoCentavos > 0 ? ` · Desc.: -${formatearCentavosEs(descuentoCentavos)}` : ""}
+                {ajustePagoCentavos !== 0
+                  ? ` · Medio: ${ajustePagoCentavos > 0 ? "+" : ""}${formatearCentavosEs(ajustePagoCentavos)}`
+                  : ""}
+              </div>
+            )}
           </div>
 
           <div className="acciones-fila">
@@ -519,6 +712,23 @@ export function PanelPos() {
           </div>
         </section>
       </div>
+
+      <ModalSupervisor
+        abierto={modalSupAbierto}
+        permiso="pos.discount"
+        titulo="Autorizar descuento en POS"
+        descripcion="Ingresá credenciales de un supervisor para habilitar el descuento en este ticket."
+        onAutorizado={(res) => {
+          setTokenAutorizacion(res.token_autorizacion);
+          setAutorizadoPor(res.supervisor_nombre);
+          setModalSupAbierto(false);
+          setAviso({
+            tipo: "ok",
+            texto: `Descuento autorizado por ${res.supervisor_nombre} (válido para este cobro).`,
+          });
+        }}
+        onCerrar={() => setModalSupAbierto(false)}
+      />
     </div>
   );
 }

@@ -10,7 +10,7 @@ use crate::transacciones::caja::{
 };
 use crate::transacciones::carritos::{self, CarritoYEsperas, EstadoCarrito};
 use crate::transacciones::clientes::{
-    self, ClienteResumen, EntradaCliente, EntradaPagoCliente, LibroCliente,
+    self, ClienteResumen, EntradaCliente, EntradaPagoCliente, ExportacionCliente, LibroCliente,
 };
 use crate::transacciones::devoluciones::{self, DevolucionResumen, EntradaDevolucion};
 use crate::transacciones::medios_pago::{self, DenominacionEfectivo, EntradaMedioPago, MedioPago};
@@ -21,13 +21,19 @@ use crate::transacciones::ventas::{
     self, EntradaConfirmarVenta, FiltroVentas, ProductoPos, VentaDetalle, VentaResumen,
 };
 
-/// Lista los medios de pago configurados dinámicamente.
+/// Lista los medios de pago configurados dinámicamente (exige sesión si `!solo_activos`).
 #[tauri::command]
 pub fn listar_medios_pago(
     solo_activos: bool,
+    token: Option<String>,
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<MedioPago>, ErrorMostrador> {
-    bd.con_conexion(|conn| medios_pago::listar_medios_pago(conn, solo_activos))
+    bd.con_conexion(|conn| {
+        if !solo_activos {
+            let _actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        }
+        medios_pago::listar_medios_pago(conn, solo_activos)
+    })
 }
 
 /// Crea o actualiza un medio de pago dinámico (requiere `config.manage`).
@@ -43,12 +49,16 @@ pub fn guardar_medio_pago(
     })
 }
 
-/// Lista las denominaciones de billetes/monedas para arqueo.
+/// Lista las denominaciones de billetes/monedas para arqueo (requiere sesión válida).
 #[tauri::command]
 pub fn listar_denominaciones_efectivo(
+    token: Option<String>,
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<DenominacionEfectivo>, ErrorMostrador> {
-    bd.con_conexion(|conn| medios_pago::listar_denominaciones_efectivo(conn))
+    bd.con_conexion(|conn| {
+        let _actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        medios_pago::listar_denominaciones_efectivo(conn)
+    })
 }
 
 /// Lista productos activos para el catálogo rápido del POS.
@@ -73,7 +83,7 @@ pub fn obtener_carrito_y_esperas(
     bd: State<'_, BaseDatos>,
 ) -> Result<CarritoYEsperas, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
         carritos::obtener_carrito_y_esperas(conn, &clave_sesion)
     })
 }
@@ -87,7 +97,7 @@ pub fn guardar_carrito_activo(
     bd: State<'_, BaseDatos>,
 ) -> Result<(), ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
         carritos::guardar_carrito_activo(conn, &clave_sesion, &estado)
     })
 }
@@ -102,7 +112,7 @@ pub fn aparcar_carrito(
     bd: State<'_, BaseDatos>,
 ) -> Result<CarritoYEsperas, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
         carritos::aparcar_carrito(conn, &clave_sesion, &etiqueta, &estado)
     })
 }
@@ -116,7 +126,7 @@ pub fn retomar_carrito(
     bd: State<'_, BaseDatos>,
 ) -> Result<CarritoYEsperas, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
         carritos::retomar_carrito(conn, &clave_sesion, espera_id)
     })
 }
@@ -130,7 +140,7 @@ pub fn descartar_espera(
     bd: State<'_, BaseDatos>,
 ) -> Result<CarritoYEsperas, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
         carritos::descartar_espera(conn, &clave_sesion, espera_id)
     })
 }
@@ -201,7 +211,7 @@ pub fn registrar_devolucion(
     })
 }
 
-/// Lista el historial de devoluciones (requiere `sales.view`).
+/// Lista el historial de devoluciones (requiere `sales.view`; enmascara costos sin `catalog.see_cost`).
 #[tauri::command]
 pub fn listar_devoluciones(
     token: Option<String>,
@@ -209,8 +219,8 @@ pub fn listar_devoluciones(
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<DevolucionResumen>, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "sales.view")?;
-        devoluciones::listar_devoluciones(conn, limite)
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "sales.view")?;
+        devoluciones::listar_devoluciones(conn, &actor, limite)
     })
 }
 
@@ -278,7 +288,7 @@ pub fn cerrar_turno(
     })
 }
 
-/// Lista los últimos turnos de caja (requiere `sales.view` o `cash.open`).
+/// Lista los últimos turnos de caja (requiere `sales.view`, `cash.open` o `reports.view`, `BE-06`).
 #[tauri::command]
 pub fn listar_turnos(
     token: Option<String>,
@@ -287,11 +297,20 @@ pub fn listar_turnos(
 ) -> Result<Vec<TurnoCaja>, ErrorMostrador> {
     bd.con_conexion(|conn| {
         let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("sales.view")
+            && !actor.tiene_permiso("cash.open")
+            && !actor.tiene_permiso("reports.view")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar turnos de caja.".to_string(),
+            ));
+        }
         caja::listar_turnos(conn, &actor, limite)
     })
 }
 
-/// Lista clientes activos con filtro opcional.
+/// Lista clientes activos (requiere `pos.sell`, `customers.manage` o `quotes.manage`, `BE-06`).
 #[tauri::command]
 pub fn listar_clientes(
     token: Option<String>,
@@ -300,7 +319,16 @@ pub fn listar_clientes(
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<ClienteResumen>, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::resolver_sesion(conn, token.as_deref())?;
+        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("pos.sell")
+            && !actor.tiene_permiso("customers.manage")
+            && !actor.tiene_permiso("quotes.manage")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar clientes.".to_string(),
+            ));
+        }
         clientes::listar_clientes(conn, busqueda.as_deref(), solo_con_deuda)
     })
 }
@@ -318,7 +346,7 @@ pub fn guardar_cliente(
     })
 }
 
-/// Obtiene el libro de cuenta corriente conciliado de un cliente.
+/// Obtiene el libro de cuenta corriente conciliado (requiere `customers.manage` o `audit.view`, `BE-06`).
 #[tauri::command]
 pub fn obtener_libro_cliente(
     token: Option<String>,
@@ -326,8 +354,43 @@ pub fn obtener_libro_cliente(
     bd: State<'_, BaseDatos>,
 ) -> Result<LibroCliente, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::resolver_sesion(conn, token.as_deref())?;
+        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("customers.manage")
+            && !actor.tiene_permiso("audit.view")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar cuentas corrientes.".to_string(),
+            ));
+        }
         clientes::obtener_libro_cliente(conn, cliente_id)
+    })
+}
+
+/// Exporta los datos personales e historial de un cliente (Ley 25.326; requiere `customers.manage`).
+#[tauri::command]
+pub fn exportar_datos_cliente(
+    token: Option<String>,
+    cliente_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<ExportacionCliente, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "customers.manage")?;
+        clientes::exportar_datos_cliente(conn, &actor, cliente_id)
+    })
+}
+
+/// Anonimiza los datos personales de un cliente preservando integridad contable (Ley 25.326).
+#[tauri::command]
+pub fn anonimizar_cliente(
+    token: Option<String>,
+    cliente_id: i64,
+    motivo: String,
+    bd: State<'_, BaseDatos>,
+) -> Result<ClienteResumen, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "customers.manage")?;
+        clientes::anonimizar_cliente(conn, &actor, cliente_id, &motivo)
     })
 }
 
@@ -365,12 +428,12 @@ pub fn listar_presupuestos(
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<PresupuestoResumen>, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
         presupuestos::listar_presupuestos(conn, estado.as_deref())
     })
 }
 
-/// Obtiene el detalle completo de un presupuesto.
+/// Obtiene el detalle completo de un presupuesto (oculta costos sin `catalog.see_cost`).
 #[tauri::command]
 pub fn obtener_presupuesto(
     token: Option<String>,
@@ -378,8 +441,8 @@ pub fn obtener_presupuesto(
     bd: State<'_, BaseDatos>,
 ) -> Result<PresupuestoDetalle, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
-        presupuestos::obtener_presupuesto(conn, presupuesto_id)
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        presupuestos::obtener_presupuesto(conn, &actor, presupuesto_id)
     })
 }
 
@@ -432,9 +495,10 @@ pub fn preparar_conversion_presupuesto(
     bd: State<'_, BaseDatos>,
 ) -> Result<EstadoCarrito, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
         presupuestos::preparar_conversion_presupuesto(
             conn,
+            &actor,
             presupuesto_id,
             refrescar_precios,
             forzar_vencido,

@@ -49,37 +49,51 @@ pub fn cerrar_sesion(token: String, bd: State<'_, BaseDatos>) -> Result<(), Erro
     bd.con_conexion(|conn| seguridad::cerrar_sesion(conn, &token))
 }
 
-/// Solicita autorización puntual con PIN de supervisor sin cambiar la sesión actual.
+/// Lista los supervisores activos con PIN que poseen el permiso requerido (`BE-19`).
+#[tauri::command]
+pub fn listar_supervisores_autorizacion(
+    token: Option<String>,
+    permiso: String,
+    bd: State<'_, BaseDatos>,
+) -> Result<Vec<UsuarioLogin>, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        seguridad::listar_supervisores_autorizacion(conn, &permiso)
+    })
+}
+
+/// Solicita autorización puntual con PIN de supervisor y devuelve token CSPRNG single-use (`BE-04`, `BE-19`).
 #[tauri::command]
 pub fn autorizar_supervisor(
     token: Option<String>,
-    usuario_supervisor: Option<String>,
+    usuario_supervisor: String,
     pin: String,
     permiso: String,
     motivo: String,
     bd: State<'_, BaseDatos>,
 ) -> Result<AutorizacionSupervisor, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let actor = seguridad::resolver_sesion(conn, token.as_deref()).ok();
-        seguridad::autorizar_supervisor(
-            conn,
-            actor.as_ref(),
-            usuario_supervisor.as_deref(),
-            &pin,
-            &permiso,
-            &motivo,
-        )
+        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        seguridad::autorizar_supervisor(conn, &actor, &usuario_supervisor, &pin, &permiso, &motivo)
     })
 }
 
-/// Lee las políticas de seguridad vigentes.
+/// Lee las políticas de seguridad vigentes (requiere `config.manage` o `users.manage`, `BE-06`).
 #[tauri::command]
 pub fn obtener_config_seguridad(
     token: Option<String>,
     bd: State<'_, BaseDatos>,
 ) -> Result<ConfigSeguridad, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::resolver_sesion(conn, token.as_deref())?;
+        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("config.manage")
+            && !actor.tiene_permiso("users.manage")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar las políticas de seguridad.".to_string(),
+            ));
+        }
         Ok(seguridad::obtener_config_seguridad(conn))
     })
 }
@@ -150,7 +164,7 @@ pub fn listar_usuarios(
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<UsuarioResumen>, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "users.manage")?;
+        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "users.manage")?;
         seguridad::listar_usuarios(conn)
     })
 }
@@ -176,7 +190,7 @@ pub fn listar_auditoria(
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<EntradaAuditoria>, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _ = seguridad::exigir_permiso(conn, token.as_deref(), "audit.view")?;
+        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "audit.view")?;
         seguridad::listar_auditoria(conn, &filtro)
     })
 }

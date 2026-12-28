@@ -58,6 +58,22 @@ mod tests {
                  VALUES (?1, ?2, 'egreso', 'Artículos limpieza', 5000, 'gasto_operativo')",
                 rusqlite::params![tid, &fecha_ts],
             )?;
+            // BE-26: retiro no es gasto operativo; lote sin fecha no es vencimiento
+            conn.execute(
+                "INSERT INTO movimientos_caja (turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo)
+                 VALUES (?1, ?2, 'retiro', 'Retiro socio', 20000, 'manual')",
+                rusqlite::params![tid, &fecha_ts],
+            )?;
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
+                 VALUES ('SKU-LOTE', 'Sin fecha', 1000, 2000, 5000, 1, ?1)",
+                [&fecha_ts],
+            )?;
+            let pid_l = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli) VALUES (?1, 'L0', '', 5000)",
+                [pid_l],
+            )?;
             Ok(())
         })
         .unwrap();
@@ -74,13 +90,16 @@ mod tests {
         assert_eq!(rep.resultado_neto_centavos, 31_000);
         assert_eq!(rep.ranking_abc[0].clase_abc, "A");
         assert_eq!(rep.ranking_abc[1].clase_abc, "B");
+        assert!(rep.alertas_vencimiento.is_empty());
     }
 
     #[test]
     fn crea_y_lista_respaldo_gzip() {
         let bd = BaseDatos::en_memoria().unwrap();
         let dir = std::env::temp_dir().join(format!("mostrador_bkp_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
         std::fs::create_dir_all(&dir).unwrap();
 
         let arch = bd
@@ -91,6 +110,6 @@ mod tests {
 
         let lista = listar_respaldos(&dir).unwrap();
         assert_eq!(lista.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

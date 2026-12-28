@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "descripcion": "Vectores compartidos SSOT para paridad 1:1 entre src-tauri/src/core/{dinero,validacion}.rs y src/lib/{dinero,validacion}.ts",
+  "dinero": {
+    "parsear_centavos_es": [
+      { "entrada": "$1.234,50", "esperado": 123450 },
+      { "entrada": "US$ 120,5", "esperado": 12050 },
+      { "entrada": "ARS 9.999,05", "esperado": 999905 },
+      { "entrada": "1.234", "esperado": 123400 },
+      { "entrada": "12.5", "esperado": 1250 },
+      { "entrada": "1.234.567", "esperado": 123456700 },
+      { "entrada": "0", "esperado": 0 },
+      { "entrada": ",75", "esperado": 75 },
+      { "entrada": "", "esperado": null },
+      { "entrada": "-100", "esperado": null },
+      { "entrada": "12,345", "esperado": null },
+      { "entrada": "1.23.45", "esperado": null },
+      { "entrada": "100000000000", "esperado": null }
+    ],
+    "parsear_milesimas": [
+      { "entrada": "1.000", "permitir_cero": false, "esperado": 1000 },
+      { "entrada": "1,5", "permitir_cero": false, "esperado": 1500 },
+      { "entrada": "0.25", "permitir_cero": false, "esperado": 250 },
+      { "entrada": "1.000,5", "permitir_cero": false, "esperado": 1000500 },
+      { "entrada": "0,125", "permitir_cero": false, "esperado": 125 },
+      { "entrada": "0", "permitir_cero": true, "esperado": 0 },
+      { "entrada": "0", "permitir_cero": false, "esperado": null },
+      { "entrada": "-2", "permitir_cero": true, "esperado": null },
+      { "entrada": "1,2345", "permitir_cero": false, "esperado": null }
+    ],
+    "formatear_centavos_es": [
+      { "centavos": 124500050, "simbolo": "$", "esperado": "$1.245.000,50" },
+      { "centavos": -45000, "simbolo": "$", "esperado": "-$450,00" },
+      { "centavos": 5, "simbolo": "$", "esperado": "$0,05" },
+      { "centavos": 0, "simbolo": "$", "esperado": "$0,00" }
+    ],
+    "formatear_milesimas_es": [
+      { "milesimas": 1500, "esperado": "1,5" },
+      { "milesimas": 2000, "esperado": "2" },
+      { "milesimas": 250, "esperado": "0,25" },
+      { "milesimas": -1250, "esperado": "-1,25" },
+      { "milesimas": 0, "esperado": "0" }
+    ],
+    "aplicar_bps_half_up": [
+      { "monto": 1, "bps": 5000, "esperado": 1 },
+      { "monto": -1, "bps": 5000, "esperado": -1 },
+      { "monto": 100000, "bps": 1050, "esperado": 10500 },
+      { "monto": 10000, "bps": 2100, "esperado": 2100 },
+      { "monto": 333, "bps": 500, "esperado": 17 }
+    ],
+    "calcular_iva_incluido": [
+      { "total": 12100, "tasa_bps": 2100, "esperado": 2100 },
+      { "total": 11050, "tasa_bps": 1050, "esperado": 1050 },
+      { "total": 12700, "tasa_bps": 2700, "esperado": 2700 },
+      { "total": 10000, "tasa_bps": 0, "esperado": 0 },
+      { "total": -12100, "tasa_bps": 2100, "esperado": -2100 }
+    ],
+    "calcular_total_linea": [
+      { "precio_unit": 1800000, "cantidad": 250, "esperado": 450000 },
+      { "precio_unit": 101, "cantidad": 5, "esperado": 1 },
+      { "precio_unit": -1000, "cantidad": 1500, "esperado": -1500 }
+    ],
+    "redondear_comercial": [
+      { "monto": 14500, "paso_pesos": 10, "esperado": 15000 },
+      { "monto": 14499, "paso_pesos": 10, "esperado": 14000 },
+      { "monto": 14500, "paso_pesos": 0, "esperado": 14500 },
+      { "monto": -14500, "paso_pesos": 10, "esperado": -15000 }
+    ],
+    "precio_desde_markup": [
+      { "costo": 10000, "markup_bps": 4500, "redondeo_pesos": 10, "esperado": 15000 },
+      { "costo": 100, "markup_bps": 0, "redondeo_pesos": 10, "esperado": 100 },
+      { "costo": 0, "markup_bps": 5000, "redondeo_pesos": 10, "esperado": 0 }
+    ],
+    "calcular_margen_bps": [
+      { "costo": 5000, "precio": 10000, "esperado": 5000 },
+      { "costo": 20000, "precio": 10000, "esperado": -10000 },
+      { "costo": 5000, "precio": 0, "esperado": 0 }
+    ]
+  },
+  "validacion": {
+    "validar_cuit_argentino": [
+      { "entrada": "20111111112", "esperado": "20-11111111-2" },
+      { "entrada": "20-11111111-2", "esperado": "20-11111111-2" },
+      { "entrada": "23-00000001-9", "esperado": "23-00000001-9" },
+      { "entrada": "20-00000001-9", "esperado": null },
+      { "entrada": "23-00000000-9", "esperado": null },
+      { "entrada": "30-50000173-5", "esperado": "30-50000173-5" },
+      { "entrada": "00-00000000-2", "esperado": null },
+      { "entrada": "20-11111111-9", "esperado": null },
+      { "entrada": "30-71122334-5", "esperado": null },
+      { "entrada": "123", "esperado": null }
+    ],
+    "validar_cbu_cvu": [
+      { "entrada": "2850590940090418135201", "esperado_tipo": "cbu" },
+      { "entrada": "0000003100010000000016", "esperado_tipo": "cvu" },
+      { "entrada": "2850590940090418135202", "esperado_tipo": null },
+      { "entrada": "2850590840090418135201", "esperado_tipo": null },
+      { "entrada": "1234567890", "esperado_tipo": null }
+    ],
+    "validar_dni_argentino": [
+      { "entrada": "35.123.456", "esperado": "35123456" },
+      { "entrada": "7123456", "esperado": "7123456" },
+      { "entrada": "12345", "esperado": null },
+      { "entrada": "123456789", "esperado": null },
+      { "entrada": "35123ABC", "esperado": null }
+    ],
+    "validar_ean13": [
+      { "entrada": "7790895000997", "esperado": true },
+      { "entrada": "7790895000998", "esperado": false },
+      { "entrada": "77908950009", "esperado": false }
+    ],
+    "validar_ean8": [
+      { "entrada": "96385074", "esperado": true },
+      { "entrada": "96385075", "esperado": false },
+      { "entrada": "9638507", "esperado": false }
+    ],
+    "validar_telefono": [
+      { "entrada": "", "esperado": true },
+      { "entrada": "+54 11 5555-0100", "esperado": true },
+      { "entrada": "------", "esperado": false },
+      { "entrada": "11.5555.0100", "esperado": false }
+    ],
+    "validar_email": [
+      { "entrada": "", "esperado": true },
+      { "entrada": "ventas@local.com.ar", "esperado": true },
+      { "entrada": "mal@", "esperado": false },
+      { "entrada": "sin-arroba.com", "esperado": false },
+      { "entrada": "con espacio@local.com", "esperado": false }
+    ],
+    "validar_sku": [
+      { "entrada": "FER-012/A", "esperado": true },
+      { "entrada": "SKU_1.0", "esperado": true },
+      { "entrada": "mal sku", "esperado": false },
+      { "entrada": "", "esperado": false }
+    ],
+    "validar_pin": [
+      { "entrada": "1234", "esperado": true },
+      { "entrada": "123456789012", "esperado": true },
+      { "entrada": "123", "esperado": false },
+      { "entrada": "12ab", "esperado": false }
+    ]
+  }
+}

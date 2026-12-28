@@ -61,5 +61,17 @@ mod tests {
         let svg_128 = generar_svg_code128("SKU-ABC-01").unwrap();
         assert!(svg_128.contains("SKU-ABC-01"));
         assert!(svg_128.contains("<rect"));
+
+        // BE-30: DV EAN-13 inválido en 13 dígitos debe rechazarse
+        assert!(generar_svg_ean13("7790895000998").is_err());
+
+        // BE-30: Escape de comillas dobles/simples en aria-label y geometría JSX segura
+        let svg_xss = generar_svg_code128("ABC\" onmouseover=\"alert(1)").unwrap();
+        assert!(!svg_xss.contains("onmouseover=\"alert"));
+        assert!(svg_xss.contains("&quot;"));
+
+        let geom = super::etiquetas::generar_geometria_code128("SKU-12").unwrap();
+        assert!(!geom.bars.is_empty());
+        assert_eq!(geom.formato, "code128");
     }
 }

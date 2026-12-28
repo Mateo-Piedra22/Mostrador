@@ -3,7 +3,7 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
-use crate::core::fecha::ahora_local_iso;
+use crate::core::fecha::{ahora_local_iso, parsear_fecha_prefijo};
 use crate::error::ErrorMostrador;
 use crate::seguridad::{registrar_auditoria, ContextoSesion};
 
@@ -100,20 +100,38 @@ pub fn calcular_nuevo_valor(actual: i64, porcentaje_bps: i64, redondeo_multiplo:
     i64::try_from(redondeado.max(0)).unwrap_or(actual)
 }
 
-/// Simula un aumento masivo sin persistir cambios.
+/// Simula un aumento masivo sin persistir cambios (valida límites y `catalog.see_cost` si `campo == "costo"`).
 pub fn previsualizar_aumento_masivo(
     conn: &Connection,
+    actor: &ContextoSesion,
     filtro: &FiltroAumentoMasivo,
 ) -> Result<Vec<VistaPreviaAumento>, ErrorMostrador> {
     let campo_col = match filtro.campo.as_str() {
         "precio" => "precio_centavos",
-        "costo" => "costo_centavos",
+        "costo" => {
+            if actor.seguridad_activa && !actor.tiene_permiso("catalog.see_cost") {
+                return Err(ErrorMostrador::PermisoDenegado(
+                    "No tenés permiso para ver o ajustar costos.".to_string(),
+                ));
+            }
+            "costo_centavos"
+        }
         _ => {
             return Err(ErrorMostrador::Validacion(
                 "El campo debe ser 'precio' o 'costo'.".to_string(),
             ));
         }
     };
+    if !(-9_900..=100_000).contains(&filtro.porcentaje_bps) {
+        return Err(ErrorMostrador::Validacion(
+            "El porcentaje de ajuste debe estar entre -99% y +1000%.".to_string(),
+        ));
+    }
+    if filtro.redondeo_multiplo_centavos < 0 {
+        return Err(ErrorMostrador::Validacion(
+            "El múltiplo de redondeo no puede ser negativo.".to_string(),
+        ));
+    }
     if filtro.porcentaje_bps == 0 {
         return Ok(Vec::new());
     }
@@ -165,7 +183,7 @@ pub fn aplicar_aumento_masivo(
             "El motivo del ajuste masivo es obligatorio.".to_string(),
         ));
     }
-    let items = previsualizar_aumento_masivo(conn, filtro)?;
+    let items = previsualizar_aumento_masivo(conn, actor, filtro)?;
     if items.is_empty() {
         return Ok(0);
     }
@@ -219,21 +237,24 @@ pub fn aplicar_aumento_masivo(
     Ok(items.len())
 }
 
-/// Lista el historial de cambios de precio/costo.
+/// Lista el historial de cambios de precio/costo (filtra costos si falta `catalog.see_cost`).
 pub fn listar_historial_precios(
     conn: &Connection,
+    actor: &ContextoSesion,
     producto_id: Option<i64>,
     limite: i64,
 ) -> Result<Vec<HistorialPrecioItem>, ErrorMostrador> {
+    let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
     let lim = limite.clamp(1, 500);
     let mut stmt = conn.prepare(
         "SELECT id, fecha, sku, producto_nombre, campo, valor_anterior_centavos,
                 valor_nuevo_centavos, origen, motivo, usuario_nombre
          FROM historial_precios
          WHERE (?1 IS NULL OR producto_id = ?1)
-         ORDER BY id DESC LIMIT ?2",
+           AND (?2 = 1 OR campo <> 'costo')
+         ORDER BY id DESC LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![producto_id, lim], |r| {
+    let rows = stmt.query_map(params![producto_id, i64::from(ver_costos), lim], |r| {
         Ok(HistorialPrecioItem {
             id: r.get(0)?,
             fecha: r.get(1)?,
@@ -278,7 +299,7 @@ pub fn listar_promociones(conn: &Connection) -> Result<Vec<Promocion>, ErrorMost
     Ok(out)
 }
 
-/// Crea o actualiza una promoción.
+/// Crea o actualiza una promoción validando tipo, JSON de reglas y rango de fechas (`BE-36`).
 pub fn guardar_promocion(
     conn: &Connection,
     entrada: &Promocion,
@@ -289,6 +310,34 @@ pub fn guardar_promocion(
             "El nombre de la promoción es obligatorio.".to_string(),
         ));
     }
+    let tipo = entrada.tipo.trim();
+    if !matches!(tipo, "nxm" | "descuento_pct" | "precio_fijo" | "combo") {
+        return Err(ErrorMostrador::Validacion(
+            "Tipo de promoción inválido (use nxm, descuento_pct, precio_fijo o combo).".to_string(),
+        ));
+    }
+    serde_json::from_str::<serde_json::Value>(&entrada.reglas_json).map_err(|e| {
+        ErrorMostrador::Validacion(format!(
+            "Las reglas de la promoción no son JSON válido: {e}"
+        ))
+    })?;
+    let desde = entrada.desde.trim();
+    let hasta = entrada.hasta.trim();
+    if !desde.is_empty() && parsear_fecha_prefijo(desde).is_none() {
+        return Err(ErrorMostrador::Validacion(
+            "Fecha 'desde' inválida (use YYYY-MM-DD).".to_string(),
+        ));
+    }
+    if !hasta.is_empty() && parsear_fecha_prefijo(hasta).is_none() {
+        return Err(ErrorMostrador::Validacion(
+            "Fecha 'hasta' inválida (use YYYY-MM-DD).".to_string(),
+        ));
+    }
+    if !desde.is_empty() && !hasta.is_empty() && desde > hasta {
+        return Err(ErrorMostrador::Validacion(
+            "La fecha 'desde' no puede ser posterior a 'hasta'.".to_string(),
+        ));
+    }
     let id = if entrada.id > 0 {
         conn.execute(
             "UPDATE promociones
@@ -296,10 +345,10 @@ pub fn guardar_promocion(
              WHERE id = ?7",
             params![
                 nombre,
-                entrada.tipo.trim(),
+                tipo,
                 entrada.reglas_json,
-                entrada.desde.trim(),
-                entrada.hasta.trim(),
+                desde,
+                hasta,
                 i64::from(entrada.activa),
                 entrada.id,
             ],
@@ -311,10 +360,10 @@ pub fn guardar_promocion(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 nombre,
-                entrada.tipo.trim(),
+                tipo,
                 entrada.reglas_json,
-                entrada.desde.trim(),
-                entrada.hasta.trim(),
+                desde,
+                hasta,
                 i64::from(entrada.activa),
             ],
         )?;
@@ -323,10 +372,10 @@ pub fn guardar_promocion(
     Ok(Promocion {
         id,
         nombre: nombre.to_string(),
-        tipo: entrada.tipo.trim().to_string(),
+        tipo: tipo.to_string(),
         reglas_json: entrada.reglas_json.clone(),
-        desde: entrada.desde.trim().to_string(),
-        hasta: entrada.hasta.trim().to_string(),
+        desde: desde.to_string(),
+        hasta: hasta.to_string(),
         activa: entrada.activa,
     })
 }

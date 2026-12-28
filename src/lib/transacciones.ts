@@ -1,10 +1,8 @@
 /**
- * Cliente tipado IPC para el core transaccional de Fase 2.
+ * Cliente tipado IPC para el core transaccional de ventas, caja, clientes y presupuestos.
  */
 
-import { invoke } from "@tauri-apps/api/core";
-import { obtenerTokenSesion } from "./seguridad";
-import { enEntornoTauri } from "./tauri";
+import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 
 export interface MedioPago {
   id: number;
@@ -48,6 +46,7 @@ export interface ProductoPos {
 export interface LineaCarrito {
   linea_id: string;
   producto_id: number | null;
+  variante_id?: number | null;
   sku: string;
   nombre: string;
   variante: string;
@@ -55,7 +54,7 @@ export interface LineaCarrito {
   cantidad_milli: number;
   precio_unit_centavos: number;
   precio_orig_centavos: number;
-  costo_unit_centavos: number;
+  costo_unit_centavos: number | null;
   alicuota_iva_bps: number;
   nota: string;
 }
@@ -97,7 +96,7 @@ export interface VentaItemDetalle {
   cantidad_milli: number;
   devuelto_milli: number;
   precio_unit_centavos: number;
-  costo_unit_centavos: number;
+  costo_unit_centavos: number | null;
   alicuota_iva_bps: number;
   total_linea_centavos: number;
   nota: string;
@@ -157,7 +156,7 @@ export interface DevolucionResumen {
   medio_pago_codigo: string;
   medio_pago_nombre: string;
   reembolso_centavos: number;
-  costo_centavos: number;
+  costo_centavos: number | null;
   iva_centavos: number;
   repone_stock: boolean;
   total_milli: number;
@@ -168,7 +167,7 @@ export interface TotalPorMedio {
   medio_codigo: string;
   medio_nombre: string;
   impacta_caja_fisica: boolean;
-  monto_centavos: number;
+  monto_centavos: number | null;
 }
 
 export interface MovimientoCaja {
@@ -177,7 +176,7 @@ export interface MovimientoCaja {
   fecha: string;
   tipo: string;
   concepto: string;
-  monto_centavos: number;
+  monto_centavos: number | null;
   referencia_tipo: string;
   referencia_id: number | null;
   anulado: boolean;
@@ -200,10 +199,10 @@ export interface TurnoCaja {
     cantidad_ventas: number;
     cantidad_anuladas: number;
     por_medio: TotalPorMedio[];
-    ventas_efectivo_centavos: number;
-    ingresos_centavos: number;
-    cobros_fiado_centavos: number;
-    egresos_centavos: number;
+    ventas_efectivo_centavos: number | null;
+    ingresos_centavos: number | null;
+    cobros_fiado_centavos: number | null;
+    egresos_centavos: number | null;
     esperado_visible_centavos: number | null;
   };
   movimientos: MovimientoCaja[];
@@ -221,6 +220,7 @@ export interface ClienteResumen {
   saldo_centavos: number;
   limite_centavos: number;
   activo: boolean;
+  anonimizado?: boolean;
 }
 
 export interface MovimientoCliente {
@@ -238,6 +238,13 @@ export interface MovimientoCliente {
 export interface LibroCliente {
   cliente: ClienteResumen;
   movimientos: MovimientoCliente[];
+}
+
+export interface ExportacionDatosCliente {
+  cliente: ClienteResumen;
+  movimientos: MovimientoCliente[];
+  ventas_resumen: VentaResumen[];
+  exportado_en: string;
 }
 
 export interface PresupuestoResumen {
@@ -305,17 +312,22 @@ const DENOMS_PREVIEW: DenominacionEfectivo[] = [
 
 export async function listarMediosPago(soloActivos = true): Promise<MedioPago[]> {
   if (!enEntornoTauri()) return MEDIOS_PREVIEW;
-  return invoke<MedioPago[]>("listar_medios_pago", { soloActivos });
+  return invocarSeguro<MedioPago[]>("listar_medios_pago", {
+    soloActivos,
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function listarDenominacionesEfectivo(): Promise<DenominacionEfectivo[]> {
   if (!enEntornoTauri()) return DENOMS_PREVIEW;
-  return invoke<DenominacionEfectivo[]>("listar_denominaciones_efectivo");
+  return invocarSeguro<DenominacionEfectivo[]>("listar_denominaciones_efectivo", {
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function listarProductosPos(busqueda?: string, limite = 60): Promise<ProductoPos[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<ProductoPos[]>("listar_productos_pos", {
+  return invocarSeguro<ProductoPos[]>("listar_productos_pos", {
     token: obtenerTokenSesion(),
     busqueda: busqueda ?? null,
     limite,
@@ -325,27 +337,40 @@ export async function listarProductosPos(busqueda?: string, limite = 60): Promis
 export async function obtenerCarritoYEsperas(claveSesion = "caja-1"): Promise<CarritoYEsperas> {
   if (!enEntornoTauri()) {
     return {
-      activo: { lineas: [], descuento_bps: 0, cliente_id: null, nota: "", presupuesto_origen_id: null },
+      activo: {
+        lineas: [],
+        descuento_bps: 0,
+        cliente_id: null,
+        nota: "",
+        presupuesto_origen_id: null,
+      },
       esperas: [],
     };
   }
-  return invoke<CarritoYEsperas>("obtener_carrito_y_esperas", {
+  return invocarSeguro<CarritoYEsperas>("obtener_carrito_y_esperas", {
     token: obtenerTokenSesion(),
     claveSesion,
   });
 }
 
-export async function guardarCarritoActivo(estado: EstadoCarrito, claveSesion = "caja-1"): Promise<void> {
+export async function guardarCarritoActivo(
+  estado: EstadoCarrito,
+  claveSesion = "caja-1",
+): Promise<void> {
   if (!enEntornoTauri()) return;
-  await invoke("guardar_carrito_activo", {
+  await invocarSeguro("guardar_carrito_activo", {
     token: obtenerTokenSesion(),
     claveSesion,
     estado,
   });
 }
 
-export async function aparcarCarrito(etiqueta: string, estado: EstadoCarrito, claveSesion = "caja-1"): Promise<CarritoYEsperas> {
-  return invoke<CarritoYEsperas>("aparcar_carrito", {
+export async function aparcarCarrito(
+  etiqueta: string,
+  estado: EstadoCarrito,
+  claveSesion = "caja-1",
+): Promise<CarritoYEsperas> {
+  return invocarSeguro<CarritoYEsperas>("aparcar_carrito", {
     token: obtenerTokenSesion(),
     claveSesion,
     etiqueta,
@@ -353,8 +378,11 @@ export async function aparcarCarrito(etiqueta: string, estado: EstadoCarrito, cl
   });
 }
 
-export async function retomarCarrito(esperaId: number, claveSesion = "caja-1"): Promise<CarritoYEsperas> {
-  return invoke<CarritoYEsperas>("retomar_carrito", {
+export async function retomarCarrito(
+  esperaId: number,
+  claveSesion = "caja-1",
+): Promise<CarritoYEsperas> {
+  return invocarSeguro<CarritoYEsperas>("retomar_carrito", {
     token: obtenerTokenSesion(),
     claveSesion,
     esperaId,
@@ -364,48 +392,52 @@ export async function retomarCarrito(esperaId: number, claveSesion = "caja-1"): 
 export async function confirmarVenta(entrada: {
   items: Array<{
     producto_id: number | null;
+    variante_id?: number | null;
     sku: string;
     nombre: string;
     variante: string;
     unidad: string;
     cantidad_milli: number;
     precio_unit_centavos: number;
-    costo_unit_centavos: number;
+    costo_unit_centavos: number | null;
     alicuota_iva_bps: number;
     nota: string;
   }>;
   pagos: EntradaPagoVenta[];
   descuento_bps: number;
   cliente_id: number | null;
+  lista_precio_id?: number | null;
   abonado_centavos: number;
   nota: string;
   presupuesto_origen_id: number | null;
   clave_sesion_carrito: string;
-  autorizado_por_supervisor: boolean;
+  token_autorizacion?: string | null;
 }): Promise<VentaDetalle> {
-  return invoke<VentaDetalle>("confirmar_venta", {
+  return invocarSeguro<VentaDetalle>("confirmar_venta", {
     token: obtenerTokenSesion(),
     entrada,
   });
 }
 
-export async function listarVentas(filtro: { estado?: string; q?: string } = {}): Promise<VentaResumen[]> {
+export async function listarVentas(
+  filtro: { estado?: string; q?: string } = {},
+): Promise<VentaResumen[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<VentaResumen[]>("listar_ventas", {
+  return invocarSeguro<VentaResumen[]>("listar_ventas", {
     token: obtenerTokenSesion(),
     filtro,
   });
 }
 
 export async function obtenerVentaDetalle(ventaId: number): Promise<VentaDetalle> {
-  return invoke<VentaDetalle>("obtener_venta_detalle", {
+  return invocarSeguro<VentaDetalle>("obtener_venta_detalle", {
     token: obtenerTokenSesion(),
     ventaId,
   });
 }
 
 export async function anularVenta(ventaId: number, motivo: string): Promise<VentaDetalle> {
-  return invoke<VentaDetalle>("anular_venta", {
+  return invocarSeguro<VentaDetalle>("anular_venta", {
     token: obtenerTokenSesion(),
     ventaId,
     motivo,
@@ -419,7 +451,7 @@ export async function registrarDevolucion(entrada: {
   repone_stock: boolean;
   motivo: string;
 }): Promise<DevolucionResumen> {
-  return invoke<DevolucionResumen>("registrar_devolucion", {
+  return invocarSeguro<DevolucionResumen>("registrar_devolucion", {
     token: obtenerTokenSesion(),
     entrada,
   });
@@ -427,7 +459,7 @@ export async function registrarDevolucion(entrada: {
 
 export async function listarDevoluciones(): Promise<DevolucionResumen[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<DevolucionResumen[]>("listar_devoluciones", {
+  return invocarSeguro<DevolucionResumen[]>("listar_devoluciones", {
     token: obtenerTokenSesion(),
     limite: 50,
   });
@@ -435,11 +467,13 @@ export async function listarDevoluciones(): Promise<DevolucionResumen[]> {
 
 export async function obtenerTurnoActivo(): Promise<TurnoCaja | null> {
   if (!enEntornoTauri()) return null;
-  return invoke<TurnoCaja | null>("obtener_turno_activo", { token: obtenerTokenSesion() });
+  return invocarSeguro<TurnoCaja | null>("obtener_turno_activo", {
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function abrirTurno(fondoInicialCentavos: number, nota: string): Promise<TurnoCaja> {
-  return invoke<TurnoCaja>("abrir_turno", {
+  return invocarSeguro<TurnoCaja>("abrir_turno", {
     token: obtenerTokenSesion(),
     entrada: { fondo_inicial_centavos: fondoInicialCentavos, nota },
   });
@@ -450,14 +484,14 @@ export async function registrarMovimientoCaja(
   concepto: string,
   montoCentavos: number,
 ): Promise<TurnoCaja> {
-  return invoke<TurnoCaja>("registrar_movimiento_caja", {
+  return invocarSeguro<TurnoCaja>("registrar_movimiento_caja", {
     token: obtenerTokenSesion(),
     entrada: { tipo, concepto, monto_centavos: montoCentavos },
   });
 }
 
 export async function anularMovimientoCaja(movimientoId: number): Promise<TurnoCaja> {
-  return invoke<TurnoCaja>("anular_movimiento_caja", {
+  return invocarSeguro<TurnoCaja>("anular_movimiento_caja", {
     token: obtenerTokenSesion(),
     movimientoId,
   });
@@ -468,7 +502,7 @@ export async function cerrarTurno(entrada: {
   denominaciones: Array<{ valor_centavos: number; cantidad: number }>;
   nota_cierre: string;
 }): Promise<TurnoCaja> {
-  return invoke<TurnoCaja>("cerrar_turno", {
+  return invocarSeguro<TurnoCaja>("cerrar_turno", {
     token: obtenerTokenSesion(),
     entrada,
   });
@@ -476,12 +510,18 @@ export async function cerrarTurno(entrada: {
 
 export async function listarTurnos(): Promise<TurnoCaja[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<TurnoCaja[]>("listar_turnos", { token: obtenerTokenSesion(), limite: 20 });
+  return invocarSeguro<TurnoCaja[]>("listar_turnos", {
+    token: obtenerTokenSesion(),
+    limite: 20,
+  });
 }
 
-export async function listarClientes(busqueda?: string, soloConDeuda = false): Promise<ClienteResumen[]> {
+export async function listarClientes(
+  busqueda?: string,
+  soloConDeuda = false,
+): Promise<ClienteResumen[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<ClienteResumen[]>("listar_clientes", {
+  return invocarSeguro<ClienteResumen[]>("listar_clientes", {
     token: obtenerTokenSesion(),
     busqueda: busqueda ?? null,
     soloConDeuda,
@@ -499,14 +539,14 @@ export async function guardarCliente(entrada: {
   nota: string;
   limite_centavos: number;
 }): Promise<ClienteResumen> {
-  return invoke<ClienteResumen>("guardar_cliente", {
+  return invocarSeguro<ClienteResumen>("guardar_cliente", {
     token: obtenerTokenSesion(),
     entrada,
   });
 }
 
 export async function obtenerLibroCliente(clienteId: number): Promise<LibroCliente> {
-  return invoke<LibroCliente>("obtener_libro_cliente", {
+  return invocarSeguro<LibroCliente>("obtener_libro_cliente", {
     token: obtenerTokenSesion(),
     clienteId,
   });
@@ -519,22 +559,40 @@ export async function registrarPagoCliente(entrada: {
   tipo: "cobro" | "sena";
   nota: string;
 }): Promise<LibroCliente> {
-  return invoke<LibroCliente>("registrar_pago_cliente", {
+  return invocarSeguro<LibroCliente>("registrar_pago_cliente", {
     token: obtenerTokenSesion(),
     entrada,
   });
 }
 
 export async function anularPagoCliente(movimientoId: number): Promise<LibroCliente> {
-  return invoke<LibroCliente>("anular_pago_cliente", {
+  return invocarSeguro<LibroCliente>("anular_pago_cliente", {
     token: obtenerTokenSesion(),
     movimientoId,
   });
 }
 
+export async function exportarDatosCliente(clienteId: number): Promise<ExportacionDatosCliente> {
+  return invocarSeguro<ExportacionDatosCliente>("exportar_datos_cliente", {
+    token: obtenerTokenSesion(),
+    clienteId,
+  });
+}
+
+export async function anonimizarCliente(
+  clienteId: number,
+  motivo: string,
+): Promise<ClienteResumen> {
+  return invocarSeguro<ClienteResumen>("anonimizar_cliente", {
+    token: obtenerTokenSesion(),
+    clienteId,
+    motivo,
+  });
+}
+
 export async function listarPresupuestos(estado?: string): Promise<PresupuestoResumen[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<PresupuestoResumen[]>("listar_presupuestos", {
+  return invocarSeguro<PresupuestoResumen[]>("listar_presupuestos", {
     token: obtenerTokenSesion(),
     estado: estado ?? null,
   });
@@ -546,6 +604,7 @@ export async function guardarPresupuesto(entrada: {
   cliente_id: number | null;
   descuento_bps: number;
   nota: string;
+  token_autorizacion?: string | null;
   items: Array<{
     producto_id: number | null;
     sku: string;
@@ -554,19 +613,19 @@ export async function guardarPresupuesto(entrada: {
     unidad: string;
     cantidad_milli: number;
     precio_unit_centavos: number;
-    costo_unit_centavos: number;
+    costo_unit_centavos: number | null;
     total_linea_centavos: number;
   }>;
 }): Promise<void> {
-  await invoke("guardar_presupuesto", { token: obtenerTokenSesion(), entrada });
+  await invocarSeguro("guardar_presupuesto", { token: obtenerTokenSesion(), entrada });
 }
 
 export async function reabrirPresupuesto(presupuestoId: number): Promise<void> {
-  await invoke("reabrir_presupuesto", { token: obtenerTokenSesion(), presupuestoId });
+  await invocarSeguro("reabrir_presupuesto", { token: obtenerTokenSesion(), presupuestoId });
 }
 
 export async function eliminarPresupuesto(presupuestoId: number): Promise<void> {
-  await invoke("eliminar_presupuesto", { token: obtenerTokenSesion(), presupuestoId });
+  await invocarSeguro("eliminar_presupuesto", { token: obtenerTokenSesion(), presupuestoId });
 }
 
 export async function prepararConversionPresupuesto(
@@ -574,7 +633,7 @@ export async function prepararConversionPresupuesto(
   refrescarPrecios: boolean,
   forzarVencido: boolean,
 ): Promise<EstadoCarrito> {
-  return invoke<EstadoCarrito>("preparar_conversion_presupuesto", {
+  return invocarSeguro<EstadoCarrito>("preparar_conversion_presupuesto", {
     token: obtenerTokenSesion(),
     presupuestoId,
     refrescarPrecios,

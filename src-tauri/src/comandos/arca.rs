@@ -39,14 +39,14 @@ pub fn cargar_credencial_arca(
     contenido_pem: String,
 ) -> Result<ConfigArca, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
-    let dir = BaseDatos::resolver_dir_datos();
     let es_clave = tipo.eq_ignore_ascii_case("clave");
     let nombre = if es_clave {
         "arca_privada.key"
     } else {
         "arca_cert.pem"
     };
-    let ruta = certificados::guardar_credencial_pem(&dir, nombre, &contenido_pem, es_clave)?;
+    let ruta =
+        certificados::guardar_credencial_pem(bd.dir_datos(), nombre, &contenido_pem, es_clave)?;
     let col = if es_clave {
         "ruta_clave_privada_pem"
     } else {

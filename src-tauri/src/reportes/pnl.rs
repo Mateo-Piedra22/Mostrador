@@ -1,6 +1,6 @@
 //! Reporte unificado de Resultados (P&L real), ranking ABC y alertas de inventario.
 
-use chrono::{Duration, Local};
+use chrono::Duration;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
@@ -115,8 +115,16 @@ fn calcular_bps(numerador: i64, denominador: i64) -> i64 {
     if denominador <= 0 {
         return 0;
     }
-    let val = (i128::from(numerador) * 10_000) / i128::from(denominador);
-    i64::try_from(val).unwrap_or(0)
+    let neg = numerador < 0;
+    let num = i128::from(numerador.unsigned_abs()) * 10_000;
+    let den = i128::from(denominador);
+    let res = (num + den / 2) / den;
+    let val = i64::try_from(res).unwrap_or(0);
+    if neg {
+        -val
+    } else {
+        val
+    }
 }
 
 /// Genera el reporte P&L real y métricas operativas para `[desde, hasta]`.
@@ -125,7 +133,7 @@ pub fn generar_reporte_pnl(
     desde: &str,
     hasta: &str,
 ) -> Result<ReportePnl, ErrorMostrador> {
-    let hoy = Local::now().date_naive();
+    let hoy = crate::core::fecha::hoy_ar_naive();
     let d_ini = if desde.trim().is_empty() {
         hoy.format("%Y-%m-01").to_string()
     } else {
@@ -156,6 +164,7 @@ pub fn generar_reporte_pnl(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
 
+    // Excluye compras, pagos a proveedores y retiros de socio/caja fuerte (BE-26).
     let gastos_operativos_centavos: i64 = conn.query_row(
         "SELECT COALESCE(SUM(ABS(monto_centavos)), 0)
          FROM movimientos_caja
@@ -171,22 +180,43 @@ pub fn generar_reporte_pnl(
     let utilidad_bruta_centavos = ventas_netas_centavos - cmv_neto_centavos;
     let resultado_neto_centavos = utilidad_bruta_centavos - gastos_operativos_centavos;
     let ticket_promedio_centavos = if cantidad_ventas > 0 {
-        ventas_brutas_centavos / cantidad_ventas
+        let den = i128::from(cantidad_ventas);
+        let num = i128::from(ventas_brutas_centavos.unsigned_abs());
+        let res = (num + den / 2) / den;
+        let mag = i64::try_from(res).unwrap_or(0);
+        if ventas_brutas_centavos < 0 {
+            -mag
+        } else {
+            mag
+        }
     } else {
         0
     };
     let margen_bruto_bps = calcular_bps(utilidad_bruta_centavos, ventas_netas_centavos);
     let margen_neto_bps = calcular_bps(resultado_neto_centavos, ventas_netas_centavos);
 
-    let (inventario_costo_centavos, inventario_venta_centavos): (i64, i64) = conn.query_row(
-        "SELECT
-            COALESCE(SUM((MAX(stock_milli, 0) * costo_centavos + 500) / 1000), 0),
-            COALESCE(SUM((MAX(stock_milli, 0) * precio_centavos + 500) / 1000), 0)
+    // Valorización en Rust con i128 half-up para evitar INTEGER overflow en SQLite (BE-26).
+    let mut stmt_inv = conn.prepare(
+        "SELECT stock_milli, costo_centavos, precio_centavos
          FROM productos
-         WHERE activo = 1 AND controla_stock = 1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+         WHERE activo = 1 AND controla_stock = 1 AND stock_milli > 0",
     )?;
+    let filas_inv = stmt_inv.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut inv_costo_i128 = 0_i128;
+    let mut inv_venta_i128 = 0_i128;
+    for f in filas_inv {
+        let (stk, costo, precio) = f?;
+        inv_costo_i128 += (i128::from(stk) * i128::from(costo.max(0)) + 500) / 1000;
+        inv_venta_i128 += (i128::from(stk) * i128::from(precio.max(0)) + 500) / 1000;
+    }
+    let inventario_costo_centavos = i64::try_from(inv_costo_i128).unwrap_or(i64::MAX);
+    let inventario_venta_centavos = i64::try_from(inv_venta_i128).unwrap_or(i64::MAX);
 
     let mut stmt_mp = conn.prepare(
         "SELECT vp.medio_pago_codigo, COUNT(*), COALESCE(SUM(vp.monto_centavos), 0)
@@ -205,6 +235,16 @@ pub fn generar_reporte_pnl(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+
+    // Total real sin LIMIT para no distorsionar clasificación ABC (BE-26).
+    let total_abc: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(vi.total_linea_centavos), 0)
+         FROM venta_items vi
+         JOIN ventas v ON v.id = vi.venta_id
+         WHERE v.anulada = 0 AND v.fecha >= ?1 AND v.fecha <= ?2",
+        params![ini_ts, fin_ts],
+        |r| r.get(0),
+    )?;
 
     let mut stmt_abc = conn.prepare(
         "SELECT vi.sku, vi.nombre, COALESCE(SUM(vi.cantidad_milli), 0), COALESCE(SUM(vi.total_linea_centavos), 0)
@@ -226,7 +266,6 @@ pub fn generar_reporte_pnl(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let total_abc: i64 = crudos.iter().map(|(_, _, _, f)| *f).sum();
     let mut acum = 0_i64;
     let mut ranking_abc = Vec::with_capacity(crudos.len());
     for (sku, nombre, cant, fact) in crudos {
@@ -274,7 +313,8 @@ pub fn generar_reporte_pnl(
         "SELECT p.sku, p.nombre, l.lote, l.vence_el, l.cantidad_milli
          FROM producto_lotes l
          JOIN productos p ON p.id = l.producto_id
-         WHERE p.activo = 1 AND l.cantidad_milli > 0 AND l.vence_el <= ?1
+         WHERE p.activo = 1 AND l.cantidad_milli > 0
+           AND TRIM(l.vence_el) <> '' AND l.vence_el <= ?1
          ORDER BY l.vence_el ASC
          LIMIT 50",
     )?;

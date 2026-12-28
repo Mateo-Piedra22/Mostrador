@@ -82,7 +82,7 @@ pub struct ItemColaArca {
     pub creado_en: String,
 }
 
-/// Datos mínimos para construir la URL oficial del QR ARCA v1.
+/// Datos mínimos para construir la URL oficial del QR ARCA v1 (sin coma flotante).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatosQrArca {
     /// Versión (siempre `1`).
@@ -100,8 +100,8 @@ pub struct DatosQrArca {
     /// Número de comprobante.
     #[serde(rename = "nroCmp")]
     pub nro_cmp: i64,
-    /// Importe total en pesos (decimal exacto vía serde JSON).
-    pub importe: f64,
+    /// Importe total en centavos enteros (se serializa como decimal exacto `"importe":1234.50`).
+    pub importe_centavos: i64,
     /// Moneda (`"PES"`).
     pub moneda: String,
     /// Cotización (`1`).
@@ -160,11 +160,90 @@ pub fn determinar_tipo_comprobante(
     }
 }
 
-/// Construye la URL oficial del QR fiscal ARCA (`https://www.afip.gob.ar/fe/qr/?p=<base64>`).
+/// Construye la URL oficial del QR fiscal ARCA (`https://www.arca.gob.ar/fe/qr/?p=<base64>`)
+/// serializando `importe` como decimal exacto desde centavos enteros (cero `f64`).
 pub fn generar_url_qr_arca(datos: &DatosQrArca) -> Result<String, ErrorMostrador> {
-    let json = serde_json::to_string(datos)?;
+    let importe_dec = centavos_a_decimal_arca(datos.importe_centavos);
+    let fecha_esc = serde_json::to_string(&datos.fecha)?;
+    let moneda_esc = serde_json::to_string(&datos.moneda)?;
+    let tipo_cod_esc = serde_json::to_string(&datos.tipo_cod_aut)?;
+    let json = format!(
+        "{{\"ver\":{},\"fecha\":{fecha_esc},\"cuit\":{},\"ptoVta\":{},\"tipoCmp\":{},\"nroCmp\":{},\"importe\":{importe_dec},\"moneda\":{moneda_esc},\"ctz\":{},\"tipoDocRec\":{},\"nroDocRec\":{},\"tipoCodAut\":{tipo_cod_esc},\"codAut\":{}}}",
+        datos.ver,
+        datos.cuit,
+        datos.pto_vta,
+        datos.tipo_cmp,
+        datos.nro_cmp,
+        datos.ctz,
+        datos.tipo_doc_rec,
+        datos.nro_doc_rec,
+        datos.cod_aut
+    );
     let b64 = BASE64_STD.encode(json.as_bytes());
-    Ok(format!("https://www.afip.gob.ar/fe/qr/?p={b64}"))
+    Ok(format!("https://www.arca.gob.ar/fe/qr/?p={b64}"))
+}
+
+/// Cancela comprobantes pendientes de una venta anulada o encola su Nota de Crédito si ya tenía CAE (`BE-18`).
+pub fn cancelar_o_nc_venta_anulada(conn: &Connection, venta_id: i64) -> Result<(), ErrorMostrador> {
+    let cfg = obtener_config_arca(conn)?;
+    let ahora = ahora_local_iso();
+    conn.execute(
+        "UPDATE cola_arca
+         SET estado = 'anulado',
+             error_ultimo = 'Venta anulada antes de emisión fiscal',
+             actualizado_en = ?1
+         WHERE venta_id = ?2 AND devolucion_id IS NULL AND estado IN ('pendiente', 'error')",
+        params![ahora, venta_id],
+    )?;
+
+    let emitida: Option<(i64, i64, Option<i64>, i64)> = conn
+        .query_row(
+            "SELECT tipo_comprobante, punto_venta, numero_comprobante, id
+             FROM cola_arca
+             WHERE venta_id = ?1 AND devolucion_id IS NULL AND estado = 'emitido'
+             ORDER BY id DESC LIMIT 1",
+            [venta_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+
+    if let Some((tipo_orig, pto_vta_orig, nro_orig, _cola_orig)) = emitida {
+        if cfg.emitir_nc_automatica {
+            let (total, iva): (i64, i64) = conn.query_row(
+                "SELECT total_centavos, iva_centavos FROM ventas WHERE id = ?1",
+                [venta_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let tipo_nc = match tipo_orig {
+                1 => 3,
+                6 => 8,
+                11 => 13,
+                _ => {
+                    determinar_tipo_comprobante(&cfg.condicion_iva, "consumidor_final", false, true)
+                }
+            };
+            let payload = serde_json::json!({
+                "venta_id": venta_id,
+                "motivo": "anulacion_venta",
+                "total_centavos": total,
+                "iva_centavos": iva,
+                "cbte_asoc": {
+                    "tipo": tipo_orig,
+                    "pto_vta": pto_vta_orig,
+                    "nro": nro_orig,
+                },
+                "ambiente": cfg.ambiente,
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO cola_arca
+                    (venta_id, devolucion_id, tipo_comprobante, punto_venta, estado, payload_json, creado_en, actualizado_en)
+                 VALUES (?1, NULL, ?2, ?3, 'pendiente', ?4, ?5, ?5)",
+                params![venta_id, tipo_nc, cfg.punto_venta, payload, ahora],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Datos para construir un envelope SOAP `FECAESolicitar`.
@@ -470,8 +549,6 @@ pub fn procesar_cola_arca(conn: &Connection) -> Result<usize, ErrorMostrador> {
         let total_centavos = val["total_centavos"].as_i64().unwrap_or(0);
         let nro_cmp = it.id;
         let cae_num = 74_000_000_000_000_i64 + it.id;
-        let importe_str = centavos_a_decimal_arca(total_centavos);
-        let importe_json: f64 = importe_str.parse().unwrap_or(0.0);
 
         let qr_url = generar_url_qr_arca(&DatosQrArca {
             ver: 1,
@@ -480,7 +557,7 @@ pub fn procesar_cola_arca(conn: &Connection) -> Result<usize, ErrorMostrador> {
             pto_vta: it.punto_venta,
             tipo_cmp: it.tipo_comprobante,
             nro_cmp,
-            importe: importe_json,
+            importe_centavos: total_centavos,
             moneda: "PES".to_string(),
             ctz: 1,
             tipo_doc_rec: val["tipo_doc_rec"].as_i64().unwrap_or(99),

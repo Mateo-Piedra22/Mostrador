@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ShieldCheck, X } from "lucide-react";
-import { autorizarSupervisor, type AutorizacionSupervisor } from "../lib/seguridad";
+import { extraerMensajeError } from "../lib/ipc";
+import {
+  autorizarSupervisor,
+  listarSupervisoresAutorizacion,
+  type AutorizacionSupervisor,
+  type SupervisorDisponible,
+} from "../lib/seguridad";
 import { validarPin } from "../lib/validacion";
 
 interface Props {
@@ -12,16 +18,26 @@ interface Props {
   onCerrar: () => void;
 }
 
-/** Diálogo modal nativo para autorizar acciones sensibles con PIN de supervisor sin cerrar sesión. */
+/**
+ * Diálogo modal nativo para autorizar acciones sensibles con PIN de supervisor
+ * sin cerrar sesión, emitiendo un `token_autorizacion` de un solo uso.
+ */
 export function ModalSupervisor({
   abierto,
   permiso,
   titulo = "Autorización de supervisor",
-  descripcion = "Ingresá el PIN de un supervisor o administrador para continuar sin cambiar de sesión.",
+  descripcion = "Seleccioná un supervisor o administrador e ingresá su PIN para continuar sin cambiar de sesión.",
   onAutorizado,
   onCerrar,
 }: Props) {
   const refDialog = useRef<HTMLDialogElement>(null);
+  const idTitulo = useId();
+  const idSupervisor = useId();
+  const idPin = useId();
+  const idMotivo = useId();
+  const [supervisores, setSupervisores] = useState<SupervisorDisponible[]>([]);
+  const [usuarioSupervisor, setUsuarioSupervisor] = useState("");
+  const [cargandoSup, setCargandoSup] = useState(false);
   const [pin, setPin] = useState("");
   const [motivo, setMotivo] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -34,30 +50,54 @@ export function ModalSupervisor({
       setPin("");
       setMotivo("");
       setError(null);
+      setCargandoSup(true);
       dlg.showModal();
+      let activo = true;
+      void listarSupervisoresAutorizacion(permiso)
+        .then((lista) => {
+          if (!activo) return;
+          setSupervisores(lista);
+          setUsuarioSupervisor(lista[0]?.nombre ?? "");
+          if (lista.length === 0) {
+            setError("No hay supervisores con PIN configurado para otorgar este permiso.");
+          }
+        })
+        .catch((err) => {
+          if (!activo) return;
+          setSupervisores([]);
+          setUsuarioSupervisor("");
+          setError(extraerMensajeError(err, "No se pudo consultar la lista de supervisores."));
+        })
+        .finally(() => {
+          if (activo) setCargandoSup(false);
+        });
+      return () => {
+        activo = false;
+      };
     } else if (!abierto && dlg.open) {
       dlg.close();
     }
-  }, [abierto]);
+    return undefined;
+  }, [abierto, permiso]);
 
   async function manejarSubmit(ev: FormEvent) {
     ev.preventDefault();
     setError(null);
+    if (!usuarioSupervisor.trim()) {
+      setError("Seleccioná el usuario supervisor que autoriza la operación.");
+      return;
+    }
     if (!validarPin(pin)) {
       setError("El PIN debe tener entre 4 y 12 dígitos.");
       return;
     }
     setVerificando(true);
     try {
-      const res = await autorizarSupervisor(null, pin, permiso, motivo);
+      const res = await autorizarSupervisor(usuarioSupervisor.trim(), pin, permiso, motivo.trim());
       setPin("");
       onAutorizado(res);
     } catch (err) {
-      const msg =
-        err && typeof err === "object" && "mensaje" in err
-          ? String((err as { mensaje: unknown }).mensaje)
-          : "Autorización denegada.";
-      setError(msg);
+      setError(extraerMensajeError(err, "Autorización denegada."));
     } finally {
       setVerificando(false);
     }
@@ -67,19 +107,25 @@ export function ModalSupervisor({
     <dialog
       ref={refDialog}
       className="modal"
-      aria-labelledby="titulo-modal-supervisor"
+      aria-labelledby={idTitulo}
+      onClose={() => {
+        if (refDialog.current) {
+          refDialog.current.returnValue = "";
+        }
+      }}
       onCancel={(e) => {
         e.preventDefault();
-        onCerrar();
+        if (!verificando) onCerrar();
       }}
     >
       <div className="modal-head">
-        <h2 id="titulo-modal-supervisor">{titulo}</h2>
+        <h2 id={idTitulo}>{titulo}</h2>
         <button
           type="button"
           className="btn btn-sm"
           aria-label="Cerrar autorización"
           onClick={onCerrar}
+          disabled={verificando}
         >
           <X size={16} aria-hidden="true" />
         </button>
@@ -95,9 +141,39 @@ export function ModalSupervisor({
             </div>
           )}
           <div className="campo">
-            <label htmlFor="sup-pin">PIN de supervisor</label>
+            <label htmlFor={idSupervisor}>Supervisor</label>
+            {supervisores.length > 0 ? (
+              <select
+                id={idSupervisor}
+                value={usuarioSupervisor}
+                onChange={(e) => setUsuarioSupervisor(e.target.value)}
+                disabled={cargandoSup || verificando}
+                required
+              >
+                {supervisores.map((s) => (
+                  <option key={s.id} value={s.nombre}>
+                    {s.nombre}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id={idSupervisor}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={usuarioSupervisor}
+                onChange={(e) => setUsuarioSupervisor(e.target.value)}
+                placeholder={cargandoSup ? "Cargando…" : "Usuario supervisor"}
+                disabled={cargandoSup || verificando}
+                required
+              />
+            )}
+          </div>
+          <div className="campo">
+            <label htmlFor={idPin}>PIN de supervisor</label>
             <input
-              id="sup-pin"
+              id={idPin}
               type="password"
               inputMode="numeric"
               minLength={4}
@@ -110,11 +186,12 @@ export function ModalSupervisor({
             />
           </div>
           <div className="campo">
-            <label htmlFor="sup-motivo">Motivo (opcional, queda auditado)</label>
+            <label htmlFor={idMotivo}>Motivo (opcional, queda auditado)</label>
             <input
-              id="sup-motivo"
+              id={idMotivo}
               type="text"
               maxLength={120}
+              autoComplete="off"
               value={motivo}
               onChange={(e) => setMotivo(e.target.value)}
               placeholder="Ej.: descuento especial aprobado"
@@ -125,7 +202,11 @@ export function ModalSupervisor({
           <button type="button" className="btn" onClick={onCerrar} disabled={verificando}>
             Cancelar
           </button>
-          <button type="submit" className="btn btn-primario" disabled={verificando}>
+          <button
+            type="submit"
+            className="btn btn-primario"
+            disabled={verificando || cargandoSup}
+          >
             <ShieldCheck size={16} aria-hidden="true" />
             <span>{verificando ? "Verificando…" : "Autorizar"}</span>
           </button>

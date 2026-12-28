@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { formatearCentavosEs } from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 import {
   eliminarPresupuesto,
   guardarCarritoActivo,
@@ -13,14 +15,23 @@ interface Props {
   onCargadoEnPos: () => void;
 }
 
-/** Listado de presupuestos con vencimiento real, reapertura y conversión segura al POS. */
+/** Listado de presupuestos con vencimiento real, reapertura, confirmación y carga al POS. */
 export function PanelPresupuestos({ onCargadoEnPos }: Props) {
   const [lista, setLista] = useState<PresupuestoResumen[]>([]);
   const [filtro, setFiltro] = useState("");
+  const [aBorrar, setABorrar] = useState<PresupuestoResumen | null>(null);
+  const [procesando, setProcesando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
-    setLista(await listarPresupuestos(filtro || undefined));
+    try {
+      setLista(await listarPresupuestos(filtro || undefined));
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar la lista de presupuestos."),
+      });
+    }
   }, [filtro]);
 
   useEffect(() => {
@@ -33,11 +44,41 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
       await guardarCarritoActivo(carrito);
       onCargadoEnPos();
     } catch (err) {
-      const msg =
-        err && typeof err === "object" && "mensaje" in err
-          ? String((err as { mensaje: unknown }).mensaje)
-          : "No se pudo cargar el presupuesto.";
-      setAviso({ tipo: "err", texto: msg });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar el presupuesto."),
+      });
+    }
+  }
+
+  async function manejarReabrir(id: number) {
+    try {
+      await reabrirPresupuesto(id);
+      await cargar();
+      setAviso({ tipo: "ok", texto: `Presupuesto #${id} reabierto.` });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo reabrir el presupuesto."),
+      });
+    }
+  }
+
+  async function confirmarBorrar() {
+    if (!aBorrar) return;
+    setProcesando(true);
+    try {
+      await eliminarPresupuesto(aBorrar.id);
+      setABorrar(null);
+      await cargar();
+      setAviso({ tipo: "ok", texto: "Presupuesto eliminado." });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo eliminar el presupuesto."),
+      });
+    } finally {
+      setProcesando(false);
     }
   }
 
@@ -68,7 +109,7 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
       </div>
 
       <section className="card">
-        <div className="table-wrap">
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de presupuestos">
           <table className="data">
             <thead>
               <tr>
@@ -93,7 +134,7 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
                   <tr key={p.id}>
                     <td className="mono">#{p.id}</td>
                     <td className="mono">{p.fecha}</td>
-                    <td>{p.cliente_nombre}</td>
+                    <td dir="auto">{p.cliente_nombre}</td>
                     <td>
                       {p.dias_restantes === null
                         ? "—"
@@ -104,7 +145,15 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
                             : `Vencido hace ${Math.abs(p.dias_restantes)} días`}
                     </td>
                     <td className="mono">{formatearCentavosEs(p.total_centavos)}</td>
-                    <td>{p.vencido ? "Vencido" : p.estado}</td>
+                    <td>
+                      <span
+                        className={`chip ${p.vencido ? "warn" : p.estado === "convertido" ? "ok" : "info"}`}
+                      >
+                        {p.vencido
+                          ? "Vencido"
+                          : p.estado.charAt(0).toUpperCase() + p.estado.slice(1)}
+                      </span>
+                    </td>
                     <td className="acciones-fila">
                       {p.estado === "abierto" ? (
                         <button
@@ -118,10 +167,7 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={async () => {
-                            await reabrirPresupuesto(p.id);
-                            await cargar();
-                          }}
+                          onClick={() => void manejarReabrir(p.id)}
                         >
                           Reabrir
                         </button>
@@ -129,10 +175,8 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={async () => {
-                          await eliminarPresupuesto(p.id);
-                          await cargar();
-                        }}
+                        disabled={p.estado === "convertido"}
+                        onClick={() => setABorrar(p)}
                       >
                         Borrar
                       </button>
@@ -144,6 +188,20 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
           </table>
         </div>
       </section>
+
+      <DialogoConfirmacion
+        abierto={aBorrar !== null}
+        titulo={aBorrar ? `Borrar presupuesto #${aBorrar.id}` : "Borrar presupuesto"}
+        descripcion={
+          aBorrar
+            ? `Se eliminará definitivamente el presupuesto de ${aBorrar.cliente_nombre} por ${formatearCentavosEs(aBorrar.total_centavos)}.`
+            : ""
+        }
+        etiquetaConfirmar="Borrar presupuesto"
+        procesando={procesando}
+        onConfirmar={() => void confirmarBorrar()}
+        onCancelar={() => setABorrar(null)}
+      />
     </div>
   );
 }

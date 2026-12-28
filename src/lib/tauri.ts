@@ -1,8 +1,10 @@
 /**
- * Capa tipada de comunicación IPC con el backend Rust (Tauri v2).
+ * Capa tipada de comunicación IPC con el backend Rust (Tauri v2) para sistema, rubros y actualizaciones.
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
+
+export { enEntornoTauri };
 
 export interface ModulosRubro {
   rubro_activo: string;
@@ -19,16 +21,17 @@ export interface ModulosRubro {
 export interface EstadoSistema {
   version_app: string;
   version_esquema: number;
-  ruta_bd: string;
+  ruta_bd: string | null;
   modo_journal: string;
-  integridad_ok: boolean;
-  total_productos: number;
-  total_categorias: number;
-  total_clientes: number;
-  total_ventas: number;
-  total_medios_pago: number;
-  total_alicuotas_iva: number;
+  integridad_ok: boolean | null;
+  total_productos: number | null;
+  total_categorias: number | null;
+  total_clientes: number | null;
+  total_ventas: number | null;
+  total_medios_pago: number | null;
+  total_alicuotas_iva: number | null;
   modulos: ModulosRubro;
+  en_vista_previa?: boolean;
 }
 
 export interface ResumenMigracionLegacy {
@@ -53,25 +56,21 @@ export interface EstadoActualizacion {
   mensaje: string;
 }
 
-/** Detecta si la app corre dentro del runtime nativo de Tauri v2. */
-export function enEntornoTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 export async function obtenerEstadoSistema(): Promise<EstadoSistema> {
   if (!enEntornoTauri()) {
     return {
       version_app: "0.4.0",
-      version_esquema: 1,
-      ruta_bd: "Vista previa web (sin runtime Tauri)",
-      modo_journal: "wal",
-      integridad_ok: true,
-      total_productos: 0,
-      total_categorias: 1,
-      total_clientes: 0,
-      total_ventas: 0,
-      total_medios_pago: 6,
-      total_alicuotas_iva: 6,
+      version_esquema: 0,
+      ruta_bd: null,
+      modo_journal: "preview",
+      integridad_ok: null,
+      total_productos: null,
+      total_categorias: null,
+      total_clientes: null,
+      total_ventas: null,
+      total_medios_pago: null,
+      total_alicuotas_iva: null,
+      en_vista_previa: true,
       modulos: {
         rubro_activo: "general",
         mod_variantes: false,
@@ -85,7 +84,11 @@ export async function obtenerEstadoSistema(): Promise<EstadoSistema> {
       },
     };
   }
-  return invoke<EstadoSistema>("obtener_estado_sistema");
+  return invocarSeguro<EstadoSistema>(
+    "obtener_estado_sistema",
+    { token: obtenerTokenSesion() },
+    { silenciarSesionInvalida: true },
+  );
 }
 
 export async function obtenerPresetRubro(rubro: string): Promise<ModulosRubro> {
@@ -111,28 +114,28 @@ export async function obtenerPresetRubro(rubro: string): Promise<ModulosRubro> {
       mod_arca_fiscal: false,
     };
   }
-  return invoke<ModulosRubro>("obtener_preset_rubro", { rubro });
+  return invocarSeguro<ModulosRubro>("obtener_preset_rubro", { rubro });
 }
 
 export async function actualizarModulosRubro(modulos: ModulosRubro): Promise<ModulosRubro> {
   if (!enEntornoTauri()) {
     return modulos;
   }
-  const token =
-    typeof window !== "undefined" ? window.sessionStorage.getItem("mostrador_token_sesion") : null;
-  return invoke<ModulosRubro>("actualizar_modulos_rubro", { token, modulos });
+  return invocarSeguro<ModulosRubro>("actualizar_modulos_rubro", {
+    token: obtenerTokenSesion(),
+    modulos,
+  });
 }
 
 export async function migrarDesdeLegacyJson(rawJson: string): Promise<ResumenMigracionLegacy> {
-  const token =
-    typeof window !== "undefined" ? window.sessionStorage.getItem("mostrador_token_sesion") : null;
-  return invoke<ResumenMigracionLegacy>("migrar_desde_legacy_json", { token, rawJson });
+  return invocarSeguro<ResumenMigracionLegacy>("migrar_desde_legacy_json", {
+    token: obtenerTokenSesion(),
+    rawJson,
+  });
 }
 
 export async function crearRespaldoManual(): Promise<string> {
-  const token =
-    typeof window !== "undefined" ? window.sessionStorage.getItem("mostrador_token_sesion") : null;
-  return invoke<string>("crear_respaldo_manual", { token });
+  return invocarSeguro<string>("crear_respaldo_manual", { token: obtenerTokenSesion() });
 }
 
 export async function verificarActualizacion(): Promise<EstadoActualizacion> {
@@ -146,9 +149,13 @@ export async function verificarActualizacion(): Promise<EstadoActualizacion> {
       mensaje: "Verificación de actualizaciones disponible en la aplicación de escritorio.",
     };
   }
-  return invoke<EstadoActualizacion>("verificar_actualizacion");
+  return invocarSeguro<EstadoActualizacion>("verificar_actualizacion", {
+    token: obtenerTokenSesion(),
+  });
 }
 
 export async function instalarActualizacion(): Promise<string> {
-  return invoke<string>("instalar_actualizacion");
+  return invocarSeguro<string>("instalar_actualizacion", {
+    token: obtenerTokenSesion(),
+  });
 }

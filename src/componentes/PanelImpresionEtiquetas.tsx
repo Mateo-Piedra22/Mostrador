@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Barcode, Printer } from "lucide-react";
+import { parsearEnteroNoNegativo } from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 import {
   abrirCajonDinero,
-  generarEtiquetaSvg,
+  generarEtiquetaGeometria,
   guardarConfigImpresora,
   imprimirTicketPrueba,
   obtenerConfigImpresora,
   type ConfigImpresora,
+  type GeometriaEtiqueta,
 } from "../lib/reportes_impresion";
 
 export function PanelImpresionEtiquetas() {
@@ -25,15 +28,18 @@ export function PanelImpresionEtiquetas() {
   const [tituloEtiq, setTituloEtiq] = useState("Producto de ejemplo");
   const [precioEtiq, setPrecioEtiq] = useState("$ 1.500,00");
   const [copiasEtiq, setCopiasEtiq] = useState(4);
-  const [svg, setSvg] = useState("");
+  const [geometria, setGeometria] = useState<GeometriaEtiqueta | null>(null);
   const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
     try {
       const actual = await obtenerConfigImpresora();
       setCfg(actual);
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudo leer la configuración de impresora." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo leer la configuración de impresora."),
+      });
     }
   }, []);
 
@@ -48,10 +54,10 @@ export function PanelImpresionEtiquetas() {
       const saved = await guardarConfigImpresora(cfg);
       setCfg(saved);
       setMensaje({ tipo: "ok", texto: "Configuración térmica guardada." });
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "No se pudo guardar la impresora.",
+        texto: extraerMensajeError(err, "No se pudo guardar la impresora."),
       });
     }
   }
@@ -61,10 +67,10 @@ export function PanelImpresionEtiquetas() {
     try {
       const res = await imprimirTicketPrueba();
       setMensaje({ tipo: "ok", texto: res });
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "Error enviando ticket de prueba.",
+        texto: extraerMensajeError(err, "Error enviando ticket de prueba."),
       });
     }
   }
@@ -74,10 +80,10 @@ export function PanelImpresionEtiquetas() {
     try {
       const res = await abrirCajonDinero();
       setMensaje({ tipo: "ok", texto: res });
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "Error abriendo cajón de dinero.",
+        texto: extraerMensajeError(err, "Error abriendo cajón de dinero."),
       });
     }
   }
@@ -86,12 +92,13 @@ export function PanelImpresionEtiquetas() {
     ev.preventDefault();
     setMensaje(null);
     try {
-      const s = await generarEtiquetaSvg(formato, codigo);
-      setSvg(s);
-    } catch (e) {
+      const geo = await generarEtiquetaGeometria(formato, codigo);
+      setGeometria(geo);
+    } catch (err) {
+      setGeometria(null);
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "No se pudo generar el código de barras.",
+        texto: extraerMensajeError(err, "No se pudo generar el código de barras."),
       });
     }
   }
@@ -140,7 +147,9 @@ export function PanelImpresionEtiquetas() {
           <select
             aria-label="Ancho de papel"
             value={cfg.ancho_mm}
-            onChange={(e) => setCfg({ ...cfg, ancho_mm: Number(e.target.value) })}
+            onChange={(e) =>
+              setCfg({ ...cfg, ancho_mm: parsearEnteroNoNegativo(e.target.value, 80) ?? 80 })
+            }
           >
             <option value={80}>80 mm (48 cols)</option>
             <option value={58}>58 mm (32 cols)</option>
@@ -150,6 +159,8 @@ export function PanelImpresionEtiquetas() {
               <input
                 type="text"
                 placeholder="IP impresora"
+                aria-label="IP de impresora TCP"
+                spellCheck={false}
                 value={cfg.host_tcp}
                 onChange={(e) => setCfg({ ...cfg, host_tcp: e.target.value })}
               />
@@ -157,8 +168,14 @@ export function PanelImpresionEtiquetas() {
                 type="number"
                 min={1}
                 max={65535}
+                aria-label="Puerto TCP"
                 value={cfg.puerto_tcp}
-                onChange={(e) => setCfg({ ...cfg, puerto_tcp: Number(e.target.value) })}
+                onChange={(e) =>
+                  setCfg({
+                    ...cfg,
+                    puerto_tcp: parsearEnteroNoNegativo(e.target.value, 65535) ?? 9100,
+                  })
+                }
               />
             </>
           )}
@@ -166,6 +183,7 @@ export function PanelImpresionEtiquetas() {
             <input
               type="text"
               placeholder="Nombre en Windows"
+              aria-label="Nombre de impresora en Windows"
               value={cfg.nombre_spooler}
               onChange={(e) => setCfg({ ...cfg, nombre_spooler: e.target.value })}
             />
@@ -204,6 +222,7 @@ export function PanelImpresionEtiquetas() {
 
         <form className="acciones-fila no-print" onSubmit={(e) => void manejarGenerarEtiqueta(e)}>
           <select
+            aria-label="Formato de código de barras"
             value={formato}
             onChange={(e) => setFormato(e.target.value as "ean13" | "code128")}
           >
@@ -213,6 +232,8 @@ export function PanelImpresionEtiquetas() {
           <input
             type="text"
             placeholder="Código"
+            aria-label="Código a codificar"
+            spellCheck={false}
             value={codigo}
             onChange={(e) => setCodigo(e.target.value)}
             required
@@ -220,12 +241,14 @@ export function PanelImpresionEtiquetas() {
           <input
             type="text"
             placeholder="Título etiqueta"
+            aria-label="Título de la etiqueta"
             value={tituloEtiq}
             onChange={(e) => setTituloEtiq(e.target.value)}
           />
           <input
             type="text"
             placeholder="Precio visible"
+            aria-label="Precio visible en la etiqueta"
             value={precioEtiq}
             onChange={(e) => setPrecioEtiq(e.target.value)}
           />
@@ -233,21 +256,54 @@ export function PanelImpresionEtiquetas() {
             type="number"
             min={1}
             max={40}
+            aria-label="Cantidad de copias"
             value={copiasEtiq}
-            onChange={(e) => setCopiasEtiq(Number(e.target.value))}
+            onChange={(e) =>
+              setCopiasEtiq(Math.max(1, parsearEnteroNoNegativo(e.target.value, 40) ?? 1))
+            }
           />
           <button type="submit" className="btn btn-primario">
             Generar vista previa
           </button>
         </form>
 
-        {svg && (
+        {geometria && (
           <div className="etiquetas-grid" style={{ marginTop: 16 }}>
             {Array.from({ length: Math.max(1, Math.min(40, copiasEtiq)) }).map((_, idx) => (
               <div key={idx} className="etiqueta-card">
-                <strong>{tituloEtiq}</strong>
+                <strong dir="auto">{tituloEtiq}</strong>
                 <span>{precioEtiq}</span>
-                <div dangerouslySetInnerHTML={{ __html: svg }} />
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox={`0 0 ${geometria.width} ${geometria.height}`}
+                  width={geometria.width}
+                  height={geometria.height}
+                  role="img"
+                  aria-label={geometria.aria_label}
+                >
+                  <rect width={geometria.width} height={geometria.height} fill="#ffffff" />
+                  <g fill="#000000">
+                    {geometria.bars.map((barra, bIdx) => (
+                      <rect
+                        key={bIdx}
+                        x={barra.x}
+                        y={barra.y}
+                        width={barra.width}
+                        height={barra.height}
+                      />
+                    ))}
+                  </g>
+                  <text
+                    x={geometria.text_x}
+                    y={geometria.text_y}
+                    fontFamily="monospace"
+                    fontSize={geometria.font_size}
+                    textAnchor="middle"
+                    fill="#000000"
+                  >
+                    {geometria.text}
+                  </text>
+                </svg>
               </div>
             ))}
           </div>

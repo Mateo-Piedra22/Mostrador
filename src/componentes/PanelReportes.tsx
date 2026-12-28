@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { BarChart3, HardDriveDownload, Printer } from "lucide-react";
-import { formatearCentavosEs } from "../lib/dinero";
+import {
+  formatearBpsEs,
+  formatearCentavosEs,
+  formatearEnteroEs,
+  formatearMilesimasEs,
+  formatearTamanoBytesEs,
+  hoyArgentinaYmd,
+  inicioMesArgentinaYmd,
+  parsearEnteroNoNegativo,
+  pluralEs,
+} from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 import {
   crearRespaldoComprimido,
   generarReportePnl,
@@ -13,10 +24,8 @@ import {
 } from "../lib/reportes_impresion";
 
 export function PanelReportes() {
-  const hoy = new Date().toISOString().slice(0, 10);
-  const inicioMes = `${hoy.slice(0, 7)}-01`;
-  const [desde, setDesde] = useState(inicioMes);
-  const [hasta, setHasta] = useState(hoy);
+  const [desde, setDesde] = useState(() => inicioMesArgentinaYmd());
+  const [hasta, setHasta] = useState(() => hoyArgentinaYmd());
   const [reporte, setReporte] = useState<ReportePnl | null>(null);
   const [respaldos, setRespaldos] = useState<ArchivoRespaldo[]>([]);
   const [cfgRespaldo, setCfgRespaldo] = useState<ConfigRespaldo>({
@@ -38,8 +47,11 @@ export function PanelReportes() {
       setReporte(rep);
       setCfgRespaldo(cfg);
       setRespaldos(lst);
-    } catch {
-      setMensaje({ tipo: "err", texto: "No se pudo generar el reporte P&L." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo generar el reporte P&L."),
+      });
     }
   }, [desde, hasta]);
 
@@ -51,24 +63,31 @@ export function PanelReportes() {
     setMensaje(null);
     try {
       const arch = await crearRespaldoComprimido();
-      setMensaje({ tipo: "ok", texto: `Respaldo creado: ${arch.nombre} (${arch.tamano_bytes} bytes).` });
+      setMensaje({
+        tipo: "ok",
+        texto: `Respaldo creado: ${arch.nombre} (${formatearTamanoBytesEs(arch.tamano_bytes)}).`,
+      });
       await cargar();
-    } catch (e) {
+    } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: e instanceof Error ? e.message : "No se pudo crear el respaldo.",
+        texto: extraerMensajeError(err, "No se pudo crear el respaldo."),
       });
     }
   }
 
   async function manejarGuardarCfgRespaldo(ev: FormEvent) {
     ev.preventDefault();
+    setMensaje(null);
     try {
       const saved = await guardarConfigRespaldo(cfgRespaldo);
       setCfgRespaldo(saved);
       setMensaje({ tipo: "ok", texto: "Configuración de respaldos guardada." });
-    } catch {
-      setMensaje({ tipo: "err", texto: "Error al guardar la configuración de respaldos." });
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "Error al guardar la configuración de respaldos."),
+      });
     }
   }
 
@@ -88,11 +107,11 @@ export function PanelReportes() {
       <section className="card no-print">
         <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
           <div className="acciones-fila">
-            <label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               Desde
               <input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} />
             </label>
-            <label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               Hasta
               <input type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} />
             </label>
@@ -113,7 +132,9 @@ export function PanelReportes() {
               <div className="metric-lbl">Ventas netas</div>
               <div className="metric-val">{formatearCentavosEs(reporte.ventas_netas_centavos)}</div>
               <div className="metric-sub">
-                {reporte.cantidad_ventas} tickets · Dev: {formatearCentavosEs(reporte.devoluciones_centavos)}
+                {formatearEnteroEs(reporte.cantidad_ventas)}{" "}
+                {pluralEs(reporte.cantidad_ventas, "ticket", "tickets")} · Dev:{" "}
+                {formatearCentavosEs(reporte.devoluciones_centavos)}
               </div>
             </div>
             <div className="metric-cell">
@@ -121,19 +142,28 @@ export function PanelReportes() {
               <div className="metric-val">{formatearCentavosEs(reporte.cmv_neto_centavos)}</div>
               <div className="metric-sub">
                 Utilidad bruta: {formatearCentavosEs(reporte.utilidad_bruta_centavos)} (
-                {(reporte.margen_bruto_bps / 100).toFixed(1)}%)
+                {formatearBpsEs(reporte.margen_bruto_bps, 1)})
               </div>
             </div>
             <div className="metric-cell">
               <div className="metric-lbl">Gastos operativos</div>
-              <div className="metric-val">{formatearCentavosEs(reporte.gastos_operativos_centavos)}</div>
+              <div className="metric-val">
+                {formatearCentavosEs(reporte.gastos_operativos_centavos)}
+              </div>
               <div className="metric-sub">Sin duplicar compras a proveedores</div>
             </div>
             <div className="metric-cell">
               <div className="metric-lbl">Resultado neto</div>
-              <div className="metric-val">{formatearCentavosEs(reporte.resultado_neto_centavos)}</div>
+              <div
+                className="metric-val"
+                style={
+                  reporte.resultado_neto_centavos < 0 ? { color: "var(--err-text)" } : undefined
+                }
+              >
+                {formatearCentavosEs(reporte.resultado_neto_centavos)}
+              </div>
               <div className="metric-sub">
-                Margen neto: {(reporte.margen_neto_bps / 100).toFixed(1)}%
+                Margen neto: {formatearBpsEs(reporte.margen_neto_bps, 1)}
               </div>
             </div>
           </section>
@@ -141,8 +171,8 @@ export function PanelReportes() {
           <div className="modulos-grid">
             <section className="card">
               <h2>Desglose por medio de pago</h2>
-              <div className="tabla-wrap">
-                <table>
+              <div className="table-wrap" tabIndex={0} role="region" aria-label="Medios de pago">
+                <table className="data">
                   <thead>
                     <tr>
                       <th>Medio</th>
@@ -154,8 +184,8 @@ export function PanelReportes() {
                     {reporte.medios_pago.map((m) => (
                       <tr key={m.medio_pago_codigo}>
                         <td>{m.medio_pago_codigo}</td>
-                        <td>{m.cantidad_pagos}</td>
-                        <td>{formatearCentavosEs(m.total_centavos)}</td>
+                        <td className="mono">{formatearEnteroEs(m.cantidad_pagos)}</td>
+                        <td className="mono">{formatearCentavosEs(m.total_centavos)}</td>
                       </tr>
                     ))}
                     {reporte.medios_pago.length === 0 && (
@@ -173,23 +203,28 @@ export function PanelReportes() {
             <section className="card">
               <h2>Valorización de inventario</h2>
               <p>
-                A costo: <strong>{formatearCentavosEs(reporte.inventario_costo_centavos)}</strong>
+                A costo:{" "}
+                <strong className="mono">
+                  {formatearCentavosEs(reporte.inventario_costo_centavos)}
+                </strong>
               </p>
               <p>
                 A precio de venta:{" "}
-                <strong>{formatearCentavosEs(reporte.inventario_venta_centavos)}</strong>
+                <strong className="mono">
+                  {formatearCentavosEs(reporte.inventario_venta_centavos)}
+                </strong>
               </p>
               <p className="texto-suave">
-                Alertas stock bajo: {reporte.alertas_stock.length} · Lotes por vencer (30 d.):{" "}
-                {reporte.alertas_vencimiento.length}
+                Alertas stock bajo: {formatearEnteroEs(reporte.alertas_stock.length)} · Lotes por
+                vencer (30 d.): {formatearEnteroEs(reporte.alertas_vencimiento.length)}
               </p>
             </section>
           </div>
 
           <section className="card">
             <h2>Ranking ABC de productos</h2>
-            <div className="tabla-wrap">
-              <table>
+            <div className="table-wrap" tabIndex={0} role="region" aria-label="Ranking ABC">
+              <table className="data">
                 <thead>
                   <tr>
                     <th>Clase</th>
@@ -204,15 +239,17 @@ export function PanelReportes() {
                   {reporte.ranking_abc.map((r) => (
                     <tr key={r.sku}>
                       <td>
-                        <span className={`chip ${r.clase_abc === "A" ? "ok" : r.clase_abc === "B" ? "info" : ""}`}>
+                        <span
+                          className={`chip ${r.clase_abc === "A" ? "ok" : r.clase_abc === "B" ? "info" : ""}`}
+                        >
                           {r.clase_abc}
                         </span>
                       </td>
                       <td className="mono">{r.sku}</td>
-                      <td>{r.nombre}</td>
-                      <td>{(r.cantidad_milli / 1000).toFixed(3)}</td>
-                      <td>{formatearCentavosEs(r.facturacion_centavos)}</td>
-                      <td>{(r.participacion_bps / 100).toFixed(1)}%</td>
+                      <td dir="auto">{r.nombre}</td>
+                      <td className="mono">{formatearMilesimasEs(r.cantidad_milli)}</td>
+                      <td className="mono">{formatearCentavosEs(r.facturacion_centavos)}</td>
+                      <td className="mono">{formatearBpsEs(r.participacion_bps, 1)}</td>
                     </tr>
                   ))}
                   {reporte.ranking_abc.length === 0 && (
@@ -252,7 +289,7 @@ export function PanelReportes() {
             />{" "}
             Automático
           </label>
-          <label>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             Frecuencia (hs)
             <input
               type="number"
@@ -260,11 +297,14 @@ export function PanelReportes() {
               max={720}
               value={cfgRespaldo.frecuencia_horas}
               onChange={(e) =>
-                setCfgRespaldo({ ...cfgRespaldo, frecuencia_horas: Number(e.target.value) })
+                setCfgRespaldo({
+                  ...cfgRespaldo,
+                  frecuencia_horas: parsearEnteroNoNegativo(e.target.value, 720) ?? 24,
+                })
               }
             />
           </label>
-          <label>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             Retención máx.
             <input
               type="number"
@@ -272,7 +312,10 @@ export function PanelReportes() {
               max={200}
               value={cfgRespaldo.retencion_maxima}
               onChange={(e) =>
-                setCfgRespaldo({ ...cfgRespaldo, retencion_maxima: Number(e.target.value) })
+                setCfgRespaldo({
+                  ...cfgRespaldo,
+                  retencion_maxima: parsearEnteroNoNegativo(e.target.value, 200) ?? 15,
+                })
               }
             />
           </label>
@@ -291,8 +334,14 @@ export function PanelReportes() {
           </button>
         </form>
 
-        <div className="tabla-wrap" style={{ marginTop: 12 }}>
-          <table>
+        <div
+          className="table-wrap"
+          style={{ marginTop: 12 }}
+          tabIndex={0}
+          role="region"
+          aria-label="Respaldos locales"
+        >
+          <table className="data">
             <thead>
               <tr>
                 <th>Archivo</th>
@@ -304,8 +353,8 @@ export function PanelReportes() {
               {respaldos.map((b) => (
                 <tr key={b.nombre}>
                   <td className="mono">{b.nombre}</td>
-                  <td>{(b.tamano_bytes / 1024).toFixed(1)} KB</td>
-                  <td>{b.creado_en}</td>
+                  <td className="mono">{formatearTamanoBytesEs(b.tamano_bytes)}</td>
+                  <td className="mono">{b.creado_en}</td>
                 </tr>
               ))}
               {respaldos.length === 0 && (

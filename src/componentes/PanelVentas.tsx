@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { RotateCcw, XCircle } from "lucide-react";
+import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { useSesion } from "../lib/ContextoSesion";
 import { formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 import {
   anularVenta,
   listarDevoluciones,
@@ -14,8 +17,13 @@ import {
   type VentaResumen,
 } from "../lib/transacciones";
 
-/** Historial de ventas con anulación segura y devoluciones parciales prorrateadas. */
+/** Historial de ventas con anulación confirmada y devoluciones parciales prorrateadas. */
 export function PanelVentas() {
+  const { puede } = useSesion();
+  const puedeAnular = puede("sales.void");
+  const puedeDevolver = puede("sales.return");
+  const puedeVerCosto = puede("catalog.see_cost");
+
   const [ventas, setVentas] = useState<VentaResumen[]>([]);
   const [devoluciones, setDevoluciones] = useState<DevolucionResumen[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
@@ -24,17 +32,26 @@ export function PanelVentas() {
   const [medioDev, setMedioDev] = useState("efectivo");
   const [reponeStock, setReponeStock] = useState(true);
   const [motivoDev, setMotivoDev] = useState("");
+  const [ventaAAnular, setVentaAAnular] = useState<VentaDetalle | null>(null);
+  const [anulando, setAnulando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
-    const [vs, ds, mps] = await Promise.all([
-      listarVentas(),
-      listarDevoluciones(),
-      listarMediosPago(true),
-    ]);
-    setVentas(vs);
-    setDevoluciones(ds);
-    setMedios(mps);
+    try {
+      const [vs, ds, mps] = await Promise.all([
+        listarVentas(),
+        listarDevoluciones(),
+        listarMediosPago(true),
+      ]);
+      setVentas(vs);
+      setDevoluciones(ds);
+      setMedios(mps);
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar el historial de ventas."),
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -42,25 +59,35 @@ export function PanelVentas() {
   }, [cargar]);
 
   async function abrirDetalle(id: number) {
-    const det = await obtenerVentaDetalle(id);
-    setDetalle(det);
-    // Checkboxes desmarcados por defecto para evitar errores de carga
-    setSeleccion({});
-    setMotivoDev("");
+    try {
+      const det = await obtenerVentaDetalle(id);
+      setDetalle(det);
+      setSeleccion({});
+      setMotivoDev("");
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar el detalle de la venta."),
+      });
+    }
   }
 
-  async function manejarAnular(id: number) {
+  async function confirmarAnulacion(motivo: string) {
+    if (!ventaAAnular) return;
+    setAnulando(true);
     try {
-      const res = await anularVenta(id, "Anulada desde panel de ventas");
+      const res = await anularVenta(ventaAAnular.id, motivo || "Anulada desde panel de ventas");
       setDetalle(res);
+      setVentaAAnular(null);
       await cargar();
-      setAviso({ tipo: "ok", texto: `Venta #${id} anulada y stock restaurado.` });
+      setAviso({ tipo: "ok", texto: `Venta #${res.id} anulada y stock restaurado.` });
     } catch (err) {
-      const msg =
-        err && typeof err === "object" && "mensaje" in err
-          ? String((err as { mensaje: unknown }).mensaje)
-          : "No se pudo anular la venta.";
-      setAviso({ tipo: "err", texto: msg });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo anular la venta."),
+      });
+    } finally {
+      setAnulando(false);
     }
   }
 
@@ -72,6 +99,10 @@ export function PanelVentas() {
         venta_item_id: it.id,
         cantidad_milli: it.cantidad_milli - it.devuelto_milli,
       }));
+    if (items.length === 0) {
+      setAviso({ tipo: "err", texto: "Seleccioná al menos un producto para devolver." });
+      return;
+    }
     try {
       const dev = await registrarDevolucion({
         venta_id: detalle.id,
@@ -87,11 +118,10 @@ export function PanelVentas() {
         texto: `Devolución #${dev.id} registrada por ${formatearCentavosEs(dev.reembolso_centavos)}.`,
       });
     } catch (err) {
-      const msg =
-        err && typeof err === "object" && "mensaje" in err
-          ? String((err as { mensaje: unknown }).mensaje)
-          : "No se pudo registrar la devolución.";
-      setAviso({ tipo: "err", texto: msg });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo registrar la devolución."),
+      });
     }
   }
 
@@ -109,7 +139,7 @@ export function PanelVentas() {
       )}
 
       <section className="card" aria-label="Listado de ventas">
-        <div className="table-wrap">
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de ventas">
           <table className="data">
             <thead>
               <tr>
@@ -135,11 +165,15 @@ export function PanelVentas() {
                   <tr key={v.id}>
                     <td className="mono">#{v.id}</td>
                     <td className="mono">{v.fecha}</td>
-                    <td>{v.cliente_nombre}</td>
+                    <td dir="auto">{v.cliente_nombre}</td>
                     <td>{v.medios_resumen}</td>
                     <td className="mono">{formatearCentavosEs(v.total_centavos)}</td>
                     <td className="mono">{formatearCentavosEs(v.devuelto_centavos)}</td>
-                    <td>{v.anulada ? "Anulada" : "Válida"}</td>
+                    <td>
+                      <span className={`chip ${v.anulada ? "err" : "ok"}`}>
+                        {v.anulada ? "Anulada" : "Válida"}
+                      </span>
+                    </td>
                     <td>
                       <button
                         type="button"
@@ -160,12 +194,14 @@ export function PanelVentas() {
       {detalle && (
         <section className="card form-stack" aria-label={`Detalle de venta #${detalle.id}`}>
           <div className="card-head">
-            <h2>Ticket #{detalle.id} · {detalle.cliente_nombre}</h2>
-            {!detalle.anulada && (
+            <h2>
+              Ticket #{detalle.id} · {detalle.cliente_nombre}
+            </h2>
+            {!detalle.anulada && puedeAnular && (
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => void manejarAnular(detalle.id)}
+                onClick={() => setVentaAAnular(detalle)}
               >
                 <XCircle size={14} aria-hidden="true" />
                 <span>Anular venta</span>
@@ -173,7 +209,7 @@ export function PanelVentas() {
             )}
           </div>
 
-          <div className="table-wrap">
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Ítems de la venta">
             <table className="data">
               <thead>
                 <tr>
@@ -182,6 +218,7 @@ export function PanelVentas() {
                   <th>Vendido</th>
                   <th>Devuelto</th>
                   <th>Precio unit.</th>
+                  {puedeVerCosto && <th>Costo unit.</th>}
                 </tr>
               </thead>
               <tbody>
@@ -192,7 +229,7 @@ export function PanelVentas() {
                       <td>
                         <input
                           type="checkbox"
-                          disabled={disp <= 0 || detalle.anulada}
+                          disabled={disp <= 0 || detalle.anulada || !puedeDevolver}
                           checked={Boolean(seleccion[it.id])}
                           onChange={(e) =>
                             setSeleccion((prev) => ({ ...prev, [it.id]: e.target.checked }))
@@ -200,10 +237,17 @@ export function PanelVentas() {
                           aria-label={`Seleccionar ${it.nombre} para devolución`}
                         />
                       </td>
-                      <td>{it.nombre}</td>
+                      <td dir="auto">{it.nombre}</td>
                       <td className="mono">{formatearMilesimasEs(it.cantidad_milli)}</td>
                       <td className="mono">{formatearMilesimasEs(it.devuelto_milli)}</td>
                       <td className="mono">{formatearCentavosEs(it.precio_unit_centavos)}</td>
+                      {puedeVerCosto && (
+                        <td className="mono">
+                          {it.costo_unit_centavos === null
+                            ? "—"
+                            : formatearCentavosEs(it.costo_unit_centavos)}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -211,7 +255,7 @@ export function PanelVentas() {
             </table>
           </div>
 
-          {!detalle.anulada && (
+          {!detalle.anulada && puedeDevolver && (
             <div className="acciones-fila">
               <select
                 aria-label="Medio de reembolso"
@@ -227,6 +271,7 @@ export function PanelVentas() {
               <input
                 type="text"
                 placeholder="Motivo de devolución"
+                aria-label="Motivo de devolución"
                 value={motivoDev}
                 onChange={(e) => setMotivoDev(e.target.value)}
               />
@@ -255,7 +300,7 @@ export function PanelVentas() {
         <div className="card-head">
           <h2>Devoluciones recientes ({devoluciones.length})</h2>
         </div>
-        <div className="table-wrap">
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Historial de devoluciones">
           <table className="data">
             <thead>
               <tr>
@@ -292,6 +337,23 @@ export function PanelVentas() {
           </table>
         </div>
       </section>
+
+      <DialogoConfirmacion
+        abierto={ventaAAnular !== null}
+        titulo={ventaAAnular ? `Anular venta #${ventaAAnular.id}` : "Anular venta"}
+        descripcion={
+          ventaAAnular
+            ? `Se anulará el ticket por ${formatearCentavosEs(ventaAAnular.total_centavos)} y se restaurará el stock correspondiente.`
+            : ""
+        }
+        etiquetaConfirmar="Anular venta"
+        mostrarMotivo
+        motivoObligatorio
+        motivoPlaceholder="Ej.: error al registrar el medio de pago"
+        procesando={anulando}
+        onConfirmar={(motivo) => void confirmarAnulacion(motivo)}
+        onCancelar={() => setVentaAAnular(null)}
+      />
     </div>
   );
 }

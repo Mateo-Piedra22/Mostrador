@@ -36,8 +36,14 @@ pub fn validar_sku(raw: &str) -> Result<String, ErrorMostrador> {
     Ok(limpio)
 }
 
-/// Valida un CUIT o CUIL argentino mediante el algoritmo oficial Módulo 11 (ARCA/AFIP).
+/// Prefijos oficiales admitidos por ARCA/AFIP para CUIT/CUIL.
+const PREFIJOS_CUIT_VALIDOS: &[&str] =
+    &["20", "23", "24", "27", "30", "33", "34", "50", "51", "55"];
+
+/// Valida un CUIT o CUIL argentino mediante algoritmo Módulo 11 (ARCA/AFIP) y prefijos válidos.
 ///
+/// Rechaza prefijos inexistentes (ej. `00`) y el caso inválido `resto == 1` sobre `20/27/30`
+/// (en ARCA se reasigna al prefijo `23/33` con dígito `9` o `4`).
 /// Devuelve el CUIT normalizado en formato `XX-XXXXXXXX-X`.
 pub fn validar_cuit_argentino(raw: &str) -> Result<String, ErrorMostrador> {
     let digitos: String = raw.chars().filter(char::is_ascii_digit).collect();
@@ -46,13 +52,27 @@ pub fn validar_cuit_argentino(raw: &str) -> Result<String, ErrorMostrador> {
             "CUIT/CUIL inválido: debe contener exactamente 11 dígitos.".to_string(),
         ));
     }
+    let prefijo = &digitos[0..2];
+    if !PREFIJOS_CUIT_VALIDOS.contains(&prefijo) {
+        return Err(ErrorMostrador::Validacion(format!(
+            "CUIT/CUIL inválido: prefijo '{prefijo}' no reconocido por ARCA."
+        )));
+    }
     let pesos = [5_u32, 4, 3, 2, 7, 6, 5, 4, 3, 2];
     let nums: Vec<u32> = digitos.bytes().map(|b| u32::from(b - b'0')).collect();
     let suma: u32 = pesos.iter().zip(nums.iter()).map(|(p, n)| p * n).sum();
     let resto = suma % 11;
     let verificador = match resto {
         0 => 0,
-        1 => 9,
+        1 => {
+            if matches!(prefijo, "20" | "27" | "30") {
+                return Err(ErrorMostrador::Validacion(
+                    "CUIT/CUIL inválido: para resto 1 ARCA reasigna el prefijo a 23 o 33."
+                        .to_string(),
+                ));
+            }
+            9
+        }
         r => 11 - r,
     };
     if nums[10] != verificador {
@@ -68,6 +88,60 @@ pub fn validar_cuit_argentino(raw: &str) -> Result<String, ErrorMostrador> {
     ))
 }
 
+/// Valida un CBU (bancario) o CVU (billetera/PSP) argentino con doble dígito verificador BCRA.
+///
+/// Devuelve `("cbu" | "cvu", dígitos_22)`.
+pub fn validar_cbu_cvu(raw: &str) -> Result<(&'static str, String), ErrorMostrador> {
+    let digitos: String = raw.chars().filter(char::is_ascii_digit).collect();
+    if digitos.len() != 22 {
+        return Err(ErrorMostrador::Validacion(
+            "CBU/CVU inválido: debe contener exactamente 22 dígitos.".to_string(),
+        ));
+    }
+    let nums: Vec<u32> = digitos.bytes().map(|b| u32::from(b - b'0')).collect();
+    // Bloque 1: 7 dígitos + DV en posición 7 (ponderaciones 7,1,3,9,7,1,3)
+    let pesos_b1 = [7_u32, 1, 3, 9, 7, 1, 3];
+    let suma_b1: u32 = pesos_b1.iter().zip(&nums[0..7]).map(|(p, n)| p * n).sum();
+    let dv1 = (10 - (suma_b1 % 10)) % 10;
+    if nums[7] != dv1 {
+        return Err(ErrorMostrador::Validacion(
+            "CBU/CVU inválido: el primer dígito verificador no coincide.".to_string(),
+        ));
+    }
+    // Bloque 2: 13 dígitos + DV en posición 21 (ponderaciones 3,9,7,1,3,9,7,1,3,9,7,1,3)
+    let pesos_b2 = [3_u32, 9, 7, 1, 3, 9, 7, 1, 3, 9, 7, 1, 3];
+    let suma_b2: u32 = pesos_b2.iter().zip(&nums[8..21]).map(|(p, n)| p * n).sum();
+    let dv2 = (10 - (suma_b2 % 10)) % 10;
+    if nums[21] != dv2 {
+        return Err(ErrorMostrador::Validacion(
+            "CBU/CVU inválido: el segundo dígito verificador no coincide.".to_string(),
+        ));
+    }
+    let tipo = if digitos.starts_with("000") {
+        "cvu"
+    } else {
+        "cbu"
+    };
+    Ok((tipo, digitos))
+}
+
+/// Valida un DNI argentino (7 u 8 dígitos numéricos, admite puntos separadores).
+pub fn validar_dni_argentino(raw: &str) -> Result<String, ErrorMostrador> {
+    let limpio = raw.trim();
+    if limpio.is_empty() || !limpio.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Err(ErrorMostrador::Validacion(
+            "DNI inválido: ingresá solo dígitos (entre 7 y 8).".to_string(),
+        ));
+    }
+    let digitos: String = limpio.chars().filter(char::is_ascii_digit).collect();
+    if !(7..=8).contains(&digitos.len()) {
+        return Err(ErrorMostrador::Validacion(
+            "DNI inválido: debe contener 7 u 8 dígitos.".to_string(),
+        ));
+    }
+    Ok(digitos)
+}
+
 /// Valida un código de barras EAN-13 verificando longitud exacta y dígito verificador GS1.
 pub fn validar_ean13(raw: &str) -> Result<String, ErrorMostrador> {
     let limpio = raw.trim();
@@ -80,12 +154,35 @@ pub fn validar_ean13(raw: &str) -> Result<String, ErrorMostrador> {
     let suma: u32 = nums[..12]
         .iter()
         .enumerate()
-        .map(|(i, n)| if i % 2 == 0 { *n } else { *n * 3 })
+        .map(|(i, n)| if i.is_multiple_of(2) { *n } else { *n * 3 })
         .sum();
     let verificador = (10 - (suma % 10)) % 10;
     if nums[12] != verificador {
         return Err(ErrorMostrador::Validacion(
             "EAN-13 inválido: el dígito verificador no coincide.".to_string(),
+        ));
+    }
+    Ok(limpio.to_string())
+}
+
+/// Valida un código de barras EAN-8 verificando longitud exacta y dígito verificador GS1.
+pub fn validar_ean8(raw: &str) -> Result<String, ErrorMostrador> {
+    let limpio = raw.trim();
+    if limpio.len() != 8 || !limpio.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ErrorMostrador::Validacion(
+            "EAN-8 inválido: debe contener exactamente 8 dígitos numéricos.".to_string(),
+        ));
+    }
+    let nums: Vec<u32> = limpio.bytes().map(|b| u32::from(b - b'0')).collect();
+    let suma: u32 = nums[..7]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| if i.is_multiple_of(2) { *n * 3 } else { *n })
+        .sum();
+    let verificador = (10 - (suma % 10)) % 10;
+    if nums[7] != verificador {
+        return Err(ErrorMostrador::Validacion(
+            "EAN-8 inválido: el dígito verificador no coincide.".to_string(),
         ));
     }
     Ok(limpio.to_string())
@@ -206,5 +303,88 @@ mod tests {
         assert_eq!(validar_pin("1234").unwrap(), "1234");
         assert!(validar_pin("123").is_err());
         assert!(validar_pin("12ab").is_err());
+    }
+
+    #[test]
+    fn cumple_vectores_paridad_ssot_validacion() {
+        let raw = include_str!("../../../fixtures/vectores_paridad.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let v = &doc["validacion"];
+
+        for caso in v["validar_cuit_argentino"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            let got = validar_cuit_argentino(ent).ok();
+            assert_eq!(
+                got.as_deref(),
+                caso["esperado"].as_str(),
+                "validar_cuit_argentino({ent})"
+            );
+        }
+        for caso in v["validar_cbu_cvu"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            let got = validar_cbu_cvu(ent).ok().map(|(t, _)| t);
+            assert_eq!(
+                got,
+                caso["esperado_tipo"].as_str(),
+                "validar_cbu_cvu({ent})"
+            );
+        }
+        for caso in v["validar_dni_argentino"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            let got = validar_dni_argentino(ent).ok();
+            assert_eq!(
+                got.as_deref(),
+                caso["esperado"].as_str(),
+                "validar_dni_argentino({ent})"
+            );
+        }
+        for caso in v["validar_ean13"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            assert_eq!(
+                validar_ean13(ent).is_ok(),
+                caso["esperado"].as_bool().unwrap(),
+                "validar_ean13({ent})"
+            );
+        }
+        for caso in v["validar_ean8"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            assert_eq!(
+                validar_ean8(ent).is_ok(),
+                caso["esperado"].as_bool().unwrap(),
+                "validar_ean8({ent})"
+            );
+        }
+        for caso in v["validar_telefono"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            assert_eq!(
+                validar_telefono(ent).is_ok(),
+                caso["esperado"].as_bool().unwrap(),
+                "validar_telefono({ent})"
+            );
+        }
+        for caso in v["validar_email"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            assert_eq!(
+                validar_email(ent).is_ok(),
+                caso["esperado"].as_bool().unwrap(),
+                "validar_email({ent})"
+            );
+        }
+        for caso in v["validar_sku"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            assert_eq!(
+                validar_sku(ent).is_ok(),
+                caso["esperado"].as_bool().unwrap(),
+                "validar_sku({ent})"
+            );
+        }
+        for caso in v["validar_pin"].as_array().unwrap() {
+            let ent = caso["entrada"].as_str().unwrap();
+            assert_eq!(
+                validar_pin(ent).is_ok(),
+                caso["esperado"].as_bool().unwrap(),
+                "validar_pin({ent})"
+            );
+        }
     }
 }

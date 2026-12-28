@@ -314,7 +314,9 @@ pub fn enviar_spooler_windows(nombre_impresora: &str, bytes: &[u8]) -> Result<()
         "El envío por Windows Print Spooler solo está disponible en Windows.".to_string(),
     ));
 
-    let _ = std::fs::remove_file(&ruta_tmp);
+    if let Err(err) = std::fs::remove_file(&ruta_tmp) {
+        eprintln!("No se pudo eliminar archivo temporal ESC/POS: {err}");
+    }
     res
 }
 

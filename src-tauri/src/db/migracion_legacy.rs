@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::core::fecha::ahora_local_iso;
 use crate::error::ErrorMostrador;
@@ -275,6 +276,23 @@ pub fn migrar_json_legacy(
     raw_json: &str,
 ) -> Result<ResumenMigracionLegacy, ErrorMostrador> {
     let limpio = raw_json.trim_start_matches('\u{feff}');
+    let mut hasher = Sha256::new();
+    hasher.update(limpio.as_bytes());
+    let hash_hex = hex::encode(hasher.finalize());
+
+    let ya_importado: Option<String> = conn
+        .query_row(
+            "SELECT importada_en FROM importaciones_legacy WHERE hash_sha256 = ?1",
+            [&hash_hex],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(fecha_previa) = ya_importado {
+        return Err(ErrorMostrador::Migracion(format!(
+            "Este respaldo legacy ya fue importado anteriormente ({fecha_previa}). Se omite para evitar duplicar clientes, turnos y ventas."
+        )));
+    }
+
     let legacy: LegacyStore = serde_json::from_str(limpio)
         .map_err(|e| ErrorMostrador::Migracion(format!("No se pudo leer el JSON heredado: {e}")))?;
     if legacy.schema_version > 7 {
@@ -348,9 +366,12 @@ pub fn migrar_json_legacy(
         if nom.is_empty() {
             continue;
         }
+        let sort_order = i64::try_from(cat.sort_order).map_err(|_| {
+            ErrorMostrador::Migracion(format!("Orden inválido en categoría '{nom}'."))
+        })?;
         tx.execute(
             "INSERT OR IGNORE INTO categorias (nombre, color, orden, activa) VALUES (?1, ?2, ?3, ?4)",
-            params![nom, cat.color.trim(), cat.sort_order as i64, i64::from(cat.active)],
+            params![nom, cat.color.trim(), sort_order, i64::from(cat.active)],
         )?;
         let cid: i64 = tx.query_row(
             "SELECT id FROM categorias WHERE nombre = ?1 COLLATE NOCASE",
@@ -450,6 +471,11 @@ pub fn migrar_json_legacy(
             )
             .ok();
 
+        if prod.cost_cents < 0 || prod.price_cents < 0 {
+            return Err(ErrorMostrador::Migracion(format!(
+                "Importes negativos inválidos en producto legacy '{sku}'."
+            )));
+        }
         tx.execute(
             "INSERT OR IGNORE INTO productos
                 (sku, nombre, variante, categoria_id, proveedor_id, unidad_id, alicuota_iva_id,
@@ -485,6 +511,15 @@ pub fn migrar_json_legacy(
                 "INSERT OR IGNORE INTO producto_codigos_barras (producto_id, codigo, es_principal, cantidad_bulto_milli)
                  VALUES (?1, ?2, 1, 1000)",
                 params![pid, barcode],
+            )?;
+        }
+        if prod.stock_milli != 0 {
+            tx.execute(
+                "INSERT INTO movimientos_stock
+                    (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
+                     stock_resultante_milli, motivo, referencia_id, usuario_id)
+                 VALUES (?1, ?2, ?3, ?4, 'alta', ?5, ?5, 'Stock inicial migrado desde mostrador.json', ?2, NULL)",
+                params![ahora, pid, sku, prod.name.trim(), prod.stock_milli],
             )?;
         }
         total_stock_milli += prod.stock_milli;
@@ -663,9 +698,7 @@ pub fn migrar_json_legacy(
         ],
     )?;
 
-    tx.commit()?;
-
-    Ok(ResumenMigracionLegacy {
+    let resumen = ResumenMigracionLegacy {
         schema_origen: legacy.schema_version,
         categorias: legacy.categories.len(),
         usuarios: usuarios_migrados,
@@ -676,5 +709,20 @@ pub fn migrar_json_legacy(
         ventas: ventas_migradas,
         saldo_total_clientes_centavos: saldo_total,
         total_stock_productos_milli: total_stock_milli,
-    })
+    };
+    let resumen_json = serde_json::to_string(&resumen)?;
+    tx.execute(
+        "INSERT INTO importaciones_legacy (hash_sha256, schema_origen, resumen_json, importada_en)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            hash_hex,
+            i64::try_from(legacy.schema_version).unwrap_or(0),
+            resumen_json,
+            ahora
+        ],
+    )?;
+
+    tx.commit()?;
+
+    Ok(resumen)
 }

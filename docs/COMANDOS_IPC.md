@@ -2,8 +2,8 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Comandos declarados**: 99
-- **Comandos registrados en `src-tauri/src/lib.rs`**: 99
+- **Comandos declarados**: 103
+- **Comandos registrados en `src-tauri/src/lib.rs`**: 103
 
 | Comando | Tipo | Registrado | Permiso / Auth | Origen | Descripción |
 | --- | --- | :---: | --- | --- | --- |
@@ -23,28 +23,28 @@
 | `listar_alicuotas_iva` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista alícuotas de IVA oficiales ARCA. |
 | `listar_listas_precios` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista listas de precios. |
 | `guardar_lista_precio` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una lista de precios. |
-| `listar_productos_catalogo` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista productos del catálogo con filtros opcionales. |
+| `listar_productos_catalogo` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista productos del catálogo usando FTS5 sanitizado y paginación (`BE-22`). |
 | `obtener_producto_detalle` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Obtiene el detalle completo de un producto. |
 | `guardar_producto` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza un producto con sus códigos, variantes, lotes y combos. |
 | `ajustar_stock` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Ajusta manualmente el stock dejando registro en kardex. |
 | `listar_kardex` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista los movimientos de kardex de un producto o globales. |
 | `previsualizar_aumento_masivo` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Previsualiza un aumento masivo de precios o costos. |
 | `aplicar_aumento_masivo` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Aplica un aumento masivo de precios o costos con registro en historial. |
-| `listar_historial_precios` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista el historial de cambios de precios y costos. |
+| `listar_historial_precios` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista el historial de cambios de precios y costos (oculta costos sin `catalog.see_cost`). |
 | `listar_promociones` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista las promociones comerciales configuradas. |
 | `guardar_promocion` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una promoción comercial. |
 | `obtener_config_balanza` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Obtiene la configuración de balanzas EAN-13. |
 | `guardar_config_balanza` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/catalogo.rs` | Guarda la configuración de balanzas EAN-13. |
 | `parsear_etiqueta_balanza` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/catalogo.rs` | Interpreta una etiqueta EAN-13 de balanza según la configuración activa. |
 | `resolver_codigo_barras_pos` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/catalogo.rs` | Resuelve un código escaneado en el POS (balanza EAN-13, código de barras/bulto o SKU). |
-| `listar_proveedores` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista proveedores. |
+| `listar_proveedores` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/catalogo.rs` | Lista proveedores (requiere `suppliers.manage` o `purchases.manage`, `BE-06`). |
 | `guardar_proveedor` | Sync | Sí | `suppliers.manage` | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza un proveedor. |
 | `registrar_compra` | Sync | Sí | `purchases.manage` | `src-tauri/src/comandos/catalogo.rs` | Registra una compra multi-ítem a proveedor. |
-| `listar_compras` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista las compras recientes. |
+| `listar_compras` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/catalogo.rs` | Lista las compras recientes (requiere `purchases.manage` o `reports.view`, `BE-06`). |
 | `registrar_pago_proveedor` | Sync | Sí | `purchases.manage` | `src-tauri/src/comandos/catalogo.rs` | Registra un pago a proveedor. |
-| `listar_movimientos_proveedor` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista movimientos de cuenta corriente de un proveedor. |
-| `obtener_estado_sistema` | Sync | Sí | Sin auth (lectura básica) | `src-tauri/src/comandos/mod.rs` | Devuelve el estado operativo del sistema: versión, ruta SQLite, modo WAL, integridad y conteos. |
-| `actualizar_modulos_rubro` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/mod.rs` | Actualiza el perfil multirubro y los módulos activos del comercio (requiere `config.manage`). |
+| `listar_movimientos_proveedor` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/catalogo.rs` | Lista movimientos de cuenta corriente de un proveedor (requiere `suppliers.manage` o `purchases.manage`, `BE-06`). |
+| `obtener_estado_sistema` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/mod.rs` | Devuelve el estado operativo del sistema. Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` requiere `config.manage` (`BE-06`). |
+| `actualizar_modulos_rubro` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/mod.rs` | Actualiza el perfil multirubro y los módulos activos en una sola transacción auditada (`BE-34`). |
 | `obtener_preset_rubro` | Sync | Sí | Sin auth (lectura básica) | `src-tauri/src/comandos/mod.rs` | Devuelve la configuración de módulos sugerida para un perfil de rubro. |
 | `migrar_desde_legacy_json` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/mod.rs` | Importa un respaldo `mostrador.json` (prototipo Blood v1–v7) dentro de SQLite (requiere `backup.manage`). |
 | `crear_respaldo_manual` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/mod.rs` | Genera un respaldo SQLite consistente en caliente en la carpeta `backups/` (requiere `backup.manage`). |
@@ -53,18 +53,20 @@
 | `imprimir_ticket_prueba` | Sync | Sí | `prints.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Imprime un ticket térmico de prueba usando la configuración activa. |
 | `abrir_cajon_dinero` | Sync | Sí | `cash.movement` | `src-tauri/src/comandos/reportes_impresion.rs` | Envía el pulso de apertura al cajón de dinero conectado a la impresora térmica. |
 | `generar_etiqueta_svg` | Sync | Sí | `prints.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Genera un código de barras vectorial SVG (EAN-13 o Code 128B). |
+| `generar_etiqueta_geometria` | Sync | Sí | `prints.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Genera la geometría estructurada (JSON) de un código EAN-13 o Code 128B para renderizado JSX sin XSS (`BE-30`). |
 | `generar_reporte_pnl` | Sync | Sí | `reports.view` | `src-tauri/src/comandos/reportes_impresion.rs` | Genera el reporte P&L real, ranking ABC y alertas operativas para un rango de fechas. |
 | `obtener_config_respaldo` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Obtiene la configuración de respaldos comprimidos. |
 | `guardar_config_respaldo` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Guarda la configuración de respaldos comprimidos. |
-| `crear_respaldo_comprimido` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Crea un respaldo SQLite comprimido `.sqlite.gz` aplicando retención. |
-| `listar_respaldos` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Lista los respaldos guardados en disco. |
+| `crear_respaldo_comprimido` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Crea un respaldo SQLite comprimido `.sqlite.gz` aplicando retención (`BE-33`). |
+| `listar_respaldos` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Lista los respaldos guardados en disco (`BE-33`). |
 | `listar_catalogo_permisos` | Sync | Sí | Público (pantalla de login) | `src-tauri/src/comandos/seguridad.rs` | Devuelve el catálogo oficial de permisos granulares en español. |
 | `listar_usuarios_login` | Sync | Sí | Público (pantalla de login) | `src-tauri/src/comandos/seguridad.rs` | Devuelve la lista mínima de usuarios activos con PIN para la pantalla de ingreso. |
 | `obtener_sesion_actual` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/seguridad.rs` | Resuelve el contexto de sesión efectivo a partir del token guardado en el cliente. |
 | `iniciar_sesion` | Sync | Sí | Público (login + rate-limit) | `src-tauri/src/comandos/seguridad.rs` | Inicia sesión con usuario y PIN (Argon2id + rate-limiting) y devuelve un token CSPRNG. |
 | `cerrar_sesion` | Sync | Sí | Token de sesión | `src-tauri/src/comandos/seguridad.rs` | Cierra y revoca la sesión activa. |
-| `autorizar_supervisor` | Sync | Sí | PIN de supervisor | `src-tauri/src/comandos/seguridad.rs` | Solicita autorización puntual con PIN de supervisor sin cambiar la sesión actual. |
-| `obtener_config_seguridad` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/seguridad.rs` | Lee las políticas de seguridad vigentes. |
+| `listar_supervisores_autorizacion` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/seguridad.rs` | Lista los supervisores activos con PIN que poseen el permiso requerido (`BE-19`). |
+| `autorizar_supervisor` | Sync | Sí | PIN de supervisor | `src-tauri/src/comandos/seguridad.rs` | Solicita autorización puntual con PIN de supervisor y devuelve token CSPRNG single-use (`BE-04`, `BE-19`). |
+| `obtener_config_seguridad` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/seguridad.rs` | Lee las políticas de seguridad vigentes (requiere `config.manage` o `users.manage`, `BE-06`). |
 | `actualizar_config_seguridad` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/seguridad.rs` | Actualiza las políticas de acceso (requiere `config.manage`). |
 | `listar_roles` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/seguridad.rs` | Lista roles con su matriz de permisos (requiere `roles.manage` o `users.manage`). |
 | `guardar_rol` | Sync | Sí | `roles.manage` | `src-tauri/src/comandos/seguridad.rs` | Crea o actualiza un rol y sus permisos (requiere `roles.manage`). |
@@ -72,9 +74,9 @@
 | `listar_usuarios` | Sync | Sí | `users.manage` | `src-tauri/src/comandos/seguridad.rs` | Lista todos los usuarios del sistema sin exponer hashes (requiere `users.manage`). |
 | `guardar_usuario` | Sync | Sí | `users.manage` | `src-tauri/src/comandos/seguridad.rs` | Crea o actualiza un usuario y su PIN Argon2id (requiere `users.manage`). |
 | `listar_auditoria` | Sync | Sí | `audit.view` | `src-tauri/src/comandos/seguridad.rs` | Consulta el registro inmutable de auditoría (requiere `audit.view`). |
-| `listar_medios_pago` | Sync | Sí | Sin auth (catálogo operativo) | `src-tauri/src/comandos/transacciones.rs` | Lista los medios de pago configurados dinámicamente. |
+| `listar_medios_pago` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Lista los medios de pago configurados dinámicamente (exige sesión si `!solo_activos`). |
 | `guardar_medio_pago` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/transacciones.rs` | Crea o actualiza un medio de pago dinámico (requiere `config.manage`). |
-| `listar_denominaciones_efectivo` | Sync | Sí | Sin auth (catálogo operativo) | `src-tauri/src/comandos/transacciones.rs` | Lista las denominaciones de billetes/monedas para arqueo. |
+| `listar_denominaciones_efectivo` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Lista las denominaciones de billetes/monedas para arqueo (requiere sesión válida). |
 | `listar_productos_pos` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Lista productos activos para el catálogo rápido del POS. |
 | `obtener_carrito_y_esperas` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Obtiene el carrito activo y los tickets en espera persistidos en SQLite. |
 | `guardar_carrito_activo` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Persiste el carrito activo actual. |
@@ -86,23 +88,25 @@
 | `obtener_venta_detalle` | Sync | Sí | `sales.view` | `src-tauri/src/comandos/transacciones.rs` | Obtiene el detalle completo de un ticket de venta (requiere `sales.view`). |
 | `anular_venta` | Sync | Sí | `sales.void` | `src-tauri/src/comandos/transacciones.rs` | Anula una venta sin devoluciones previas (requiere `sales.void`). |
 | `registrar_devolucion` | Sync | Sí | `sales.return` | `src-tauri/src/comandos/transacciones.rs` | Registra una devolución parcial o total prorrateada (requiere `sales.return`). |
-| `listar_devoluciones` | Sync | Sí | `sales.view` | `src-tauri/src/comandos/transacciones.rs` | Lista el historial de devoluciones (requiere `sales.view`). |
+| `listar_devoluciones` | Sync | Sí | `sales.view` | `src-tauri/src/comandos/transacciones.rs` | Lista el historial de devoluciones (requiere `sales.view`; enmascara costos sin `catalog.see_cost`). |
 | `obtener_turno_activo` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Obtiene el turno de caja abierto actualmente (si existe). |
 | `abrir_turno` | Sync | Sí | `cash.open` | `src-tauri/src/comandos/transacciones.rs` | Abre un nuevo turno de caja (requiere `cash.open`). |
 | `registrar_movimiento_caja` | Sync | Sí | `cash.movement` | `src-tauri/src/comandos/transacciones.rs` | Registra un ingreso, egreso o retiro manual en caja (requiere `cash.movement`). |
 | `anular_movimiento_caja` | Sync | Sí | `cash.movement` | `src-tauri/src/comandos/transacciones.rs` | Anula un movimiento manual de un turno abierto (requiere `cash.movement`). |
 | `cerrar_turno` | Sync | Sí | `cash.close` | `src-tauri/src/comandos/transacciones.rs` | Cierra el turno de caja activo con conteo por billetes o monto directo (requiere `cash.close`). |
-| `listar_turnos` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Lista los últimos turnos de caja (requiere `sales.view` o `cash.open`). |
-| `listar_clientes` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Lista clientes activos con filtro opcional. |
+| `listar_turnos` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Lista los últimos turnos de caja (requiere `sales.view`, `cash.open` o `reports.view`, `BE-06`). |
+| `listar_clientes` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Lista clientes activos (requiere `pos.sell`, `customers.manage` o `quotes.manage`, `BE-06`). |
 | `guardar_cliente` | Sync | Sí | `customers.manage` | `src-tauri/src/comandos/transacciones.rs` | Crea o actualiza un cliente (requiere `customers.manage`). |
-| `obtener_libro_cliente` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Obtiene el libro de cuenta corriente conciliado de un cliente. |
+| `obtener_libro_cliente` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Obtiene el libro de cuenta corriente conciliado (requiere `customers.manage` o `audit.view`, `BE-06`). |
+| `exportar_datos_cliente` | Sync | Sí | `customers.manage` | `src-tauri/src/comandos/transacciones.rs` | Exporta los datos personales e historial de un cliente (Ley 25.326; requiere `customers.manage`). |
+| `anonimizar_cliente` | Sync | Sí | `customers.manage` | `src-tauri/src/comandos/transacciones.rs` | Anonimiza los datos personales de un cliente preservando integridad contable (Ley 25.326). |
 | `registrar_pago_cliente` | Sync | Sí | `customers.manage` | `src-tauri/src/comandos/transacciones.rs` | Registra un cobro o seña a cuenta de un cliente (requiere `customers.manage`). |
 | `anular_pago_cliente` | Sync | Sí | `sales.void` | `src-tauri/src/comandos/transacciones.rs` | Anula un cobro o seña de cliente por ID exacto (requiere `sales.void`). |
 | `listar_presupuestos` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Lista presupuestos con cálculo real de vencimiento (requiere `quotes.manage`). |
-| `obtener_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Obtiene el detalle completo de un presupuesto. |
+| `obtener_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Obtiene el detalle completo de un presupuesto (oculta costos sin `catalog.see_cost`). |
 | `guardar_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Crea o actualiza un presupuesto (requiere `quotes.manage`). |
 | `reabrir_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Reabre un presupuesto convertido (requiere `quotes.manage`). |
 | `eliminar_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Elimina un presupuesto (requiere `quotes.manage`). |
 | `preparar_conversion_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Prepara un presupuesto para cargarse en el carrito del POS. |
-| `verificar_actualizacion` | Async | Sí | Sin auth (pendiente hardening) | `src-tauri/src/actualizador/mod.rs` | Consulta el endpoint oficial de GitHub Releases (`latest.json`) sin interrumpir la operación. |
-| `instalar_actualizacion` | Async | Sí | Sin auth (pendiente hardening) | `src-tauri/src/actualizador/mod.rs` | Descarga, instala la actualización disponible, hace checkpoint WAL y reinicia Mostrador. |
+| `verificar_actualizacion` | Async | Sí | Sesión activa | `src-tauri/src/actualizador/mod.rs` | Consulta el endpoint oficial de GitHub Releases (`latest.json`) sin interrumpir la operación. Requiere sesión válida (`BE-06`). |
+| `instalar_actualizacion` | Async | Sí | `config.manage` | `src-tauri/src/actualizador/mod.rs` | Descarga, instala la actualización disponible, hace checkpoint WAL y reinicia Mostrador. Requiere permiso `config.manage` (`BE-06`). |

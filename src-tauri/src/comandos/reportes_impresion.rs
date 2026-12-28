@@ -5,7 +5,7 @@ use tauri::State;
 use crate::db::BaseDatos;
 use crate::error::ErrorMostrador;
 use crate::impresion::escpos::{self, ConfigImpresora, DatosTicket, LineaTicket};
-use crate::impresion::etiquetas;
+use crate::impresion::etiquetas::{self, GeometriaEtiqueta};
 use crate::reportes::pnl::{self, ReportePnl};
 use crate::reportes::respaldos::{self, ArchivoRespaldo, ConfigRespaldo};
 use crate::seguridad::exigir_permiso;
@@ -122,6 +122,22 @@ pub fn generar_etiqueta_svg(
     }
 }
 
+/// Genera la geometría estructurada (JSON) de un código EAN-13 o Code 128B para renderizado JSX sin XSS (`BE-30`).
+#[tauri::command]
+pub fn generar_etiqueta_geometria(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    formato: String,
+    codigo: String,
+) -> Result<GeometriaEtiqueta, ErrorMostrador> {
+    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "prints.manage"))?;
+    if formato.eq_ignore_ascii_case("ean13") {
+        etiquetas::generar_geometria_ean13(&codigo)
+    } else {
+        etiquetas::generar_geometria_code128(&codigo)
+    }
+}
+
 /// Genera el reporte P&L real, ranking ABC y alertas operativas para un rango de fechas.
 #[tauri::command]
 pub fn generar_reporte_pnl(
@@ -155,23 +171,23 @@ pub fn guardar_config_respaldo(
     bd.con_conexion(|conn| respaldos::guardar_config_respaldo(conn, &cfg))
 }
 
-/// Crea un respaldo SQLite comprimido `.sqlite.gz` aplicando retención.
+/// Crea un respaldo SQLite comprimido `.sqlite.gz` aplicando retención (`BE-33`).
 #[tauri::command]
 pub fn crear_respaldo_comprimido(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<ArchivoRespaldo, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "backup.manage"))?;
-    let dir = BaseDatos::resolver_dir_datos();
+    let dir = bd.dir_datos().to_path_buf();
     bd.con_conexion(|conn| respaldos::crear_respaldo_comprimido(conn, &dir))
 }
 
-/// Lista los respaldos guardados en disco.
+/// Lista los respaldos guardados en disco (`BE-33`).
 #[tauri::command]
 pub fn listar_respaldos(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<Vec<ArchivoRespaldo>, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "backup.manage"))?;
-    respaldos::listar_respaldos(&BaseDatos::resolver_dir_datos())
+    respaldos::listar_respaldos(bd.dir_datos())
 }

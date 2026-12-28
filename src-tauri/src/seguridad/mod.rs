@@ -3,11 +3,11 @@
 pub mod crypto;
 pub mod permisos;
 
-use chrono::{Duration, Local, NaiveDateTime};
+use chrono::{Duration, NaiveDateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::core::fecha::ahora_local_iso;
+use crate::core::fecha::{ahora_local_iso, offset_argentina};
 use crate::core::validacion::{validar_pin, validar_texto_obligatorio};
 use crate::error::ErrorMostrador;
 use crate::seguridad::permisos::{es_permiso_valido, PERMISOS_PROTEGIDOS_ADMIN};
@@ -153,6 +153,10 @@ pub struct AutorizacionSupervisor {
     pub permiso: String,
     /// Fecha/hora de la autorización.
     pub autorizada_en: String,
+    /// Token CSPRNG de un solo uso (TTL 120 s) ligado a `(cajero, permiso)`.
+    pub token_autorizacion: String,
+    /// Fecha/hora de expiración (`YYYY-MM-DD HH:MM:SS`).
+    pub expira_en: String,
 }
 
 /// Filtro para consultar el registro de auditoría.
@@ -308,8 +312,18 @@ pub fn revocar_todas_las_sesiones(conn: &Connection) -> Result<(), ErrorMostrado
     Ok(())
 }
 
+fn ahora_ar_dt() -> NaiveDateTime {
+    Utc::now().with_timezone(&offset_argentina()).naive_local()
+}
+
 fn fecha_ahora_mas_min(minutos: i64) -> String {
-    (Local::now() + Duration::minutes(minutos))
+    (ahora_ar_dt() + Duration::minutes(minutos))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+fn fecha_ahora_mas_seg(segundos: i64) -> String {
+    (ahora_ar_dt() + Duration::seconds(segundos))
         .format("%Y-%m-%d %H:%M:%S")
         .to_string()
 }
@@ -323,7 +337,7 @@ fn verificar_bloqueo_login(
     usuario_nombre: &str,
     cfg: &ConfigSeguridad,
 ) -> Result<(), ErrorMostrador> {
-    let corte = (Local::now() - Duration::minutes(cfg.bloqueo_login_min))
+    let corte = (ahora_ar_dt() - Duration::minutes(cfg.bloqueo_login_min))
         .format("%Y-%m-%d %H:%M:%S")
         .to_string();
     let mut stmt = conn.prepare(
@@ -400,7 +414,7 @@ pub fn resolver_sesion(
     }
 
     let Some(token_raw) = token.map(str::trim).filter(|t| !t.is_empty()) else {
-        return Err(ErrorMostrador::PermisoDenegado(
+        return Err(ErrorMostrador::NoAutenticado(
             "Sesión requerida. Ingresá con tu usuario y PIN.".to_string(),
         ));
     };
@@ -430,24 +444,26 @@ pub fn resolver_sesion(
         .optional()?;
 
     let Some((uid, unom, rid, rcod, rnom, expira_en, revocada)) = fila else {
-        return Err(ErrorMostrador::PermisoDenegado(
+        return Err(ErrorMostrador::NoAutenticado(
             "Sesión inválida o finalizada. Volvé a ingresar.".to_string(),
         ));
     };
     if revocada != 0 {
-        return Err(ErrorMostrador::PermisoDenegado(
+        return Err(ErrorMostrador::NoAutenticado(
             "Tu sesión fue cerrada o revocada. Volvé a ingresar.".to_string(),
         ));
     }
 
-    let ahora_dt = Local::now().naive_local();
+    let ahora_dt = ahora_ar_dt();
     if let Some(exp_dt) = parsear_fecha_hora(&expira_en) {
         if exp_dt <= ahora_dt {
-            let _ = conn.execute(
+            if let Err(err) = conn.execute(
                 "UPDATE sesiones SET revocada = 1 WHERE token_hash = ?1",
                 [&token_hash],
-            );
-            return Err(ErrorMostrador::PermisoDenegado(
+            ) {
+                eprintln!("No se pudo marcar sesión expirada: {err}");
+            }
+            return Err(ErrorMostrador::SesionExpirada(
                 "Tu sesión expiró por inactividad. Volvé a ingresar.".to_string(),
             ));
         }
@@ -455,10 +471,12 @@ pub fn resolver_sesion(
 
     // Ventana deslizante de expiración
     let nueva_exp = fecha_ahora_mas_min(cfg.sesion_ttl_min);
-    let _ = conn.execute(
+    if let Err(err) = conn.execute(
         "UPDATE sesiones SET ultimo_uso_en = ?1, expira_en = ?2 WHERE token_hash = ?3",
         params![ahora, nueva_exp, token_hash],
-    );
+    ) {
+        eprintln!("No se pudo renovar último uso de sesión: {err}");
+    }
 
     let permisos = cargar_permisos_rol(conn, rid)?;
     Ok(ContextoSesion {
@@ -497,7 +515,7 @@ pub fn iniciar_sesion(
     let cfg = obtener_config_seguridad(conn);
 
     if let Err(err) = verificar_bloqueo_login(conn, &nombre, &cfg) {
-        let _ = registrar_auditoria(conn, None, "login_bloqueado", "usuario", None, &nombre);
+        registrar_auditoria(conn, None, "login_bloqueado", "usuario", None, &nombre)?;
         return Err(err);
     }
 
@@ -505,7 +523,7 @@ pub fn iniciar_sesion(
         Ok(p) => p,
         Err(_) => {
             registrar_intento_login(conn, &nombre, false)?;
-            return Err(ErrorMostrador::PermisoDenegado(
+            return Err(ErrorMostrador::NoAutenticado(
                 "Usuario o PIN incorrectos.".to_string(),
             ));
         }
@@ -533,23 +551,27 @@ pub fn iniciar_sesion(
         .optional()?;
 
     let Some((uid, unom, rid, rcod, rnom, pin_hash, activo)) = fila else {
+        // Verificación Argon2id dummy para mitigar enumeración temporal de usuarios (BE-06).
+        const HASH_DUMMY: &str =
+            "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let _verificado = crypto::verificar_pin_hash(&pin_limpio, HASH_DUMMY);
         registrar_intento_login(conn, &nombre, false)?;
-        return Err(ErrorMostrador::PermisoDenegado(
+        return Err(ErrorMostrador::NoAutenticado(
             "Usuario o PIN incorrectos.".to_string(),
         ));
     };
 
     if activo == 0 || !crypto::verificar_pin_hash(&pin_limpio, &pin_hash) {
         registrar_intento_login(conn, &unom, false)?;
-        let _ = registrar_auditoria(
+        registrar_auditoria(
             conn,
             None,
             "login_fallido",
             "usuario",
             Some(uid),
             &format!("Intento fallido para '{unom}'"),
-        );
-        return Err(ErrorMostrador::PermisoDenegado(
+        )?;
+        return Err(ErrorMostrador::NoAutenticado(
             "Usuario o PIN incorrectos.".to_string(),
         ));
     }
@@ -675,11 +697,42 @@ pub fn actualizar_config_seguridad(
     Ok(cfg.clone())
 }
 
-/// Autoriza una acción puntual con PIN de supervisor/admin sin cambiar la sesión del cajero.
+/// Lista usuarios activos con PIN cuyo rol posee el permiso indicado (para `ModalSupervisor`).
+pub fn listar_supervisores_autorizacion(
+    conn: &Connection,
+    permiso: &str,
+) -> Result<Vec<UsuarioLogin>, ErrorMostrador> {
+    if !es_permiso_valido(permiso) {
+        return Err(ErrorMostrador::Validacion(format!(
+            "Permiso desconocido: '{permiso}'."
+        )));
+    }
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT u.id, u.nombre
+         FROM usuarios u
+         JOIN rol_permisos rp ON rp.rol_id = u.rol_id
+         WHERE u.activo = 1 AND u.pin_hash <> '' AND rp.permiso = ?1
+         ORDER BY u.nombre ASC",
+    )?;
+    let filas = stmt.query_map([permiso], |r| {
+        Ok(UsuarioLogin {
+            id: r.get(0)?,
+            nombre: r.get(1)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for f in filas {
+        out.push(f?);
+    }
+    Ok(out)
+}
+
+/// Autoriza una acción puntual con PIN de supervisor y emite token CSPRNG single-use (TTL 120s).
+/// Exige `usuario_supervisor` explícito para impedir DoS global y enumera solo usuarios con `permiso` (`BE-04`, `BE-19`).
 pub fn autorizar_supervisor(
     conn: &Connection,
-    actor: Option<&ContextoSesion>,
-    usuario_supervisor: Option<&str>,
+    actor: &ContextoSesion,
+    usuario_supervisor: &str,
     pin: &str,
     permiso: &str,
     motivo: &str,
@@ -689,62 +742,67 @@ pub fn autorizar_supervisor(
             "Permiso desconocido: '{permiso}'."
         )));
     }
+    let sup_nombre_req = validar_texto_obligatorio(usuario_supervisor, "Supervisor", 60)?;
     let pin_limpio = validar_pin(pin)?;
     let cfg = obtener_config_seguridad(conn);
 
-    let etiqueta_intento = usuario_supervisor
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("__supervisor__");
-    verificar_bloqueo_login(conn, etiqueta_intento, &cfg)?;
+    verificar_bloqueo_login(conn, &sup_nombre_req, &cfg)?;
 
-    let mut stmt = conn.prepare(
-        "SELECT u.id, u.nombre, r.id, r.codigo, u.pin_hash
-         FROM usuarios u
-         JOIN roles r ON r.id = u.rol_id
-         WHERE u.activo = 1 AND u.pin_hash <> ''
-           AND (?1 IS NULL OR LOWER(u.nombre) = LOWER(?1))",
-    )?;
-    let filtro_nombre = usuario_supervisor.map(str::trim).filter(|s| !s.is_empty());
-    let filas = stmt.query_map([filtro_nombre], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-        ))
-    })?;
+    let fila: Option<(i64, String, String, String)> = conn
+        .query_row(
+            "SELECT u.id, u.nombre, r.codigo, u.pin_hash
+             FROM usuarios u
+             JOIN roles r ON r.id = u.rol_id
+             JOIN rol_permisos rp ON rp.rol_id = u.rol_id AND rp.permiso = ?2
+             WHERE u.activo = 1 AND u.pin_hash <> ''
+               AND LOWER(u.nombre) = LOWER(?1)
+             LIMIT 1",
+            params![&sup_nombre_req, permiso],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
 
-    let mut candidato_ok: Option<(i64, String, String)> = None;
-    for f in filas {
-        let (uid, unom, rid, rcod, hash) = f?;
-        if crypto::verificar_pin_hash(&pin_limpio, &hash) {
-            let perms = cargar_permisos_rol(conn, rid)?;
-            if perms.iter().any(|p| p == permiso) {
-                candidato_ok = Some((uid, unom, rcod));
-                break;
-            }
-        }
-    }
-
-    let Some((sup_id, sup_nombre, sup_rol)) = candidato_ok else {
-        registrar_intento_login(conn, etiqueta_intento, false)?;
-        let _ = registrar_auditoria(
+    let Some((sup_id, sup_nombre, sup_rol, hash)) = fila else {
+        registrar_intento_login(conn, &sup_nombre_req, false)?;
+        registrar_auditoria(
             conn,
-            actor,
+            Some(actor),
             "autorizacion_denegada",
             "permiso",
             None,
-            &format!("Intento denegado para '{permiso}'"),
-        );
+            &format!("Intento denegado para '{permiso}' (supervisor='{sup_nombre_req}')"),
+        )?;
         return Err(ErrorMostrador::PermisoDenegado(
             "PIN inválido o el usuario no tiene el permiso requerido.".to_string(),
         ));
     };
 
-    registrar_intento_login(conn, etiqueta_intento, true)?;
+    if !crypto::verificar_pin_hash(&pin_limpio, &hash) {
+        registrar_intento_login(conn, &sup_nombre, false)?;
+        registrar_auditoria(
+            conn,
+            Some(actor),
+            "autorizacion_denegada",
+            "usuario",
+            Some(sup_id),
+            &format!("PIN inválido de supervisor para '{permiso}'"),
+        )?;
+        return Err(ErrorMostrador::PermisoDenegado(
+            "PIN inválido o el usuario no tiene el permiso requerido.".to_string(),
+        ));
+    }
+
+    registrar_intento_login(conn, &sup_nombre, true)?;
     let ahora = ahora_local_iso();
+    let expira_en = fecha_ahora_mas_seg(120);
+    let (token_plano, token_hash) = crypto::generar_token_sesion();
+    conn.execute(
+        "INSERT INTO autorizaciones_supervisor
+            (token_hash, cajero_usuario_id, supervisor_usuario_id, permiso, creada_en, expira_en, usada)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+        params![token_hash, actor.usuario_id, sup_id, permiso, ahora, expira_en],
+    )?;
+
     let motivo_limpio = motivo.trim();
     let detalle = if motivo_limpio.is_empty() {
         format!("Autorizado '{permiso}' por {sup_nombre}")
@@ -753,7 +811,7 @@ pub fn autorizar_supervisor(
     };
     registrar_auditoria(
         conn,
-        actor,
+        Some(actor),
         "autorizacion_supervisor",
         "usuario",
         Some(sup_id),
@@ -766,7 +824,68 @@ pub fn autorizar_supervisor(
         rol_codigo: sup_rol,
         permiso: permiso.to_string(),
         autorizada_en: ahora,
+        token_autorizacion: token_plano,
+        expira_en,
     })
+}
+
+/// Valida y consume atómicamente un token de autorización single-use ligado a `(cajero_id, permiso)`.
+pub fn consumir_autorizacion_supervisor(
+    conn: &Connection,
+    cajero_usuario_id: i64,
+    token_autorizacion: Option<&str>,
+    permiso: &str,
+) -> Result<i64, ErrorMostrador> {
+    let Some(raw) = token_autorizacion.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(ErrorMostrador::PermisoDenegado(format!(
+            "No tenés permiso para '{permiso}'. Solicitá autorización de supervisor."
+        )));
+    };
+    let hash = crypto::hashear_token_sesion(raw);
+    let fila: Option<(i64, i64, String, String, i64)> = conn
+        .query_row(
+            "SELECT cajero_usuario_id, supervisor_usuario_id, permiso, expira_en, usada
+             FROM autorizaciones_supervisor WHERE token_hash = ?1",
+            [&hash],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((cajero_db, sup_id, perm_db, expira_en, usada)) = fila else {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "Autorización de supervisor inválida.".to_string(),
+        ));
+    };
+    if usada != 0 {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "La autorización de supervisor ya fue utilizada.".to_string(),
+        ));
+    }
+    if cajero_db != cajero_usuario_id || perm_db != permiso {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "La autorización de supervisor no corresponde a esta operación o usuario.".to_string(),
+        ));
+    }
+    if let Some(exp_dt) = parsear_fecha_hora(&expira_en) {
+        if exp_dt <= ahora_ar_dt() {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "La autorización de supervisor venció (120 s). Solicitá un nuevo PIN.".to_string(),
+            ));
+        }
+    } else {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "Autorización de supervisor corrupta.".to_string(),
+        ));
+    }
+    let actualizadas = conn.execute(
+        "UPDATE autorizaciones_supervisor SET usada = 1 WHERE token_hash = ?1 AND usada = 0",
+        [&hash],
+    )?;
+    if actualizadas != 1 {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "La autorización de supervisor ya fue consumida.".to_string(),
+        ));
+    }
+    Ok(sup_id)
 }
 
 /// Lista usuarios activos que tienen PIN configurado (solo `id` y `nombre`, apto para login).
@@ -1267,17 +1386,49 @@ mod tests {
             let login_c = iniciar_sesion(conn, "Lucia", "4321")?;
             let login_a = iniciar_sesion(conn, "Mostrador", "123456")?;
 
-            // Supervisor autoriza sales.void sin cerrar sesión del cajero
+            // Supervisor autoriza sales.void y emite token single-use ligado a (cajero, permiso)
             let auth = autorizar_supervisor(
                 conn,
-                Some(&login_c.sesion),
-                Some("Mostrador"),
+                &login_c.sesion,
+                "Mostrador",
                 "123456",
                 "sales.void",
                 "Error de carga",
             )?;
             assert_eq!(auth.rol_codigo, "admin");
+            assert!(!auth.token_autorizacion.is_empty());
             assert!(resolver_sesion(conn, Some(&login_c.token)).is_ok());
+
+            // No permite consumir el token para otro permiso ni para otro cajero
+            assert!(consumir_autorizacion_supervisor(
+                conn,
+                login_c.sesion.usuario_id,
+                Some(&auth.token_autorizacion),
+                "pos.discount",
+            )
+            .is_err());
+            assert!(consumir_autorizacion_supervisor(
+                conn,
+                login_a.sesion.usuario_id,
+                Some(&auth.token_autorizacion),
+                "sales.void",
+            )
+            .is_err());
+            // Primera vez consume OK, segunda vez falla (single-use)
+            assert!(consumir_autorizacion_supervisor(
+                conn,
+                login_c.sesion.usuario_id,
+                Some(&auth.token_autorizacion),
+                "sales.void",
+            )
+            .is_ok());
+            assert!(consumir_autorizacion_supervisor(
+                conn,
+                login_c.sesion.usuario_id,
+                Some(&auth.token_autorizacion),
+                "sales.void",
+            )
+            .is_err());
 
             // Cambiar PIN revoca la sesión previa del cajero
             guardar_usuario(
@@ -1318,6 +1469,37 @@ mod tests {
             // Auditoría registra los eventos
             let aud = listar_auditoria(conn, &FiltroAuditoria::default())?;
             assert!(aud.iter().any(|e| e.accion == "autorizacion_supervisor"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn supervisor_invalido_bloquea_solo_ese_usuario_y_no_el_sistema() {
+        let bd = preparar_bd_con_admin_y_cajero();
+        bd.con_conexion(|conn| {
+            let login_c = iniciar_sesion(conn, "Lucia", "4321")?;
+            // 3 fallos con un nombre inexistente no deben bloquear a "Mostrador"
+            for _ in 0..3 {
+                assert!(autorizar_supervisor(
+                    conn,
+                    &login_c.sesion,
+                    "Inexistente",
+                    "0000",
+                    "pos.discount",
+                    "prueba",
+                )
+                .is_err());
+            }
+            let auth = autorizar_supervisor(
+                conn,
+                &login_c.sesion,
+                "Mostrador",
+                "123456",
+                "pos.discount",
+                "ok",
+            )?;
+            assert_eq!(auth.supervisor_nombre, "Mostrador");
             Ok(())
         })
         .unwrap();

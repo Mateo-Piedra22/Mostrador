@@ -1,6 +1,57 @@
-//! Generador vectorial SVG de etiquetas EAN-13 y Code 128B para impresión selectiva.
+//! Generador vectorial SVG y geometría JSON declarativa de etiquetas EAN-13 y Code 128B.
 
+use serde::{Deserialize, Serialize};
+
+use crate::core::validacion::validar_ean13;
 use crate::error::ErrorMostrador;
+
+/// Rectángulo negro individual de un código de barras (para renderizado declarativo en JSX sin XSS).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BarraSvg {
+    /// Posición horizontal `x`.
+    pub x: u32,
+    /// Posición vertical `y`.
+    pub y: u32,
+    /// Ancho de la barra.
+    pub width: u32,
+    /// Alto de la barra.
+    pub height: u32,
+}
+
+/// Geometría estructurada de una etiqueta de código de barras (segura para React JSX).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GeometriaEtiqueta {
+    /// Formato (`"ean13"` o `"code128"`).
+    pub formato: String,
+    /// Código final mostrado (incluye dígito verificador calculado en EAN-13 de 12 dígitos).
+    pub codigo_mostrado: String,
+    /// Ancho total del `viewBox`.
+    pub width: u32,
+    /// Alto total del `viewBox`.
+    pub height: u32,
+    /// Barras negras que componen el código.
+    pub bars: Vec<BarraSvg>,
+    /// Texto legible impreso debajo.
+    pub text: String,
+    /// Coordenada `x` del texto centrado.
+    pub text_x: u32,
+    /// Coordenada `y` de la línea base del texto.
+    pub text_y: u32,
+    /// Tamaño de fuente en unidades SVG.
+    pub font_size: u32,
+    /// Etiqueta accesible `aria-label`.
+    pub aria_label: String,
+}
+
+/// Escapa caracteres especiales XML/HTML (incluyendo comillas dobles y simples).
+fn escapar_xml(texto: &str) -> String {
+    texto
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
 
 const EAN_L: [&str; 10] = [
     "0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011",
@@ -57,8 +108,8 @@ pub fn calcular_dv_ean13(doce_digitos: &str) -> Option<char> {
     char::from_digit(dv, 10)
 }
 
-/// Genera un SVG vectorial de código de barras EAN-13 (acepta 12 o 13 dígitos).
-pub fn generar_svg_ean13(codigo: &str) -> Result<String, ErrorMostrador> {
+/// Genera la geometría estructurada de un código de barras EAN-13 (valida DV si recibe 13 dígitos).
+pub fn generar_geometria_ean13(codigo: &str) -> Result<GeometriaEtiqueta, ErrorMostrador> {
     let limpio = codigo.trim();
     let ean13 = if limpio.len() == 12 {
         let dv = calcular_dv_ean13(limpio).ok_or_else(|| {
@@ -66,7 +117,7 @@ pub fn generar_svg_ean13(codigo: &str) -> Result<String, ErrorMostrador> {
         })?;
         format!("{limpio}{dv}")
     } else if limpio.len() == 13 && limpio.bytes().all(|b| b.is_ascii_digit()) {
-        limpio.to_string()
+        validar_ean13(limpio)?
     } else {
         return Err(ErrorMostrador::Validacion(
             "El código EAN-13 debe tener 12 o 13 dígitos numéricos.".to_string(),
@@ -89,23 +140,53 @@ pub fn generar_svg_ean13(codigo: &str) -> Result<String, ErrorMostrador> {
     }
     bits.push_str("101");
 
-    let mut rects = String::new();
+    let mut bars = Vec::new();
     for (i, bit) in bits.bytes().enumerate() {
         if bit == b'1' {
-            let x = 10 + i * 2;
-            rects.push_str(&format!(
-                "<rect x=\"{x}\" y=\"4\" width=\"2\" height=\"46\"/>"
-            ));
+            let x = 10 + u32::try_from(i).unwrap_or(0) * 2;
+            bars.push(BarraSvg {
+                x,
+                y: 4,
+                width: 2,
+                height: 46,
+            });
         }
     }
 
+    Ok(GeometriaEtiqueta {
+        formato: "ean13".to_string(),
+        codigo_mostrado: ean13.clone(),
+        width: 210,
+        height: 68,
+        bars,
+        text: ean13.clone(),
+        text_x: 105,
+        text_y: 63,
+        font_size: 12,
+        aria_label: format!("EAN-13 {ean13}"),
+    })
+}
+
+/// Genera un SVG vectorial de código de barras EAN-13 (acepta 12 o 13 dígitos válidos).
+pub fn generar_svg_ean13(codigo: &str) -> Result<String, ErrorMostrador> {
+    let g = generar_geometria_ean13(codigo)?;
+    let mut rects = String::new();
+    for b in &g.bars {
+        rects.push_str(&format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
+            b.x, b.y, b.width, b.height
+        ));
+    }
+    let aria_esc = escapar_xml(&g.aria_label);
+    let txt_esc = escapar_xml(&g.text);
     Ok(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 210 68\" width=\"210\" height=\"68\" role=\"img\" aria-label=\"EAN-13 {ean13}\"><rect width=\"210\" height=\"68\" fill=\"#ffffff\"/><g fill=\"#000000\">{rects}</g><text x=\"105\" y=\"63\" font-family=\"monospace\" font-size=\"12\" text-anchor=\"middle\" fill=\"#000000\">{ean13}</text></svg>"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{aria_esc}\"><rect width=\"{}\" height=\"{}\" fill=\"#ffffff\"/><g fill=\"#000000\">{rects}</g><text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"{}\" text-anchor=\"middle\" fill=\"#000000\">{txt_esc}</text></svg>",
+        g.width, g.height, g.width, g.height, g.width, g.height, g.text_x, g.text_y, g.font_size
     ))
 }
 
-/// Genera un SVG vectorial de código de barras Code 128B para SKUs alfanuméricos ASCII imprimibles.
-pub fn generar_svg_code128(texto: &str) -> Result<String, ErrorMostrador> {
+/// Genera la geometría estructurada de un código de barras Code 128B para renderizado declarativo JSX.
+pub fn generar_geometria_code128(texto: &str) -> Result<GeometriaEtiqueta, ErrorMostrador> {
     let limpio = texto.trim();
     if limpio.is_empty() {
         return Err(ErrorMostrador::Validacion(
@@ -127,28 +208,52 @@ pub fn generar_svg_code128(texto: &str) -> Result<String, ErrorMostrador> {
     valores.push(checksum % 103);
     valores.push(106); // Stop
 
-    let mut rects = String::new();
-    let mut x = 10_usize;
+    let mut bars = Vec::new();
+    let mut x = 10_u32;
     for v in valores {
         let pat = CODE128_PATRONES[v];
         for (j, ch) in pat.bytes().enumerate() {
-            let w = usize::from(ch - b'0') * 2;
-            if j % 2 == 0 {
-                rects.push_str(&format!(
-                    "<rect x=\"{x}\" y=\"4\" width=\"{w}\" height=\"44\"/>"
-                ));
+            let w = u32::from(ch - b'0') * 2;
+            if j.is_multiple_of(2) {
+                bars.push(BarraSvg {
+                    x,
+                    y: 4,
+                    width: w,
+                    height: 44,
+                });
             }
             x += w;
         }
     }
-    let ancho_total = x + 10;
-    let texto_esc = limpio
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let cx = ancho_total / 2;
+    let width = x + 10;
+    Ok(GeometriaEtiqueta {
+        formato: "code128".to_string(),
+        codigo_mostrado: limpio.to_string(),
+        width,
+        height: 64,
+        bars,
+        text: limpio.to_string(),
+        text_x: width / 2,
+        text_y: 60,
+        font_size: 11,
+        aria_label: format!("Code 128 {limpio}"),
+    })
+}
 
+/// Genera un SVG vectorial de código de barras Code 128B con escapado XML completo.
+pub fn generar_svg_code128(texto: &str) -> Result<String, ErrorMostrador> {
+    let g = generar_geometria_code128(texto)?;
+    let mut rects = String::new();
+    for b in &g.bars {
+        rects.push_str(&format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
+            b.x, b.y, b.width, b.height
+        ));
+    }
+    let aria_esc = escapar_xml(&g.aria_label);
+    let txt_esc = escapar_xml(&g.text);
     Ok(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {ancho_total} 64\" width=\"{ancho_total}\" height=\"64\" role=\"img\" aria-label=\"Code 128 {texto_esc}\"><rect width=\"{ancho_total}\" height=\"64\" fill=\"#ffffff\"/><g fill=\"#000000\">{rects}</g><text x=\"{cx}\" y=\"60\" font-family=\"monospace\" font-size=\"11\" text-anchor=\"middle\" fill=\"#000000\">{texto_esc}</text></svg>"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{aria_esc}\"><rect width=\"{}\" height=\"{}\" fill=\"#ffffff\"/><g fill=\"#000000\">{rects}</g><text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"{}\" text-anchor=\"middle\" fill=\"#000000\">{txt_esc}</text></svg>",
+        g.width, g.height, g.width, g.height, g.width, g.height, g.text_x, g.text_y, g.font_size
     ))
 }

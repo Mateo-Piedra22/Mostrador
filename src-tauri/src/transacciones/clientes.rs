@@ -41,6 +41,34 @@ pub struct ClienteResumen {
     pub limite_centavos: i64,
     /// Estado lógico.
     pub activo: bool,
+    /// `true` si los datos personales fueron anonimizados según Ley 25.326.
+    pub anonimizado: bool,
+}
+
+/// Resumen mínimo de venta incluido en la exportación Ley 25.326 de un cliente.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VentaClienteResumen {
+    /// ID de venta.
+    pub id: i64,
+    /// Fecha ISO.
+    pub fecha: String,
+    /// Total en centavos.
+    pub total_centavos: i64,
+    /// `true` si la venta fue anulada.
+    pub anulada: bool,
+}
+
+/// Paquete portátil de datos personales de un cliente (Ley 25.326).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportacionCliente {
+    /// Ficha actual del cliente.
+    pub cliente: ClienteResumen,
+    /// Movimientos de cuenta corriente.
+    pub movimientos: Vec<MovimientoCliente>,
+    /// Resumen de ventas asociadas.
+    pub ventas_resumen: Vec<VentaClienteResumen>,
+    /// Fecha/hora ISO 8601 `-03:00` de exportación.
+    pub exportado_en: String,
 }
 
 /// Datos para crear o actualizar un cliente.
@@ -138,7 +166,7 @@ pub fn listar_clientes(
         .map(|s| format!("%{s}%"));
     let mut stmt = conn.prepare(
         "SELECT id, nombre, documento, condicion_iva, telefono, email, direccion, nota,
-                saldo_centavos, limite_centavos, activo
+                saldo_centavos, limite_centavos, activo, anonimizado
          FROM clientes
          WHERE activo = 1
            AND (?1 = 0 OR saldo_centavos > 0)
@@ -158,6 +186,7 @@ pub fn listar_clientes(
             saldo_centavos: r.get(8)?,
             limite_centavos: r.get(9)?,
             activo: r.get::<_, i64>(10)? != 0,
+            anonimizado: r.get::<_, i64>(11)? != 0,
         })
     })?;
     let mut out = Vec::new();
@@ -171,7 +200,7 @@ pub fn listar_clientes(
 pub fn obtener_cliente(conn: &Connection, id: i64) -> Result<ClienteResumen, ErrorMostrador> {
     conn.query_row(
         "SELECT id, nombre, documento, condicion_iva, telefono, email, direccion, nota,
-                saldo_centavos, limite_centavos, activo
+                saldo_centavos, limite_centavos, activo, anonimizado
          FROM clientes WHERE id = ?1",
         [id],
         |r| {
@@ -187,6 +216,7 @@ pub fn obtener_cliente(conn: &Connection, id: i64) -> Result<ClienteResumen, Err
                 saldo_centavos: r.get(8)?,
                 limite_centavos: r.get(9)?,
                 activo: r.get::<_, i64>(10)? != 0,
+                anonimizado: r.get::<_, i64>(11)? != 0,
             })
         },
     )
@@ -524,4 +554,93 @@ pub fn anular_pago_cliente(
     )?;
     tx.commit()?;
     obtener_libro_cliente(conn, cliente_id)
+}
+
+/// Exporta los datos personales y el historial asociado de un cliente (Ley 25.326).
+pub fn exportar_datos_cliente(
+    conn: &Connection,
+    actor: &ContextoSesion,
+    cliente_id: i64,
+) -> Result<ExportacionCliente, ErrorMostrador> {
+    let libro = obtener_libro_cliente(conn, cliente_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, fecha, total_centavos, anulada
+         FROM ventas
+         WHERE cliente_id = ?1
+         ORDER BY id DESC",
+    )?;
+    let ventas_resumen = stmt
+        .query_map([cliente_id], |r| {
+            Ok(VentaClienteResumen {
+                id: r.get(0)?,
+                fecha: r.get(1)?,
+                total_centavos: r.get(2)?,
+                anulada: r.get::<_, i64>(3)? != 0,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    seguridad::registrar_auditoria(
+        conn,
+        Some(actor),
+        "cliente_exportar_datos",
+        "cliente",
+        Some(cliente_id),
+        &format!("Exportación de datos personales Ley 25.326 para cliente #{cliente_id}"),
+    )?;
+    Ok(ExportacionCliente {
+        cliente: libro.cliente,
+        movimientos: libro.movimientos,
+        ventas_resumen,
+        exportado_en: crate::core::fecha::ahora_ar_iso8601(),
+    })
+}
+
+/// Anonimiza los datos personales de un cliente preservando integridad contable (Ley 25.326).
+pub fn anonimizar_cliente(
+    conn: &mut Connection,
+    actor: &ContextoSesion,
+    cliente_id: i64,
+    motivo: &str,
+) -> Result<ClienteResumen, ErrorMostrador> {
+    let motivo_l = validar_texto_obligatorio(motivo, "Motivo de anonimización", 140)?;
+    let tx = conn.transaction()?;
+    let cli = obtener_cliente(&tx, cliente_id)?;
+    if cli.anonimizado {
+        return Err(ErrorMostrador::Validacion(
+            "Este cliente ya fue anonimizado previamente.".to_string(),
+        ));
+    }
+    let alias = format!("Cliente anonimizado #{cliente_id}");
+    // Si tiene saldo 0 se da de baja lógica; si mantiene saldo contable queda oculto de nuevas altas/filtros vía anonimizado.
+    let nuevo_activo = if cli.saldo_centavos == 0 {
+        0_i64
+    } else {
+        1_i64
+    };
+    tx.execute(
+        "UPDATE clientes
+         SET nombre = ?1, documento = '', condicion_iva = 'consumidor_final',
+             telefono = '', email = '', direccion = '', nota = 'Datos suprimidos (Ley 25.326)',
+             limite_centavos = 0, activo = ?2, anonimizado = 1
+         WHERE id = ?3",
+        params![alias, nuevo_activo, cliente_id],
+    )?;
+    tx.execute(
+        "UPDATE ventas SET cliente_nombre = ?1 WHERE cliente_id = ?2",
+        params![alias, cliente_id],
+    )?;
+    tx.execute(
+        "UPDATE presupuestos SET cliente_nombre = ?1 WHERE cliente_id = ?2",
+        params![alias, cliente_id],
+    )?;
+    seguridad::registrar_auditoria(
+        &tx,
+        Some(actor),
+        "cliente_anonimizar",
+        "cliente",
+        Some(cliente_id),
+        &format!("Anonimización Ley 25.326 cliente #{cliente_id}: {motivo_l}"),
+    )?;
+    tx.commit()?;
+    obtener_cliente(conn, cliente_id)
 }

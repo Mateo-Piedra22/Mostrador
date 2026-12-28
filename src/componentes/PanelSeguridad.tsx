@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { KeyRound, Plus, Shield, Trash2, Users } from "lucide-react";
 import { ModalSupervisor } from "./ModalSupervisor";
+import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { parsearEnteroNoNegativo } from "../lib/dinero";
+import { extraerMensajeError } from "../lib/ipc";
 import {
   actualizarConfigSeguridad,
   eliminarRol,
@@ -21,7 +24,7 @@ import { enEntornoTauri } from "../lib/tauri";
 
 type TabSeguridad = "politicas" | "usuarios" | "roles" | "auditoria";
 
-/** Panel completo de Fase 1: políticas de acceso, usuarios, roles/permisos y auditoría. */
+/** Panel de políticas de acceso, usuarios, roles/permisos y auditoría. */
 export function PanelSeguridad() {
   const [tab, setTab] = useState<TabSeguridad>("politicas");
   const [config, setConfig] = useState<ConfigSeguridad>({
@@ -52,6 +55,8 @@ export function PanelSeguridad() {
   const [rPermisos, setRPermisos] = useState<string[]>([]);
 
   const [modalSup, setModalSup] = useState(false);
+  const [rolAEliminar, setRolAEliminar] = useState<RolDetalle | null>(null);
+  const [eliminandoRol, setEliminandoRol] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
   const cargarTodo = useCallback(async () => {
@@ -79,8 +84,11 @@ export function PanelSeguridad() {
           return rs[0].id;
         });
       }
-    } catch {
-      setAviso({ tipo: "err", texto: "No se pudieron cargar los datos de seguridad." });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudieron cargar los datos de seguridad."),
+      });
     }
   }, []);
 
@@ -114,13 +122,6 @@ export function PanelSeguridad() {
     setRPermisos(["pos.sell"]);
   }
 
-  function extraerMensajeError(err: unknown, respaldo: string): string {
-    if (err && typeof err === "object" && "mensaje" in err) {
-      return String((err as { mensaje: unknown }).mensaje);
-    }
-    return respaldo;
-  }
-
   async function manejarGuardarPoliticas(ev: FormEvent) {
     ev.preventDefault();
     try {
@@ -128,7 +129,10 @@ export function PanelSeguridad() {
       setConfig(guardado);
       setAviso({ tipo: "ok", texto: "Políticas de seguridad guardadas." });
     } catch (err) {
-      setAviso({ tipo: "err", texto: extraerMensajeError(err, "Error al guardar políticas.") });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "Error al guardar políticas."),
+      });
     }
   }
 
@@ -153,7 +157,10 @@ export function PanelSeguridad() {
       await cargarTodo();
       setAviso({ tipo: "ok", texto: "Usuario guardado correctamente." });
     } catch (err) {
-      setAviso({ tipo: "err", texto: extraerMensajeError(err, "Error al guardar usuario.") });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "Error al guardar usuario."),
+      });
     }
   }
 
@@ -175,19 +182,29 @@ export function PanelSeguridad() {
       seleccionarRol(res);
       setAviso({ tipo: "ok", texto: `Rol '${res.nombre}' guardado.` });
     } catch (err) {
-      setAviso({ tipo: "err", texto: extraerMensajeError(err, "Error al guardar el rol.") });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "Error al guardar el rol."),
+      });
     }
   }
 
-  async function manejarEliminarRol(id: number) {
-    if (!enEntornoTauri()) return;
+  async function confirmarEliminarRol() {
+    if (!rolAEliminar || !enEntornoTauri()) return;
+    setEliminandoRol(true);
     try {
-      await eliminarRol(id);
+      await eliminarRol(rolAEliminar.id);
+      setRolAEliminar(null);
       prepararNuevoRol();
       await cargarTodo();
       setAviso({ tipo: "ok", texto: "Rol personalizado eliminado." });
     } catch (err) {
-      setAviso({ tipo: "err", texto: extraerMensajeError(err, "No se pudo eliminar el rol.") });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo eliminar el rol."),
+      });
+    } finally {
+      setEliminandoRol(false);
     }
   }
 
@@ -201,7 +218,10 @@ export function PanelSeguridad() {
       });
       setAuditoria(filas);
     } catch (err) {
-      setAviso({ tipo: "err", texto: extraerMensajeError(err, "Error al filtrar auditoría.") });
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "Error al filtrar auditoría."),
+      });
     }
   }
 
@@ -298,7 +318,12 @@ export function PanelSeguridad() {
                   min={15}
                   max={1440}
                   value={config.sesion_ttl_min}
-                  onChange={(e) => setConfig({ ...config, sesion_ttl_min: Number(e.target.value) })}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      sesion_ttl_min: parsearEnteroNoNegativo(e.target.value, 1440) ?? 480,
+                    })
+                  }
                 />
               </div>
               <div className="campo">
@@ -310,7 +335,10 @@ export function PanelSeguridad() {
                   max={10}
                   value={config.max_intentos_login}
                   onChange={(e) =>
-                    setConfig({ ...config, max_intentos_login: Number(e.target.value) })
+                    setConfig({
+                      ...config,
+                      max_intentos_login: parsearEnteroNoNegativo(e.target.value, 10) ?? 5,
+                    })
                   }
                 />
               </div>
@@ -323,7 +351,10 @@ export function PanelSeguridad() {
                   max={60}
                   value={config.bloqueo_login_min}
                   onChange={(e) =>
-                    setConfig({ ...config, bloqueo_login_min: Number(e.target.value) })
+                    setConfig({
+                      ...config,
+                      bloqueo_login_min: parsearEnteroNoNegativo(e.target.value, 60) ?? 5,
+                    })
                   }
                 />
               </div>
@@ -361,7 +392,7 @@ export function PanelSeguridad() {
               <select
                 id="u-rol"
                 value={uRolId}
-                onChange={(e) => setURolId(Number(e.target.value))}
+                onChange={(e) => setURolId(parsearEnteroNoNegativo(e.target.value) ?? 1)}
               >
                 {roles.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -489,6 +520,7 @@ export function PanelSeguridad() {
                 <input
                   id="r-codigo"
                   type="text"
+                  spellCheck={false}
                   value={rCodigo}
                   disabled={Boolean(rolActual?.sistema)}
                   onChange={(e) => setRCodigo(e.target.value)}
@@ -548,7 +580,7 @@ export function PanelSeguridad() {
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => void manejarEliminarRol(rolActual.id)}
+                  onClick={() => setRolAEliminar(rolActual)}
                 >
                   <Trash2 size={15} aria-hidden="true" />
                   <span>Eliminar rol</span>
@@ -621,6 +653,16 @@ export function PanelSeguridad() {
           });
         }}
         onCerrar={() => setModalSup(false)}
+      />
+
+      <DialogoConfirmacion
+        abierto={rolAEliminar !== null}
+        titulo={rolAEliminar ? `Eliminar rol ${rolAEliminar.nombre}` : "Eliminar rol"}
+        descripcion="Se eliminará este rol personalizado de forma permanente (solo es posible si no tiene usuarios asignados)."
+        etiquetaConfirmar="Eliminar rol"
+        procesando={eliminandoRol}
+        onConfirmar={() => void confirmarEliminarRol()}
+        onCancelar={() => setRolAEliminar(null)}
       />
     </div>
   );

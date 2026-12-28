@@ -2,12 +2,12 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Tablas totales**: 49
-- **Columnas totales (incluye `ALTER TABLE`)**: 420
-- **Constraints de tabla / FTS5**: 53
-- **Índices explícitos**: 21 (0 `UNIQUE`)
+- **Tablas totales**: 51
+- **Columnas totales (incluye `ALTER TABLE`)**: 434
+- **Constraints de tabla / FTS5**: 55
+- **Índices explícitos**: 22 (0 `UNIQUE`)
 - **Triggers**: 3
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`
 
 ## Tablas
 
@@ -115,7 +115,7 @@
 
 ### `clientes`
 - Origen: `001_esquema_inicial.sql`
-- Columnas (13): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL`; `documento` (TEXT) — `NOT NULL DEFAULT ''`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'consumidor_final'`; `telefono` (TEXT) — `NOT NULL DEFAULT ''`; `email` (TEXT) — `NOT NULL DEFAULT ''`; `direccion` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `lista_precio_id` (INTEGER); `descuento_bps` (INTEGER) — `NOT NULL DEFAULT 0`; `saldo_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `limite_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `activo` (INTEGER) — `NOT NULL DEFAULT 1`
+- Columnas (14): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL`; `documento` (TEXT) — `NOT NULL DEFAULT ''`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'consumidor_final'`; `telefono` (TEXT) — `NOT NULL DEFAULT ''`; `email` (TEXT) — `NOT NULL DEFAULT ''`; `direccion` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `lista_precio_id` (INTEGER); `descuento_bps` (INTEGER) — `NOT NULL DEFAULT 0`; `saldo_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `limite_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `activo` (INTEGER) — `NOT NULL DEFAULT 1`; `anonimizado` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `006_integridad_y_ley25326.sql`)*
 - Constraints: `FOREIGN KEY (lista_precio_id) REFERENCES listas_precios(id) ON DELETE SET NULL`
 
 ### `cliente_movimientos`
@@ -144,7 +144,7 @@
 
 ### `venta_items`
 - Origen: `001_esquema_inicial.sql`
-- Columnas (13): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `variante` (TEXT) — `NOT NULL DEFAULT ''`; `unidad` (TEXT) — `NOT NULL DEFAULT 'u.'`; `cantidad_milli` (INTEGER) — `NOT NULL`; `precio_unit_centavos` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `alicuota_iva_bps` (INTEGER) — `NOT NULL DEFAULT 2100`; `total_linea_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Columnas (14): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `variante` (TEXT) — `NOT NULL DEFAULT ''`; `unidad` (TEXT) — `NOT NULL DEFAULT 'u.'`; `cantidad_milli` (INTEGER) — `NOT NULL`; `precio_unit_centavos` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `alicuota_iva_bps` (INTEGER) — `NOT NULL DEFAULT 2100`; `total_linea_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `variante_id` (INTEGER) — `REFERENCES producto_variantes(id) ON DELETE SET NULL` *(agregada en `006_integridad_y_ley25326.sql`)*
 - Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
 ### `venta_pagos`
@@ -174,7 +174,7 @@
 
 ### `compras`
 - Origen: `001_esquema_inicial.sql`
-- Columnas (8): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `proveedor_id` (INTEGER); `proveedor_nombre` (TEXT) — `NOT NULL DEFAULT ''`; `nro_comprobante` (TEXT) — `NOT NULL DEFAULT ''`; `total_centavos` (INTEGER) — `NOT NULL`; `pagado_de_caja` (INTEGER) — `NOT NULL DEFAULT 0`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `proveedor_id` (INTEGER); `proveedor_nombre` (TEXT) — `NOT NULL DEFAULT ''`; `nro_comprobante` (TEXT) — `NOT NULL DEFAULT ''`; `total_centavos` (INTEGER) — `NOT NULL`; `pagado_de_caja` (INTEGER) — `NOT NULL DEFAULT 0`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `usuario_id` (INTEGER) — `REFERENCES usuarios(id) ON DELETE SET NULL` *(agregada en `006_integridad_y_ley25326.sql`)*
 - Constraints: `FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE SET NULL`
 
 ### `compra_items`
@@ -235,6 +235,15 @@
 - Origen: `005_arca_y_cobros_digitales.sql`
 - Columnas (10): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `qr_habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `proveedor` (TEXT) — `NOT NULL DEFAULT 'transferencia_3_0'`; `alias_cbu` (TEXT) — `NOT NULL DEFAULT ''`; `nombre_comercio_qr` (TEXT) — `NOT NULL DEFAULT ''`; `ciudad_qr` (TEXT) — `NOT NULL DEFAULT 'Buenos Aires'`; `mp_habilitado` (INTEGER) — `NOT NULL DEFAULT 0`; `mp_pos_external_id` (TEXT) — `NOT NULL DEFAULT ''`; `mp_user_id` (TEXT) — `NOT NULL DEFAULT ''`; `actualizado_en` (TEXT) — `NOT NULL`
 
+### `importaciones_legacy`
+- Origen: `006_integridad_y_ley25326.sql`
+- Columnas (4): `hash_sha256` (TEXT) — `PRIMARY KEY`; `schema_origen` (INTEGER) — `NOT NULL`; `resumen_json` (TEXT) — `NOT NULL`; `importada_en` (TEXT) — `NOT NULL`
+
+### `autorizaciones_supervisor`
+- Origen: `006_integridad_y_ley25326.sql`
+- Columnas (7): `token_hash` (TEXT) — `PRIMARY KEY`; `cajero_usuario_id` (INTEGER) — `NOT NULL`; `supervisor_usuario_id` (INTEGER) — `NOT NULL`; `permiso` (TEXT) — `NOT NULL`; `creada_en` (TEXT) — `NOT NULL`; `expira_en` (TEXT) — `NOT NULL`; `usada` (INTEGER) — `NOT NULL DEFAULT 0`
+- Constraints: `FOREIGN KEY (cajero_usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE`; `FOREIGN KEY (supervisor_usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE`
+
 ## Índices
 
 | Índice | Tipo | Tabla | Columnas | Migración |
@@ -260,6 +269,7 @@
 | `idx_auditoria_accion` | INDEX | `auditoria` | `accion, fecha` | `002_seguridad_y_sesiones.sql` |
 | `idx_historial_precios_prod` | INDEX | `historial_precios` | `producto_id, fecha` | `003_catalogo_precios_historial.sql` |
 | `idx_historial_precios_fecha` | INDEX | `historial_precios` | `fecha` | `003_catalogo_precios_historial.sql` |
+| `idx_autorizaciones_exp` | INDEX | `autorizaciones_supervisor` | `expira_en, usada` | `006_integridad_y_ley25326.sql` |
 
 ## Triggers
 

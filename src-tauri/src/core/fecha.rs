@@ -1,7 +1,13 @@
 //! Utilidades de fecha y hora local (`es-AR`) para turnos, reportes y presupuestos.
 
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, FixedOffset, NaiveDate, Offset as _, Utc};
 use serde::{Deserialize, Serialize};
+
+/// Desplazamiento horario oficial de Argentina (ART, UTC-03:00 sin horario de verano).
+#[must_use]
+pub fn offset_argentina() -> FixedOffset {
+    FixedOffset::west_opt(3 * 3600).unwrap_or_else(|| Utc.fix())
+}
 
 /// Rango de fechas inclusivo en formato `YYYY-MM-DD`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,16 +22,43 @@ pub struct RangoFechas {
     pub etiqueta: String,
 }
 
-/// Devuelve la fecha y hora local actual en formato `YYYY-MM-DD HH:MM:SS`.
+/// Devuelve la fecha y hora actual de Argentina (`America/Argentina/Buenos_Aires`, UTC-3) en `YYYY-MM-DD HH:MM:SS`.
 #[must_use]
 pub fn ahora_local_iso() -> String {
-    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    Utc::now()
+        .with_timezone(&offset_argentina())
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }
 
-/// Devuelve la fecha local actual en formato `YYYY-MM-DD`.
+/// Devuelve la fecha y hora actual de Argentina en ISO 8601 estricto con offset (`YYYY-MM-DDTHH:MM:SS-03:00`).
+#[must_use]
+pub fn ahora_ar_iso8601() -> String {
+    Utc::now()
+        .with_timezone(&offset_argentina())
+        .format("%Y-%m-%dT%H:%M:%S-03:00")
+        .to_string()
+}
+
+/// Devuelve la fecha actual de Argentina en formato `YYYY-MM-DD` (evita desfase UTC 21:00–23:59 ART).
+#[must_use]
+pub fn hoy_ar_ymd() -> String {
+    Utc::now()
+        .with_timezone(&offset_argentina())
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// Devuelve la fecha actual de Argentina en formato `YYYY-MM-DD`.
 #[must_use]
 pub fn hoy_ymd() -> String {
-    Local::now().format("%Y-%m-%d").to_string()
+    hoy_ar_ymd()
+}
+
+/// Devuelve la fecha calendario actual de Argentina ([`NaiveDate`]).
+#[must_use]
+pub fn hoy_ar_naive() -> NaiveDate {
+    Utc::now().with_timezone(&offset_argentina()).date_naive()
 }
 
 /// Parsea el prefijo `YYYY-MM-DD` de una fecha o timestamp (`YYYY-MM-DD HH:MM`, ISO-8601).

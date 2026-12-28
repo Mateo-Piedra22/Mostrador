@@ -1,7 +1,5 @@
 import { useEffect, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { obtenerTokenSesion } from "./seguridad";
-import { enEntornoTauri } from "./tauri";
+import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 
 export interface Categoria {
   id: number;
@@ -82,7 +80,7 @@ export interface ProductoCatalogo {
   unidad_codigo: string;
   alicuota_iva_id: number | null;
   alicuota_iva_bps: number;
-  costo_centavos: number;
+  costo_centavos: number | null;
   precio_centavos: number;
   stock_milli: number;
   stock_min_milli: number;
@@ -93,6 +91,13 @@ export interface ProductoCatalogo {
   favorito: boolean;
   activo: boolean;
   codigo_principal: string;
+}
+
+export interface PaginaProductosCatalogo {
+  items: ProductoCatalogo[];
+  total: number;
+  offset: number;
+  limite: number;
 }
 
 export interface ProductoDetalle {
@@ -114,7 +119,7 @@ export interface GuardarProductoEntrada {
   proveedor_id: number | null;
   unidad_id: number | null;
   alicuota_iva_id: number | null;
-  costo_centavos: number;
+  costo_centavos: number | null;
   precio_centavos: number;
   stock_milli: number;
   stock_min_milli: number;
@@ -251,13 +256,22 @@ export interface ProveedorMovimiento {
   nota: string;
 }
 
-function tok(): string | null {
-  return obtenerTokenSesion();
+export interface ResolucionCodigoPos {
+  producto_id: number;
+  sku: string;
+  nombre: string;
+  variante: string;
+  unidad: string;
+  precio_centavos: number;
+  costo_centavos: number | null;
+  alicuota_iva_bps: number;
+  cantidad_milli: number;
+  origen: string;
 }
 
 export async function listarCategorias(): Promise<Categoria[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<Categoria[]>("listar_categorias", { token: tok() });
+  return invocarSeguro<Categoria[]>("listar_categorias", { token: obtenerTokenSesion() });
 }
 
 export async function guardarCategoria(entrada: {
@@ -267,26 +281,32 @@ export async function guardarCategoria(entrada: {
   orden: number;
   activa: boolean;
 }): Promise<Categoria> {
-  return invoke<Categoria>("guardar_categoria", { token: tok(), ...entrada });
+  return invocarSeguro<Categoria>("guardar_categoria", {
+    token: obtenerTokenSesion(),
+    ...entrada,
+  });
 }
 
 export async function listarUnidades(): Promise<UnidadMedida[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<UnidadMedida[]>("listar_unidades", { token: tok() });
+  return invocarSeguro<UnidadMedida[]>("listar_unidades", { token: obtenerTokenSesion() });
 }
 
 export async function listarAlicuotasIva(): Promise<AlicuotaIva[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<AlicuotaIva[]>("listar_alicuotas_iva", { token: tok() });
+  return invocarSeguro<AlicuotaIva[]>("listar_alicuotas_iva", { token: obtenerTokenSesion() });
 }
 
 export async function listarListasPrecios(): Promise<ListaPrecio[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<ListaPrecio[]>("listar_listas_precios", { token: tok() });
+  return invocarSeguro<ListaPrecio[]>("listar_listas_precios", { token: obtenerTokenSesion() });
 }
 
 export async function guardarListaPrecio(entrada: ListaPrecio): Promise<ListaPrecio> {
-  return invoke<ListaPrecio>("guardar_lista_precio", { token: tok(), entrada });
+  return invocarSeguro<ListaPrecio>("guardar_lista_precio", {
+    token: obtenerTokenSesion(),
+    entrada,
+  });
 }
 
 export async function listarProductosCatalogo(
@@ -294,25 +314,35 @@ export async function listarProductosCatalogo(
   categoriaId: number | null,
   soloActivos: boolean,
   soloBajoStock: boolean,
-): Promise<ProductoCatalogo[]> {
-  if (!enEntornoTauri()) return [];
-  return invoke<ProductoCatalogo[]>("listar_productos_catalogo", {
-    token: tok(),
+  limite = 100,
+  offset = 0,
+): Promise<PaginaProductosCatalogo> {
+  if (!enEntornoTauri()) return { items: [], total: 0, offset, limite };
+  return invocarSeguro<PaginaProductosCatalogo>("listar_productos_catalogo", {
+    token: obtenerTokenSesion(),
     busqueda,
     categoriaId,
     soloActivos,
     soloBajoStock,
+    limite,
+    offset,
   });
 }
 
 export async function obtenerProductoDetalle(id: number): Promise<ProductoDetalle> {
-  return invoke<ProductoDetalle>("obtener_producto_detalle", { token: tok(), id });
+  return invocarSeguro<ProductoDetalle>("obtener_producto_detalle", {
+    token: obtenerTokenSesion(),
+    id,
+  });
 }
 
 export async function guardarProducto(
   entrada: GuardarProductoEntrada,
 ): Promise<ProductoDetalle> {
-  return invoke<ProductoDetalle>("guardar_producto", { token: tok(), entrada });
+  return invocarSeguro<ProductoDetalle>("guardar_producto", {
+    token: obtenerTokenSesion(),
+    entrada,
+  });
 }
 
 export async function ajustarStock(
@@ -320,7 +350,12 @@ export async function ajustarStock(
   deltaMilli: number,
   motivo: string,
 ): Promise<number> {
-  return invoke<number>("ajustar_stock", { token: tok(), productoId, deltaMilli, motivo });
+  return invocarSeguro<number>("ajustar_stock", {
+    token: obtenerTokenSesion(),
+    productoId,
+    deltaMilli,
+    motivo,
+  });
 }
 
 export async function listarKardex(
@@ -328,21 +363,28 @@ export async function listarKardex(
   limite = 100,
 ): Promise<MovimientoStockItem[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<MovimientoStockItem[]>("listar_kardex", { token: tok(), productoId, limite });
+  return invocarSeguro<MovimientoStockItem[]>("listar_kardex", {
+    token: obtenerTokenSesion(),
+    productoId,
+    limite,
+  });
 }
 
 export async function previsualizarAumentoMasivo(
   filtro: FiltroAumentoMasivo,
 ): Promise<VistaPreviaAumento[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<VistaPreviaAumento[]>("previsualizar_aumento_masivo", {
-    token: tok(),
+  return invocarSeguro<VistaPreviaAumento[]>("previsualizar_aumento_masivo", {
+    token: obtenerTokenSesion(),
     filtro,
   });
 }
 
 export async function aplicarAumentoMasivo(filtro: FiltroAumentoMasivo): Promise<number> {
-  return invoke<number>("aplicar_aumento_masivo", { token: tok(), filtro });
+  return invocarSeguro<number>("aplicar_aumento_masivo", {
+    token: obtenerTokenSesion(),
+    filtro,
+  });
 }
 
 export async function listarHistorialPrecios(
@@ -350,8 +392,8 @@ export async function listarHistorialPrecios(
   limite = 100,
 ): Promise<HistorialPrecioItem[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<HistorialPrecioItem[]>("listar_historial_precios", {
-    token: tok(),
+  return invocarSeguro<HistorialPrecioItem[]>("listar_historial_precios", {
+    token: obtenerTokenSesion(),
     productoId,
     limite,
   });
@@ -359,11 +401,14 @@ export async function listarHistorialPrecios(
 
 export async function listarPromociones(): Promise<Promocion[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<Promocion[]>("listar_promociones", { token: tok() });
+  return invocarSeguro<Promocion[]>("listar_promociones", { token: obtenerTokenSesion() });
 }
 
 export async function guardarPromocion(entrada: Promocion): Promise<Promocion> {
-  return invoke<Promocion>("guardar_promocion", { token: tok(), entrada });
+  return invocarSeguro<Promocion>("guardar_promocion", {
+    token: obtenerTokenSesion(),
+    entrada,
+  });
 }
 
 export async function obtenerConfigBalanza(): Promise<ConfigBalanza> {
@@ -378,61 +423,59 @@ export async function obtenerConfigBalanza(): Promise<ConfigBalanza> {
       decimales_precio: 2,
     };
   }
-  return invoke<ConfigBalanza>("obtener_config_balanza", { token: tok() });
+  return invocarSeguro<ConfigBalanza>("obtener_config_balanza", { token: obtenerTokenSesion() });
 }
 
 export async function guardarConfigBalanza(cfg: ConfigBalanza): Promise<ConfigBalanza> {
-  return invoke<ConfigBalanza>("guardar_config_balanza", { token: tok(), cfg });
+  return invocarSeguro<ConfigBalanza>("guardar_config_balanza", {
+    token: obtenerTokenSesion(),
+    cfg,
+  });
 }
 
-export async function parsearEtiquetaBalanza(
-  codigo: string,
-): Promise<LecturaBalanza | null> {
+export async function parsearEtiquetaBalanza(codigo: string): Promise<LecturaBalanza | null> {
   if (!enEntornoTauri()) return null;
-  return invoke<LecturaBalanza | null>("parsear_etiqueta_balanza", { token: tok(), codigo });
-}
-
-export interface ResolucionCodigoPos {
-  producto_id: number;
-  sku: string;
-  nombre: string;
-  variante: string;
-  unidad: string;
-  precio_centavos: number;
-  costo_centavos: number;
-  alicuota_iva_bps: number;
-  cantidad_milli: number;
-  origen: string;
+  return invocarSeguro<LecturaBalanza | null>("parsear_etiqueta_balanza", {
+    token: obtenerTokenSesion(),
+    codigo,
+  });
 }
 
 export async function resolverCodigoBarrasPos(
   codigo: string,
 ): Promise<ResolucionCodigoPos | null> {
   if (!enEntornoTauri()) return null;
-  return invoke<ResolucionCodigoPos | null>("resolver_codigo_barras_pos", {
-    token: tok(),
+  return invocarSeguro<ResolucionCodigoPos | null>("resolver_codigo_barras_pos", {
+    token: obtenerTokenSesion(),
     codigo,
   });
 }
 
 export async function listarProveedores(): Promise<Proveedor[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<Proveedor[]>("listar_proveedores", { token: tok() });
+  return invocarSeguro<Proveedor[]>("listar_proveedores", { token: obtenerTokenSesion() });
 }
 
 export async function guardarProveedor(entrada: Proveedor): Promise<Proveedor> {
-  return invoke<Proveedor>("guardar_proveedor", { token: tok(), entrada });
+  return invocarSeguro<Proveedor>("guardar_proveedor", {
+    token: obtenerTokenSesion(),
+    entrada,
+  });
 }
 
-export async function registrarCompra(
-  entrada: RegistrarCompraEntrada,
-): Promise<CompraResumen> {
-  return invoke<CompraResumen>("registrar_compra", { token: tok(), entrada });
+export async function registrarCompra(entrada: RegistrarCompraEntrada): Promise<CompraResumen> {
+  return invocarSeguro<CompraResumen>("registrar_compra", {
+    token: obtenerTokenSesion(),
+    entrada,
+  });
 }
 
 export async function listarCompras(limite = 100): Promise<CompraResumen[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<CompraResumen[]>("listar_compras", { token: tok(), limite });
+  return invocarSeguro<CompraResumen[]>("listar_compras", {
+    token: obtenerTokenSesion(),
+    limite,
+  });
 }
 
 export async function registrarPagoProveedor(
@@ -441,8 +484,8 @@ export async function registrarPagoProveedor(
   nota: string,
   pagadoDeCaja: boolean,
 ): Promise<number> {
-  return invoke<number>("registrar_pago_proveedor", {
-    token: tok(),
+  return invocarSeguro<number>("registrar_pago_proveedor", {
+    token: obtenerTokenSesion(),
     proveedorId,
     montoCentavos,
     nota,
@@ -454,16 +497,16 @@ export async function listarMovimientosProveedor(
   proveedorId: number,
 ): Promise<ProveedorMovimiento[]> {
   if (!enEntornoTauri()) return [];
-  return invoke<ProveedorMovimiento[]>("listar_movimientos_proveedor", {
-    token: tok(),
+  return invocarSeguro<ProveedorMovimiento[]>("listar_movimientos_proveedor", {
+    token: obtenerTokenSesion(),
     proveedorId,
   });
 }
 
 /**
  * Interceptor global de lector de código de barras USB HID (keyboard wedge).
- * Distingue ráfagas rápidas (< 45 ms entre teclas terminadas en Enter) sin
- * interferir con la escritura manual del operador.
+ * Distingue ráfagas rápidas (< 45 ms entre teclas terminadas en Enter o Tab),
+ * ignora escritura normal en inputs/textareas/selects y evita el doble submit del form.
  */
 export function useEscanerHidGlobal(onCodigo: (codigo: string) => void, activo = true) {
   const bufferRef = useRef("");
@@ -473,13 +516,29 @@ export function useEscanerHidGlobal(onCodigo: (codigo: string) => void, activo =
 
   useEffect(() => {
     if (!activo) return;
+
+    function esCampoEditable(target: EventTarget | null): boolean {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        return target.dataset.scannerOk !== "true";
+      }
+      return target.isContentEditable;
+    }
+
     function manejarTecla(ev: KeyboardEvent) {
+      if (esCampoEditable(ev.target)) {
+        bufferRef.current = "";
+        return;
+      }
+
       const ahora = performance.now();
       const gap = ahora - ultimoTsRef.current;
       ultimoTsRef.current = ahora;
 
-      if (ev.key === "Enter") {
-        if (bufferRef.current.length >= 6 && gap < 80) {
+      if (ev.key === "Enter" || ev.key === "Tab") {
+        if (bufferRef.current.length >= 4 && gap < 60) {
+          ev.preventDefault();
           const codigo = bufferRef.current;
           bufferRef.current = "";
           callbackRef.current(codigo);
@@ -490,7 +549,7 @@ export function useEscanerHidGlobal(onCodigo: (codigo: string) => void, activo =
       }
 
       if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-        if (gap > 60) {
+        if (gap > 50) {
           bufferRef.current = ev.key;
         } else {
           bufferRef.current += ev.key;

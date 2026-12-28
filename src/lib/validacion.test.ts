@@ -1,37 +1,62 @@
 import { describe, expect, it } from "vitest";
+import vectores from "../../fixtures/vectores_paridad.json";
 import {
+  formatearCuitEnVivo,
+  sugerirTypoEmail,
+  validarCbuCvu,
   validarCuitArgentino,
+  validarDniArgentino,
   validarEan13,
+  validarEan8,
   validarEmail,
   validarPin,
+  validarSku,
   validarTelefono,
+  validarTextoObligatorio,
 } from "./validacion";
 
 describe("validacion (paridad exacta con Rust)", () => {
-  it("valida CUIT argentino con Módulo 11", () => {
-    expect(validarCuitArgentino("20111111112")).toBe("20-11111111-2");
-    expect(validarCuitArgentino("20-11111111-2")).toBe("20-11111111-2");
-    expect(validarCuitArgentino("20-11111111-9")).toBeNull();
-    expect(validarCuitArgentino("30-71122334-5")).toBeNull();
+  it("pasa todos los vectores SSOT de validar_cuit_argentino", () => {
+    for (const v of vectores.validacion.validar_cuit_argentino) {
+      expect(validarCuitArgentino(v.entrada), v.entrada).toBe(v.esperado);
+    }
   });
 
-  it("valida EAN-13 GS1", () => {
-    expect(validarEan13("7790895000997")).toBe(true);
-    expect(validarEan13("7790895000998")).toBe(false);
-    expect(validarEan13("779089")).toBe(false);
+  it("pasa todos los vectores SSOT de validar_cbu_cvu y validar_dni_argentino", () => {
+    for (const v of vectores.validacion.validar_cbu_cvu) {
+      expect(validarCbuCvu(v.entrada)?.tipo ?? null, v.entrada).toBe(v.esperado_tipo);
+    }
+    for (const v of vectores.validacion.validar_dni_argentino) {
+      expect(validarDniArgentino(v.entrada), v.entrada).toBe(v.esperado);
+    }
   });
 
-  it("valida teléfono, email y PIN", () => {
-    expect(validarTelefono("")).toBe(true);
-    expect(validarTelefono("+54 11 5555-0100")).toBe(true);
-    expect(validarTelefono("------")).toBe(false);
-    expect(validarTelefono("11.5555.0100")).toBe(false);
+  it("pasa todos los vectores SSOT de EAN, teléfono, email, SKU y PIN", () => {
+    for (const v of vectores.validacion.validar_ean13) {
+      expect(validarEan13(v.entrada), v.entrada).toBe(v.esperado);
+    }
+    for (const v of vectores.validacion.validar_ean8) {
+      expect(validarEan8(v.entrada), v.entrada).toBe(v.esperado);
+    }
+    for (const v of vectores.validacion.validar_telefono) {
+      expect(validarTelefono(v.entrada), v.entrada).toBe(v.esperado);
+    }
+    for (const v of vectores.validacion.validar_email) {
+      expect(validarEmail(v.entrada), v.entrada).toBe(v.esperado);
+    }
+    for (const v of vectores.validacion.validar_sku) {
+      expect(validarSku(v.entrada) !== null, v.entrada).toBe(v.esperado);
+    }
+    for (const v of vectores.validacion.validar_pin) {
+      expect(validarPin(v.entrada), v.entrada).toBe(v.esperado);
+    }
+  });
 
-    expect(validarEmail("ventas@local.com.ar")).toBe(true);
-    expect(validarEmail("mal@")).toBe(false);
-
-    expect(validarPin("1234")).toBe(true);
-    expect(validarPin("123")).toBe(false);
-    expect(validarPin("12ab")).toBe(false);
+  it("ofrece helpers locales de formato CUIT, texto obligatorio y typo de email", () => {
+    expect(formatearCuitEnVivo("20111111112")).toBe("20-11111111-2");
+    expect(validarTextoObligatorio("  hola  ", 10)).toBe("hola");
+    expect(validarTextoObligatorio("   ", 10)).toBeNull();
+    expect(sugerirTypoEmail("juan@gmial.com")).toBe("juan@gmail.com");
+    expect(sugerirTypoEmail("juan@gmail.com")).toBeNull();
   });
 });

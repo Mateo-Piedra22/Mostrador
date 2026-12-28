@@ -10,7 +10,9 @@ describe("App y BannerActualizacion", () => {
       await screen.findByRole("heading", { name: /Fundación de Mostrador · Fase 0/i }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Almacén \/ Fiambrería/i })).toBeInTheDocument();
-    expect(screen.getByText(/Facturación ARCA \(Fase 5\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Facturación ARCA \(Fase 10\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Modo vista previa \(sin base local\)/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Integridad: OK/i)).not.toBeInTheDocument();
   });
 
   it("muestra el aviso cuando existe una nueva versión disponible", () => {

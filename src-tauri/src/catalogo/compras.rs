@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::core::fecha::ahora_local_iso;
-use crate::core::validacion::validar_cuit_argentino;
+use crate::core::validacion::{validar_cuit_argentino, validar_email, validar_telefono};
 use crate::error::ErrorMostrador;
 use crate::seguridad::{registrar_auditoria, ContextoSesion};
 
@@ -146,6 +146,8 @@ pub fn guardar_proveedor(
     } else {
         validar_cuit_argentino(cuit_raw)?
     };
+    let telefono = validar_telefono(&entrada.telefono)?;
+    let email = validar_email(&entrada.email)?;
     let cuit = cuit.as_str();
     let id = if entrada.id > 0 {
         conn.execute(
@@ -155,8 +157,8 @@ pub fn guardar_proveedor(
             params![
                 nombre,
                 cuit,
-                entrada.telefono.trim(),
-                entrada.email.trim(),
+                telefono,
+                email,
                 entrada.direccion.trim(),
                 entrada.nota.trim(),
                 i64::from(entrada.activo),
@@ -171,8 +173,8 @@ pub fn guardar_proveedor(
             params![
                 nombre,
                 cuit,
-                entrada.telefono.trim(),
-                entrada.email.trim(),
+                telefono,
+                email,
                 entrada.direccion.trim(),
                 entrada.nota.trim(),
                 i64::from(entrada.activo),
@@ -189,8 +191,8 @@ pub fn guardar_proveedor(
         id,
         nombre: nombre.to_string(),
         cuit: cuit.to_string(),
-        telefono: entrada.telefono.trim().to_string(),
-        email: entrada.email.trim().to_string(),
+        telefono,
+        email,
         direccion: entrada.direccion.trim().to_string(),
         nota: entrada.nota.trim().to_string(),
         saldo_centavos: saldo,
@@ -233,8 +235,8 @@ pub fn registrar_compra(
     }
 
     tx.execute(
-        "INSERT INTO compras (fecha, proveedor_id, proveedor_nombre, nro_comprobante, total_centavos, pagado_de_caja, nota)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO compras (fecha, proveedor_id, proveedor_nombre, nro_comprobante, total_centavos, pagado_de_caja, nota, usuario_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             ahora,
             entrada.proveedor_id,
@@ -243,6 +245,7 @@ pub fn registrar_compra(
             total_centavos,
             i64::from(entrada.pagado_de_caja),
             entrada.nota.trim(),
+            actor.usuario_id,
         ],
     )?;
     let compra_id = tx.last_insert_rowid();

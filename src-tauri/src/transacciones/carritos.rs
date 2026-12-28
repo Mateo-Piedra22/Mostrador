@@ -30,8 +30,9 @@ pub struct LineaCarrito {
     pub precio_unit_centavos: i64,
     /// Precio original del catálogo al agregar la línea.
     pub precio_orig_centavos: i64,
-    /// Costo unitario de reposición.
-    pub costo_unit_centavos: i64,
+    /// Costo unitario de reposición (`None` si el actor no tiene `catalog.see_cost`).
+    #[serde(default)]
+    pub costo_unit_centavos: Option<i64>,
     /// Alícuota de IVA en basis points (`2100` = 21%, `1050` = 10,5%).
     pub alicuota_iva_bps: u32,
     /// Nota opcional de la línea.
@@ -177,7 +178,7 @@ pub fn aparcar_carrito(
         let json = serde_json::to_string(estado)?;
         let ahora = ahora_local_iso();
         let label = if etiqueta.trim().is_empty() {
-            format!("Espera {}", &ahora[11..16])
+            format!("Espera {}", ahora.get(11..16).unwrap_or("00:00"))
         } else {
             etiqueta.trim().to_string()
         };
@@ -212,7 +213,7 @@ pub fn retomar_carrito(
     };
     let actual = obtener_carrito_y_esperas(conn, clave_sesion)?.activo;
     if !actual.lineas.is_empty() {
-        let _ = aparcar_carrito(conn, clave_sesion, "Auto-espera", &actual)?;
+        let _guardado = aparcar_carrito(conn, clave_sesion, "Auto-espera", &actual)?;
     }
     let retomado: EstadoCarrito = serde_json::from_str(&raw)?;
     conn.execute("DELETE FROM carritos_activos WHERE id = ?1", [espera_id])?;

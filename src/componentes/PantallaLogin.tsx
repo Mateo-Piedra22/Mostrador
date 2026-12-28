@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Eye, EyeOff, Lock } from "lucide-react";
 import { LogoMostrador } from "./LogoMostrador";
+import { extraerMensajeError } from "../lib/ipc";
 import {
   iniciarSesion,
   listarUsuariosLogin,
@@ -32,8 +33,10 @@ export function PantallaLogin({ onExito }: Props) {
           setUsuario(lista[0].nombre);
         }
       })
-      .catch(() => {
-        if (activo) setError("No se pudo cargar la lista de usuarios.");
+      .catch((err) => {
+        if (activo) {
+          setError(extraerMensajeError(err, "No se pudo cargar la lista de usuarios."));
+        }
       });
     return () => {
       activo = false;
@@ -57,11 +60,7 @@ export function PantallaLogin({ onExito }: Props) {
       setPin("");
       onExito(res.sesion);
     } catch (err) {
-      const msg =
-        err && typeof err === "object" && "mensaje" in err
-          ? String((err as { mensaje: unknown }).mensaje)
-          : "Usuario o PIN incorrectos.";
-      setError(msg);
+      setError(extraerMensajeError(err, "Usuario o PIN incorrectos."));
     } finally {
       setEnviando(false);
     }
