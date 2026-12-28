@@ -79,6 +79,8 @@ export function DrawerProducto({
   editId,
   detalleOriginal,
   imgInicialUrl,
+  codigoEscaneadoInicial,
+  imagenPendienteBase64,
   seriesIniciales,
   categorias,
   proveedores,
@@ -98,6 +100,8 @@ export function DrawerProducto({
   editId: number | null;
   detalleOriginal: ProductoDetalle | null;
   imgInicialUrl: string | null;
+  codigoEscaneadoInicial?: string | null | undefined;
+  imagenPendienteBase64?: string | null | undefined;
   seriesIniciales: SerieProducto[];
   categorias: Categoria[];
   proveedores: Proveedor[];
@@ -230,16 +234,32 @@ export function DrawerProducto({
       setStockMin("0");
       setStockObj("0");
       setControlaStock(true);
-      setCodigos([]);
+      setCodigos(
+        codigoEscaneadoInicial
+          ? [{ id: 0, codigo: codigoEscaneadoInicial, es_principal: true, cantidad_bulto_milli: 1000 }]
+          : [],
+      );
       setVariantes([]);
       setLotes([]);
       setSeries([]);
       setEsCombo(false);
       setComboComponentes([]);
-      setImgDataUrl(null);
+      setImgDataUrl(
+        imagenPendienteBase64 ? `data:image/jpeg;base64,${imagenPendienteBase64}` : null,
+      );
       setImgAlt("");
     }
-  }, [abierto, editId, detalleOriginal, imgInicialUrl, seriesIniciales, unidades, alicuotas]);
+  }, [
+    abierto,
+    editId,
+    detalleOriginal,
+    imgInicialUrl,
+    codigoEscaneadoInicial,
+    imagenPendienteBase64,
+    seriesIniciales,
+    unidades,
+    alicuotas,
+  ]);
 
   // Búsqueda en servidor de componentes para combos (sin tope local).
   useEffect(() => {
@@ -407,7 +427,7 @@ export function DrawerProducto({
 
     setGuardando(true);
     try {
-      await guardarProducto({
+      const guardado = await guardarProducto({
         id: editId,
         sku: sku.trim(),
         nombre: nombre.trim(),
@@ -433,6 +453,11 @@ export function DrawerProducto({
         lotes,
         combo_componentes: esCombo ? comboComponentes : [],
       });
+      if (imagenPendienteBase64 && guardado.producto.id > 0) {
+        await guardarImagenProducto(guardado.producto.id, imagenPendienteBase64, nombre.trim()).catch(
+          () => {},
+        );
+      }
       const msg = editId ? "Producto actualizado correctamente." : "Producto creado correctamente.";
       await onGuardado(msg);
       onCerrar();

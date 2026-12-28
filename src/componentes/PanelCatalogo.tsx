@@ -29,6 +29,7 @@ import {
   obtenerConfigBalanza,
   obtenerImagenDataUrl,
   obtenerProductoDetalle,
+  resolverCodigoBarrasPos,
   type AlicuotaIva,
   type Categoria,
   type ConfigBalanza,
@@ -45,7 +46,13 @@ import {
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import { formatearEnteroEs, parsearEnteroNoNegativo } from "../lib/dinero";
-import { extraerMensajeError } from "../lib/ipc";
+import {
+  parsearCodigoEscaner,
+  reproducirBeepEscaner,
+  useEscanerHidGlobal,
+} from "../lib/escanerHid";
+import { suscribirLecturasMoviles, useConfigEscanerHid } from "../lib/escaner_movil";
+import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
 
 type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas" | "csv";
 
@@ -96,7 +103,10 @@ export function PanelCatalogo() {
   const [editId, setEditId] = useState<number | null>(null);
   const [detalleOriginal, setDetalleOriginal] = useState<ProductoDetalle | null>(null);
   const [imgDrawerUrl, setImgDrawerUrl] = useState<string | null>(null);
+  const [codigoEscaneado, setCodigoEscaneado] = useState<string | null>(null);
+  const [imagenPendienteB64, setImagenPendienteB64] = useState<string | null>(null);
   const [seriesDrawer, setSeriesDrawer] = useState<SerieProducto[]>([]);
+  const cfgHid = useConfigEscanerHid();
 
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const thumbsPedidosRef = useRef<Set<string>>(new Set());
@@ -218,6 +228,8 @@ export function PanelCatalogo() {
     setEditId(null);
     setDetalleOriginal(null);
     setImgDrawerUrl(null);
+    setCodigoEscaneado(null);
+    setImagenPendienteB64(null);
     setSeriesDrawer([]);
     setDrawerAbierto(true);
   }
@@ -228,8 +240,75 @@ export function PanelCatalogo() {
     setEditId(null);
     setDetalleOriginal(null);
     setImgDrawerUrl(null);
+    setCodigoEscaneado(null);
+    setImagenPendienteB64(null);
     setSeriesDrawer([]);
   }
+
+  const procesarCodigoCatalogo = useCallback(
+    async (raw: string, imagenB64?: string | null) => {
+      const parsed = parsearCodigoEscaner(raw);
+      const cod =
+        parsed.tipo === "gs1"
+          ? (parsed.gtin ?? parsed.raw)
+          : parsed.tipo === "codigo"
+            ? parsed.codigo
+            : parsed.raw;
+      if (!enEntornoTauri()) {
+        setBusqueda(cod);
+        return;
+      }
+      try {
+        const res = await resolverCodigoBarrasPos(cod);
+        if (res && puedeEditar) {
+          reproducirBeepEscaner("ok", cfgHid.sonido_habilitado);
+          await manejarEditarProducto(res.producto_id);
+          return;
+        }
+      } catch {
+        // Si no existe o falla la resolución rápida, se abre el alta pre-cargada.
+      }
+      if (puedeEditar) {
+        reproducirBeepEscaner("warn", cfgHid.sonido_habilitado);
+        setEditId(null);
+        setDetalleOriginal(null);
+        setImgDrawerUrl(null);
+        setCodigoEscaneado(cod);
+        setImagenPendienteB64(imagenB64 ?? null);
+        setSeriesDrawer([]);
+        setDrawerAbierto(true);
+        toast.info(`Código ${cod} listo para alta de producto.`);
+      } else {
+        setBusqueda(cod);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cfgHid.sonido_habilitado, puedeEditar],
+  );
+
+  useEscanerHidGlobal(
+    (cod) => {
+      void procesarCodigoCatalogo(cod, null);
+    },
+    {
+      activo: true,
+      prefijo: cfgHid.prefijo,
+      sufijo: cfgHid.sufijo,
+      terminador: cfgHid.terminador,
+      maxIntervaloMs: cfgHid.tolerancia_ms,
+      usarMapaUs: cfgHid.usar_mapa_us,
+    },
+  );
+
+  useEffect(
+    () =>
+      suscribirLecturasMoviles((lectura) => {
+        if (lectura.modo === "alta_catalogo") {
+          void procesarCodigoCatalogo(lectura.codigo, lectura.imagen_base64);
+        }
+      }),
+    [procesarCodigoCatalogo],
+  );
 
   async function manejarEditarProducto(id: number) {
     const seq = ++editReqSeqRef.current;
@@ -464,6 +543,8 @@ export function PanelCatalogo() {
         editId={editId}
         detalleOriginal={detalleOriginal}
         imgInicialUrl={imgDrawerUrl}
+        codigoEscaneadoInicial={codigoEscaneado}
+        imagenPendienteBase64={imagenPendienteB64}
         seriesIniciales={seriesDrawer}
         categorias={categorias}
         proveedores={proveedores}

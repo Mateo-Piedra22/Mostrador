@@ -2,8 +2,8 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Comandos declarados**: 135
-- **Comandos registrados en `src-tauri/src/lib.rs`**: 135
+- **Comandos declarados**: 147
+- **Comandos registrados en `src-tauri/src/lib.rs`**: 147
 
 | Comando | Tipo | Registrado | Permiso / Auth | Origen | Descripción |
 | --- | --- | :---: | --- | --- | --- |
@@ -64,6 +64,18 @@
 | `importar_productos_csv` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Importa productos desde CSV de forma transaccional. |
 | `listar_series_producto` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista los números de serie/garantía asociados a un producto. |
 | `guardar_serie_producto` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza un número de serie/garantía de producto. |
+| `obtener_config_escaner_hid` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/escaner.rs` | Obtiene la configuración persistida del lector USB HID (requiere sesión válida). |
+| `guardar_config_escaner_hid` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/escaner.rs` | Guarda la configuración del lector USB HID (requiere `config.manage`). |
+| `obtener_estado_escaner_movil` | Sync | Sí | `pos.sell` o `catalog.edit` o `config.manage` | `src-tauri/src/comandos/escaner.rs` | Obtiene el estado actual del servidor de escáner móvil LAN (`pos.sell`, `catalog.edit` o `config.manage`). |
+| `iniciar_servidor_escaner_movil` | Async | Sí | `pos.sell` o `catalog.edit` o `config.manage` | `src-tauri/src/comandos/escaner.rs` | Inicia el servidor HTTPS (Vía A) y HTTP fallback (Vía B) bajo demanda (`pos.sell`, `catalog.edit` o `config.manage`). |
+| `detener_servidor_escaner_movil` | Sync | Sí | `pos.sell` o `catalog.edit` o `config.manage` | `src-tauri/src/comandos/escaner.rs` | Detiene el servidor LAN de escáner móvil y revoca tokens activos (`pos.sell`, `catalog.edit` o `config.manage`). |
+| `cambiar_modo_escaner_movil` | Sync | Sí | `pos.sell` o `catalog.edit` o `config.manage` | `src-tauri/src/comandos/escaner.rs` | Cambia el modo operativo del servidor activo (`pos.sell`, `catalog.edit` o `config.manage`). |
+| `aprobar_dispositivo_escaner` | Sync | Sí | `pos.sell` o `catalog.edit` o `config.manage` | `src-tauri/src/comandos/escaner.rs` | Aprueba un celular pendiente tras verificar su código SAS (`pos.sell`, `catalog.edit` o `config.manage`). |
+| `revocar_dispositivo_escaner` | Sync | Sí | `pos.sell` o `catalog.edit` o `config.manage` | `src-tauri/src/comandos/escaner.rs` | Revoca un celular conectado o todos (`"*"`) (`pos.sell`, `catalog.edit` o `config.manage`). |
+| `listar_conteos_moviles` | Sync | Sí | `catalog.edit` o `catalog.view` o `pos.sell` | `src-tauri/src/comandos/escaner.rs` | Lista los borradores de conteo móvil (`catalog.edit`, `catalog.view` o `pos.sell`). |
+| `aplicar_conteo_movil` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/escaner.rs` | Aplica borradores de conteo móvil al stock real vía Kardex (requiere `catalog.edit`). |
+| `descartar_conteo_movil` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/escaner.rs` | Descarta borradores de conteo móvil sin modificar stock (requiere `catalog.edit`). |
+| `obtener_comando_firewall_escaner` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/escaner.rs` | Devuelve el comando de ayuda de Firewall de Windows (perfil `Private` únicamente; nunca eleva UAC). |
 | `obtener_perfil_comercio` | Sync | Sí | Público (perfil mínimo); completo con sesión activa | `src-tauri/src/comandos/mod.rs` | Devuelve el perfil completo del comercio con sesión válida, o la versión pública mínima sin sesión. |
 | `guardar_perfil_comercio` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/mod.rs` | Valida y actualiza el perfil completo del comercio (requiere `config.manage`). |
 | `obtener_estado_sistema` | Sync | Sí | Público (mínimo); conteos con sesión; `ruta_bd` con `config.manage` | `src-tauri/src/comandos/mod.rs` | Devuelve el estado operativo del sistema. Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` requiere `config.manage` (`BE-06`). |

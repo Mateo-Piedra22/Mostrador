@@ -3,9 +3,19 @@ import { Barcode, Plus, Printer, Trash2 } from "lucide-react";
 import { FormularioImpresora } from "./compartidos/FormularioImpresora";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
 import { useSesion } from "../lib/ContextoSesion";
-import { listarProductosCatalogo, type ProductoCatalogo } from "../lib/catalogo";
+import {
+  listarProductosCatalogo,
+  resolverCodigoBarrasPos,
+  type ProductoCatalogo,
+} from "../lib/catalogo";
 import { formatearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
-import { extraerMensajeError } from "../lib/ipc";
+import {
+  parsearCodigoEscaner,
+  reproducirBeepEscaner,
+  useEscanerHidGlobal,
+} from "../lib/escanerHid";
+import { useConfigEscanerHid } from "../lib/escaner_movil";
+import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
 import {
   generarEtiquetaGeometria,
   type GeometriaEtiqueta,
@@ -25,6 +35,7 @@ export function PanelImpresionEtiquetas() {
   const { puede } = useSesion();
   const puedeConfig = puede("config.manage");
   const puedeImprimir = puede("prints.manage") || puedeConfig;
+  const cfgHid = useConfigEscanerHid();
   const [catalogo, setCatalogo] = useState<ProductoCatalogo[]>([]);
   const [busquedaProd, setBusquedaProd] = useState("");
   const [lote, setLote] = useState<EtiquetaEnLote[]>([]);
@@ -54,6 +65,64 @@ export function PanelImpresionEtiquetas() {
       window.clearTimeout(timer);
     };
   }, [busquedaProd]);
+
+  async function manejarEscaneoEtiqueta(raw: string) {
+    if (!enEntornoTauri()) return;
+    const parsed = parsearCodigoEscaner(raw);
+    const codBuscar =
+      parsed.tipo === "gs1" ? (parsed.gtin ?? parsed.raw) : parsed.tipo === "codigo" ? parsed.codigo : parsed.raw;
+    try {
+      const res = await resolverCodigoBarrasPos(codBuscar);
+      const cod = (res?.sku || codBuscar).trim();
+      const titulo = res ? res.nombre : cod;
+      const precioTxt = res ? formatearCentavosEs(res.precio_centavos) : "";
+      const fmt: "ean13" | "code128" = /^\d{12,13}$/.test(codBuscar) ? "ean13" : "code128";
+      const codGeo = fmt === "ean13" ? codBuscar : cod;
+      const geo = await generarEtiquetaGeometria(fmt, codGeo);
+      setLote((prev) => {
+        const idx = prev.findIndex((it) => it.codigo === codGeo);
+        if (idx >= 0) {
+          return prev.map((it, i) =>
+            i === idx ? { ...it, copias: Math.min(40, it.copias + 1) } : it,
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: `scan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            titulo,
+            precioTexto: precioTxt,
+            codigo: codGeo,
+            formato: fmt,
+            copias: 1,
+            geometria: geo,
+          },
+        ];
+      });
+      reproducirBeepEscaner("ok", cfgHid.sonido_habilitado);
+      setMensaje({ tipo: "ok", texto: `Etiqueta sumada: ${titulo}.` });
+    } catch (err) {
+      reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, `No se pudo generar la etiqueta para “${codBuscar}”.`),
+      });
+    }
+  }
+
+  useEscanerHidGlobal(
+    (cod) => {
+      void manejarEscaneoEtiqueta(cod);
+    },
+    {
+      activo: true,
+      prefijo: cfgHid.prefijo,
+      sufijo: cfgHid.sufijo,
+      terminador: cfgHid.terminador,
+      maxIntervaloMs: cfgHid.tolerancia_ms,
+      usarMapaUs: cfgHid.usar_mapa_us,
+    },
+  );
 
   async function agregarProductoAlLote(p: ProductoCatalogo) {
     setMensaje(null);

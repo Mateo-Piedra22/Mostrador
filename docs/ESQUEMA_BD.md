@@ -2,13 +2,13 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Tablas totales**: 53
-- **Columnas totales (incluye `ALTER TABLE`)**: 505
-- **Constraints de tabla / FTS5**: 59
-- **Claves foráneas declaradas**: 56 (**38 sin índice líder**)
-- **Índices explícitos**: 25 (0 `UNIQUE`)
+- **Tablas totales**: 54
+- **Columnas totales (incluye `ALTER TABLE`)**: 516
+- **Constraints de tabla / FTS5**: 60
+- **Claves foráneas declaradas**: 57 (**38 sin índice líder**)
+- **Índices explícitos**: 27 (0 `UNIQUE`)
 - **Triggers**: 3
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`, `009_escaner_movil.sql`
 
 ## Tablas
 
@@ -255,6 +255,11 @@
 - Columnas (14): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `proveedor` (TEXT) — `NOT NULL`; `external_reference` (TEXT) — `NOT NULL UNIQUE`; `order_id` (TEXT); `venta_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL CHECK (monto_centavos >= 0)`; `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'aprobado', 'rechazado', 'vencido', 'cancelado'))`; `qr_payload` (TEXT) — `NOT NULL DEFAULT ''`; `raw_estado_json` (TEXT) — `NOT NULL DEFAULT '{}'`; `intentos` (INTEGER) — `NOT NULL DEFAULT 0`; `ultimo_error` (TEXT) — `NOT NULL DEFAULT ''`; `expira_en` (TEXT); `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`
 - Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL`
 
+### `conteos_moviles`
+- Origen: `009_escaner_movil.sql`
+- Columnas (11): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `idempotency_key` (TEXT) — `NOT NULL UNIQUE`; `codigo` (TEXT) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL DEFAULT ''`; `nombre_producto` (TEXT) — `NOT NULL DEFAULT ''`; `cantidad_milli` (INTEGER) — `NOT NULL CHECK (cantidad_milli > 0)`; `dispositivo_nombre` (TEXT) — `NOT NULL DEFAULT ''`; `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'aplicado', 'descartado'))`; `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
+
 ## Índices
 
 | Índice | Tipo | Tabla | Columnas | Migración |
@@ -284,10 +289,12 @@
 | `idx_producto_series_prod` | INDEX | `producto_series` | `producto_id, estado` | `007_perfil_imagenes_sku_series.sql` |
 | `idx_cobros_digitales_estado` | INDEX | `cobros_digitales` | `estado, creado_en` | `008_arca_y_mercadopago_real.sql` |
 | `idx_cola_arca_reintento` | INDEX | `cola_arca` | `estado, proximo_reintento_en` | `008_arca_y_mercadopago_real.sql` |
+| `idx_conteos_moviles_estado_id` | INDEX | `conteos_moviles` | `estado, id DESC` | `009_escaner_movil.sql` |
+| `idx_conteos_moviles_producto_id` | INDEX | `conteos_moviles` | `producto_id` | `009_escaner_movil.sql` |
 
 ## Claves foráneas sin índice líder
 
-> Detectadas automáticamente contra el DDL actual (38 de 56 FKs). Evaluar índices en migración de rendimiento (`BED-025`).
+> Detectadas automáticamente contra el DDL actual (38 de 57 FKs). Evaluar índices en migración de rendimiento (`BED-025`).
 
 | Tabla | Columna(s) FK | Referencia | Migración |
 | --- | --- | --- | --- |

@@ -552,3 +552,44 @@ test.describe("Fase 14 — Drawers de Catálogo, etiquetas humanas en Reportes y
     await expect(page.locator("h1")).toHaveCount(1);
   });
 });
+
+test.describe("Fase 15 — Botón Escáner en topbar, ModalEscanerMovil (Vía A/B + SAS) y calibrador HID", () => {
+  test("abre ModalEscanerMovil desde topbar, inicia servidor LAN mock y cambia a calibrador HID", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+    await page.goto("/#/pos");
+    await esperarVistaLista(page);
+
+    const btnEscaner = page
+      .locator(".topbar, header")
+      .getByRole("button", { name: /Escáner/i })
+      .first();
+    await expect(btnEscaner).toBeVisible();
+    await btnEscaner.click();
+
+    const dlg = page.locator("dialog[open]").filter({ hasText: /Celular por QR/i }).first();
+    await expect(dlg).toBeVisible();
+    const esModal = await dlg.evaluate((el) => el.matches(":modal"));
+    expect(esModal, "ModalEscanerMovil debe abrirse con showModal()").toBe(true);
+
+    // Enciende servidor LAN mock y verifica Vía A/B, SAS 4821 y borrador de conteo rápido.
+    const btnIniciar = dlg.getByRole("button", { name: /Iniciar|Encender|Activar/i }).first();
+    await btnIniciar.click();
+    await expect(dlg).toContainText("4821");
+    await expect(dlg).toContainText(/48731|HTTPS/i);
+    await expect(dlg).toContainText(/48732|HTTP/i);
+
+    const erroresWcag: string[] = [];
+    await recolectarAxe(page, "modal escaner movil", erroresWcag);
+    expect(erroresWcag, erroresWcag.join("\n")).toEqual([]);
+
+    // Pestaña calibrador HID.
+    await dlg.getByRole("tab", { name: /Pistola USB|Calibrar/i }).click();
+    await expect(dlg).toContainText(/Enter|Tab/i);
+
+    await page.keyboard.press("Escape");
+    await expect(dlg).toBeHidden();
+  });
+});

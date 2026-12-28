@@ -11,7 +11,9 @@
  */
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { QrCode } from "lucide-react";
 import { FormularioImpresora } from "./compartidos/FormularioImpresora";
+import { ModalEscanerMovil } from "./compartidos/ModalEscanerMovil";
 import { SeccionRespaldos } from "./compartidos/SeccionRespaldos";
 import type { AnchoComprobante } from "./comprobantes/ComprobanteImprimible";
 import { TabAvanzado } from "./configuracion/TabAvanzado";
@@ -75,6 +77,7 @@ export function PanelConfiguracionComercio() {
   const [skuPreview, setSkuPreview] = useState("ART-0001");
   const [estadoSistema, setEstadoSistema] = useState<EstadoSistema | null>(null);
   const [procesando, setProcesando] = useState(false);
+  const [escanerAbierto, setEscanerAbierto] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
   useEffect(() => {
@@ -313,13 +316,31 @@ export function PanelConfiguracionComercio() {
       )}
 
       {tab === "impresora" && (
-        <FormularioImpresora
-          puedeImprimir={puedeImprimir}
-          puedeConfig={puedeConfig}
-          impresionAutomatica={form.impresion_automatica}
-          onChangeImpresionAutomatica={(v) => setForm((p) => ({ ...p, impresion_automatica: v }))}
-          onGuardarExtra={persistirImpresionAutomatica}
-        />
+        <div className="form-stack">
+          <div className="card acciones-fila" style={{ justifyContent: "space-between" }}>
+            <div>
+              <strong>Escáner móvil y pistola USB</strong>
+              <p className="texto-suave">
+                Emparejá tu teléfono por QR o calibrá la pistola de código de barras.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setEscanerAbierto(true)}
+            >
+              <QrCode size={14} aria-hidden="true" />
+              <span>Abrir escáner y calibrador</span>
+            </button>
+          </div>
+          <FormularioImpresora
+            puedeImprimir={puedeImprimir}
+            puedeConfig={puedeConfig}
+            impresionAutomatica={form.impresion_automatica}
+            onChangeImpresionAutomatica={(v) => setForm((p) => ({ ...p, impresion_automatica: v }))}
+            onGuardarExtra={persistirImpresionAutomatica}
+          />
+        </div>
       )}
 
       {tab === "respaldos" && (
@@ -340,6 +361,12 @@ export function PanelConfiguracionComercio() {
           onRecargarEstado={cargarEstadoSistema}
         />
       )}
+
+      <ModalEscanerMovil
+        abierto={escanerAbierto}
+        tabInicial="hid"
+        onCerrar={() => setEscanerAbierto(false)}
+      />
     </div>
   );
 }

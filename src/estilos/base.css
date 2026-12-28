@@ -1031,7 +1031,33 @@ tr.item-recien-agregado {
     padding: 12px;
   }
   .vista-header {
-    padding: 6px 12px;
+    gap: 6px;
+    padding: 6px 10px;
+  }
+  .vista-header-izq,
+  .vista-header-der {
+    gap: 4px;
+  }
+  .vista-header-der {
+    flex-shrink: 0;
+  }
+  .btn-escaner-topbar .topbar-btn-texto {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .btn-escaner-topbar {
+    min-width: 36px;
+    padding-inline: 8px;
+  }
+  .btn-buscar-topbar .topbar-kbd {
+    display: none;
   }
   .card {
     padding: 12px 14px;

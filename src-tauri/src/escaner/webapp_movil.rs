@@ -1,0 +1,561 @@
+//! Interfaz web móvil embebida (100% offline, cero CDN, CSP estricta sin `unsafe-inline`).
+
+/// HTML para Vía A (HTTPS LAN con cámara en vivo y fallback captura de foto).
+pub const HTML_VIA_A: &str = r#"<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Mostrador — Escáner Móvil</title>
+  <link rel="stylesheet" href="/estilos.css" />
+</head>
+<body data-via="a">
+  <main class="contenedor">
+    <header class="encabezado">
+      <div class="marca">Mostrador</div>
+      <span id="badge-modo" class="badge">Conectando…</span>
+    </header>
+
+    <section id="vista-espera" class="tarjeta">
+      <h1 class="titulo">Emparejamiento seguro</h1>
+      <p id="estado-msg" class="texto-sec">Validando enlace del escritorio…</p>
+      <div id="sas-box" class="sas oculto">
+        <span class="sas-lbl">Confirmá este código en la PC</span>
+        <strong id="sas-codigo" class="sas-num">----</strong>
+      </div>
+      <label class="campo" for="nombre-disp">Nombre de este celular</label>
+      <input id="nombre-disp" class="input" type="text" maxlength="40" placeholder="Ej: Celular de mostrador" />
+      <button id="btn-emparejar" class="btn btn-primario" type="button">Vincular celular</button>
+    </section>
+
+    <section id="vista-escaner" class="tarjeta oculto">
+      <div class="visor-wrap">
+        <video id="video" class="visor" autoplay playsinline muted></video>
+        <div class="guia"></div>
+      </div>
+      <div class="acciones">
+        <button id="btn-camara" class="btn btn-primario" type="button">Iniciar cámara</button>
+        <label class="btn btn-sec" for="input-foto">
+          Sacar foto (QR / código)
+          <input id="input-foto" class="oculto-file" type="file" accept="image/*" capture="environment" />
+        </label>
+      </div>
+      <div class="manual">
+        <input id="input-manual" class="input" type="text" placeholder="O escribir SKU / código" />
+        <button id="btn-manual" class="btn btn-sec" type="button">Enviar</button>
+      </div>
+      <div id="wrap-foto-alta" class="oculto">
+        <label class="btn btn-sec btn-bloque" for="input-foto-prod">
+          Adjuntar foto del producto (opcional, máx 3 MB)
+          <input id="input-foto-prod" class="oculto-file" type="file" accept="image/*" capture="environment" />
+        </label>
+        <span id="estado-foto-prod" class="texto-sec"></span>
+      </div>
+      <div id="resultado" class="resultado oculto" role="status" aria-live="polite"></div>
+      <div id="cola-info" class="cola oculto"></div>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
+"#;
+
+/// HTML para Vía B (HTTP LAN fallback captura nativa sin instalar certificado).
+pub const HTML_VIA_B: &str = r#"<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Mostrador — Escáner Rápido (Foto)</title>
+  <link rel="stylesheet" href="/estilos.css" />
+</head>
+<body data-via="b">
+  <main class="contenedor">
+    <header class="encabezado">
+      <div class="marca">Mostrador</div>
+      <span id="badge-modo" class="badge">Modo foto</span>
+    </header>
+
+    <section id="vista-espera" class="tarjeta">
+      <h1 class="titulo">Emparejamiento rápido</h1>
+      <p id="estado-msg" class="texto-sec">No requiere instalar certificados.</p>
+      <div id="sas-box" class="sas oculto">
+        <span class="sas-lbl">Confirmá este código en la PC</span>
+        <strong id="sas-codigo" class="sas-num">----</strong>
+      </div>
+      <label class="campo" for="nombre-disp">Nombre de este celular</label>
+      <input id="nombre-disp" class="input" type="text" maxlength="40" placeholder="Ej: Celular depósito" />
+      <button id="btn-emparejar" class="btn btn-primario" type="button">Vincular celular</button>
+    </section>
+
+    <section id="vista-escaner" class="tarjeta oculto">
+      <p class="texto-sec">Usá la cámara nativa para leer QR, EAN-13 o Code 128:</p>
+      <label class="btn btn-primario btn-bloque" for="input-foto">
+        Capturar código con cámara
+        <input id="input-foto" class="oculto-file" type="file" accept="image/*" capture="environment" />
+      </label>
+      <div class="manual">
+        <input id="input-manual" class="input" type="text" placeholder="O escribir SKU / código" />
+        <button id="btn-manual" class="btn btn-sec" type="button">Enviar</button>
+      </div>
+      <div id="wrap-foto-alta" class="oculto">
+        <label class="btn btn-sec btn-bloque" for="input-foto-prod">
+          Adjuntar foto del producto (opcional, máx 3 MB)
+          <input id="input-foto-prod" class="oculto-file" type="file" accept="image/*" capture="environment" />
+        </label>
+        <span id="estado-foto-prod" class="texto-sec"></span>
+      </div>
+      <div id="resultado" class="resultado oculto" role="status" aria-live="polite"></div>
+      <div id="cola-info" class="cola oculto"></div>
+    </section>
+
+    <section class="tarjeta cert-box">
+      <h2 class="subtitulo">¿Querés cámara en vivo (Vía A)?</h2>
+      <p class="texto-sec">Instalá el certificado local una sola vez en este celular:</p>
+      <div class="acciones">
+        <a class="btn btn-sec" href="/cert.crt">Android (.crt)</a>
+        <a class="btn btn-sec" href="/mostrador-ca.mobileconfig">iPhone / iPad (.mobileconfig)</a>
+      </div>
+      <p class="ayuda">En iOS: Ajustes → General → Información → Confianza de certificados → activar Mostrador CA.</p>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
+"#;
+
+/// CSS embebido con paleta oficial Mostrador (`#1D4ED8`, `#0F172A`), objetivos táctiles `>= 48px`.
+pub const CSS_MOVIL: &str = r#"
+:root{color-scheme:dark light;--bg:#0f172a;--card:#1e293b;--line:#334155;--fg:#f8fafc;--muted:#94a3b8;--accent:#1d4ed8;--accent-fg:#ffffff;--ok:#16a34a;--err:#dc2626}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);min-height:100dvh}
+.contenedor{max-width:480px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.encabezado{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.marca{font-size:1.15rem;font-weight:700}
+.badge{padding:4px 10px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:.82rem;color:var(--muted)}
+.tarjeta{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.titulo{margin:0;font-size:1.15rem}
+.subtitulo{margin:0;font-size:1rem}
+.texto-sec,.ayuda{margin:0;color:var(--muted);font-size:.9rem;line-height:1.4}
+.ayuda{font-size:.82rem}
+.campo{font-size:.85rem;color:var(--muted)}
+.input{width:100%;min-height:48px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:1rem}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);font-size:.95rem;font-weight:600;cursor:pointer;text-decoration:none;text-align:center}
+.btn-primario{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.btn-sec{background:var(--bg);color:var(--fg)}
+.btn-bloque{width:100%}
+.acciones{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.manual{display:grid;grid-template-columns:1fr auto;gap:8px}
+.visor-wrap{position:relative;width:100%;aspect-ratio:4/3;background:#020617;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.visor{width:100%;height:100%;object-fit:cover}
+.guia{position:absolute;inset:18% 12%;border:2px solid #60a5fa;border-radius:10px;pointer-events:none}
+.sas{display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--accent)}
+.sas-lbl{font-size:.82rem;color:var(--muted)}
+.sas-num{font-size:2rem;letter-spacing:.25em;font-variant-numeric:tabular-nums}
+.resultado{padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);font-size:.95rem;line-height:1.4}
+.resultado.ok{border-color:var(--ok)}
+.resultado.err{border-color:var(--err)}
+.cola{font-size:.85rem;color:#fbbf24}
+.oculto,.oculto-file{display:none}
+.cert-box{gap:10px}
+"#;
+
+/// JavaScript plano embebido (cero `innerHTML`, cero eval, token solo en fragmento `#` → `sessionStorage`).
+pub const JS_MOVIL: &str = r#"
+(function () {
+  "use strict";
+  var via = document.body.getAttribute("data-via") || "a";
+  var K_PAIR = "mst_pair_token";
+  var K_DEV = "mst_dev_token";
+  var K_ID = "mst_dev_id";
+  var K_COLA = "mst_cola_pendiente";
+
+  var hashRaw = window.location.hash ? window.location.hash.slice(1).trim() : "";
+  if (hashRaw) {
+    sessionStorage.setItem(K_PAIR, hashRaw);
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }
+
+  var badgeModo = document.getElementById("badge-modo");
+  var vistaEspera = document.getElementById("vista-espera");
+  var vistaEscaner = document.getElementById("vista-escaner");
+  var estadoMsg = document.getElementById("estado-msg");
+  var sasBox = document.getElementById("sas-box");
+  var sasCodigo = document.getElementById("sas-codigo");
+  var nombreDisp = document.getElementById("nombre-disp");
+  var btnEmparejar = document.getElementById("btn-emparejar");
+  var btnCamara = document.getElementById("btn-camara");
+  var video = document.getElementById("video");
+  var inputFoto = document.getElementById("input-foto");
+  var inputManual = document.getElementById("input-manual");
+  var btnManual = document.getElementById("btn-manual");
+  var wrapFotoAlta = document.getElementById("wrap-foto-alta");
+  var inputFotoProd = document.getElementById("input-foto-prod");
+  var estadoFotoProd = document.getElementById("estado-foto-prod");
+  var resultado = document.getElementById("resultado");
+  var colaInfo = document.getElementById("cola-info");
+
+  var modoActual = "pos_venta";
+  var ultimoCodigo = "";
+  var ultimoTs = 0;
+  var streamActivo = null;
+  var scanTimer = null;
+  var pollTimer = null;
+  var imagenAltaBase64 = null;
+  var canvas = document.createElement("canvas");
+  var ctxAudio = null;
+
+  var ETIQUETAS_MODO = {
+    pos_venta: "Venta POS",
+    consulta_precio: "Consulta precio",
+    conteo_rapido: "Conteo rápido",
+    alta_catalogo: "Alta catálogo"
+  };
+
+  function beep(ok) {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!ctxAudio) ctxAudio = new AC();
+      var osc = ctxAudio.createOscillator();
+      var gain = ctxAudio.createGain();
+      osc.type = "sine";
+      osc.frequency.value = ok ? 920 : 280;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ctxAudio.destination);
+      osc.start();
+      osc.stop(ctxAudio.currentTime + (ok ? 0.08 : 0.18));
+    } catch (_e) {}
+  }
+
+  function mostrarResultado(texto, esOk) {
+    resultado.classList.remove("oculto", "ok", "err");
+    resultado.classList.add(esOk ? "ok" : "err");
+    resultado.textContent = texto;
+    if (navigator.vibrate) navigator.vibrate(esOk ? 40 : [60, 40, 60]);
+    beep(esOk);
+  }
+
+  function actualizarModoUi(modo) {
+    modoActual = modo;
+    badgeModo.textContent = ETIQUETAS_MODO[modo] || modo;
+    if (modo === "alta_catalogo") {
+      wrapFotoAlta.classList.remove("oculto");
+    } else {
+      wrapFotoAlta.classList.add("oculto");
+      imagenAltaBase64 = null;
+      estadoFotoProd.textContent = "";
+    }
+  }
+
+  function leerCola() {
+    try {
+      var raw = localStorage.getItem(K_COLA);
+      return raw ? JSON.parse(raw) : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function guardarCola(lista) {
+    try {
+      localStorage.setItem(K_COLA, JSON.stringify(lista));
+    } catch (_e) {}
+    if (lista.length > 0) {
+      colaInfo.classList.remove("oculto");
+      colaInfo.textContent = "Sin conexión: " + lista.length + " lectura(s) en cola local.";
+    } else {
+      colaInfo.classList.add("oculto");
+      colaInfo.textContent = "";
+    }
+  }
+
+  function generarClave() {
+    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+    return "mst-" + Date.now() + "-" + Math.floor(Math.random() * 1000000);
+  }
+
+  function authHeaders(extra) {
+    var h = extra || {};
+    var tok = sessionStorage.getItem(K_DEV) || "";
+    if (tok) h["Authorization"] = "Bearer " + tok;
+    return h;
+  }
+
+  function enviarLecturaPayload(item, desdeCola) {
+    return fetch("/api/lectura", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(item)
+    }).then(function (resp) {
+      return resp.json().then(function (data) {
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || ("HTTP " + resp.status));
+        }
+        if (data.producto && data.producto.encontrado) {
+          var p = data.producto;
+          var pesos = (p.precio_centavos / 100).toFixed(2).replace(".", ",");
+          mostrarResultado(p.nombre + " (" + p.sku + ") — $" + pesos + " · " + p.stock_estado, true);
+        } else if (data.producto && !data.producto.encontrado) {
+          mostrarResultado("No se encontró producto para " + item.codigo, false);
+        } else if (!desdeCola) {
+          mostrarResultado(data.mensaje || ("Enviado: " + item.codigo), true);
+        }
+        return true;
+      });
+    });
+  }
+
+  function drenarCola() {
+    var cola = leerCola();
+    if (!cola.length || !sessionStorage.getItem(K_DEV)) return;
+    var primero = cola[0];
+    enviarLecturaPayload(primero, true).then(function () {
+      var resto = leerCola().slice(1);
+      guardarCola(resto);
+      if (resto.length) drenarCola();
+    }).catch(function () {});
+  }
+
+  function enviarCodigo(codigoRaw) {
+    var codigo = (codigoRaw || "").trim();
+    if (!codigo) return;
+    var ahora = Date.now();
+    if (codigo === ultimoCodigo && (ahora - ultimoTs) < 1200) return;
+    ultimoCodigo = codigo;
+    ultimoTs = ahora;
+
+    var item = {
+      idempotency_key: generarClave(),
+      codigo: codigo,
+      cantidad_milli: 1000,
+      imagen_base64: modoActual === "alta_catalogo" ? imagenAltaBase64 : null
+    };
+    enviarLecturaPayload(item, false).then(function () {
+      if (modoActual === "alta_catalogo") {
+        imagenAltaBase64 = null;
+        estadoFotoProd.textContent = "";
+      }
+      drenarCola();
+    }).catch(function (err) {
+      if (modoActual === "conteo_rapido" && !item.imagen_base64) {
+        var cola = leerCola();
+        cola.push(item);
+        guardarCola(cola);
+        mostrarResultado("Guardado en cola local: " + codigo, true);
+      } else {
+        mostrarResultado("Error: " + (err && err.message ? err.message : "sin conexión"), false);
+      }
+    });
+  }
+
+  function decodificarBlob(blob) {
+    return fetch("/api/decodificar-imagen", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": blob.type || "image/jpeg" }),
+      body: blob
+    }).then(function (resp) {
+      return resp.json().then(function (data) {
+        if (!resp.ok || !data.ok) throw new Error(data.error || "No se pudo leer la imagen");
+        if (data.codigos && data.codigos.length > 0) {
+          enviarCodigo(data.codigos[0]);
+        } else {
+          mostrarResultado("No se detectó ningún QR o código de barras en la foto.", false);
+        }
+      });
+    }).catch(function (err) {
+      mostrarResultado("Error decodificando foto: " + (err && err.message ? err.message : "fallo"), false);
+    });
+  }
+
+  function solicitarEstado() {
+    if (!sessionStorage.getItem(K_DEV)) return;
+    fetch("/api/estado", { headers: authHeaders() })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (res) {
+        if (!res.ok) {
+          sessionStorage.removeItem(K_DEV);
+          vistaEscaner.classList.add("oculto");
+          vistaEspera.classList.remove("oculto");
+          estadoMsg.textContent = "Dispositivo revocado o sesión vencida. Escaneá el QR de nuevo.";
+          return;
+        }
+        actualizarModoUi(res.data.modo);
+        if (res.data.estado === "aprobado") {
+          vistaEspera.classList.add("oculto");
+          vistaEscaner.classList.remove("oculto");
+          drenarCola();
+        } else {
+          estadoMsg.textContent = "Esperando aprobación en la pantalla de Mostrador…";
+        }
+      })
+      .catch(function () {});
+  }
+
+  function iniciarPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    solicitarEstado();
+    pollTimer = setInterval(solicitarEstado, 1500);
+  }
+
+  btnEmparejar.addEventListener("click", function () {
+    var pairToken = sessionStorage.getItem(K_PAIR) || "";
+    if (!pairToken) {
+      estadoMsg.textContent = "Falta el token del QR. Volvé a escanearlo desde Mostrador.";
+      return;
+    }
+    btnEmparejar.disabled = true;
+    fetch("/api/emparejar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: pairToken,
+        nombre_dispositivo: (nombreDisp.value || "").trim() || "Celular"
+      })
+    }).then(function (r) {
+      return r.json().then(function (d) { return { ok: r.ok, data: d }; });
+    }).then(function (res) {
+      btnEmparejar.disabled = false;
+      if (!res.ok || !res.data.ok) {
+        estadoMsg.textContent = res.data.error || "No se pudo emparejar.";
+        return;
+      }
+      sessionStorage.setItem(K_DEV, res.data.dispositivo_token);
+      sessionStorage.setItem(K_ID, res.data.dispositivo_id);
+      sasCodigo.textContent = res.data.codigo_sas;
+      sasBox.classList.remove("oculto");
+      actualizarModoUi(res.data.modo);
+      estadoMsg.textContent = "Aprobá este dispositivo desde Mostrador.";
+      iniciarPolling();
+    }).catch(function () {
+      btnEmparejar.disabled = false;
+      estadoMsg.textContent = "No se pudo contactar con Mostrador en la red Wi-Fi.";
+    });
+  });
+
+  if (btnCamara && video) {
+    btnCamara.addEventListener("click", function () {
+      if (streamActivo) {
+        if (scanTimer) clearInterval(scanTimer);
+        streamActivo.getTracks().forEach(function (t) { t.stop(); });
+        streamActivo = null;
+        btnCamara.textContent = "Iniciar cámara";
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        mostrarResultado("Este navegador no permite cámara en vivo acá. Usá 'Sacar foto'.", false);
+        return;
+      }
+      navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } }
+      }).then(function (stream) {
+        streamActivo = stream;
+        video.srcObject = stream;
+        btnCamara.textContent = "Detener cámara";
+        if (navigator.wakeLock && navigator.wakeLock.request) {
+          navigator.wakeLock.request("screen").catch(function () {});
+        }
+        if ("BarcodeDetector" in window) {
+          var det = new window.BarcodeDetector({
+            formats: ["qr_code", "ean_13", "ean_8", "upc_a", "code_128", "data_matrix"]
+          });
+          scanTimer = setInterval(function () {
+            if (video.readyState < 2) return;
+            det.detect(video).then(function (cods) {
+              if (cods && cods.length > 0 && cods[0].rawValue) {
+                enviarCodigo(cods[0].rawValue);
+              }
+            }).catch(function () {});
+          }, 260);
+        } else {
+          // Fallback automático para iOS Safari / Firefox: decodificación pure-Rust en servidor LAN.
+          scanTimer = setInterval(function () {
+            if (video.readyState < 2) return;
+            var w = Math.min(video.videoWidth || 640, 800);
+            var h = Math.round(((video.videoHeight || 480) * w) / (video.videoWidth || 640));
+            canvas.width = w;
+            canvas.height = h;
+            var c = canvas.getContext("2d");
+            if (!c) return;
+            c.drawImage(video, 0, 0, w, h);
+            canvas.toBlob(function (blob) {
+              if (!blob) return;
+              fetch("/api/decodificar-imagen", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "image/jpeg" }),
+                body: blob
+              }).then(function (r) { return r.json(); }).then(function (d) {
+                if (d && d.ok && d.codigos && d.codigos.length > 0) {
+                  enviarCodigo(d.codigos[0]);
+                }
+              }).catch(function () {});
+            }, "image/jpeg", 0.72);
+          }, 750);
+        }
+      }).catch(function () {
+        mostrarResultado("No se pudo abrir la cámara. Usá 'Sacar foto' o revisá el certificado.", false);
+      });
+    });
+  }
+
+  if (inputFoto) {
+    inputFoto.addEventListener("change", function () {
+      var f = inputFoto.files && inputFoto.files[0];
+      if (!f) return;
+      if (f.size > 6 * 1024 * 1024) {
+        mostrarResultado("La foto supera el límite de 6 MB.", false);
+        inputFoto.value = "";
+        return;
+      }
+      decodificarBlob(f);
+      inputFoto.value = "";
+    });
+  }
+
+  if (inputFotoProd) {
+    inputFotoProd.addEventListener("change", function () {
+      var f = inputFotoProd.files && inputFotoProd.files[0];
+      if (!f) return;
+      if (f.size > 3 * 1024 * 1024) {
+        mostrarResultado("La foto del producto no puede superar 3 MB.", false);
+        inputFotoProd.value = "";
+        return;
+      }
+      var reader = new FileReader();
+      reader.onload = function () {
+        imagenAltaBase64 = typeof reader.result === "string" ? reader.result : null;
+        estadoFotoProd.textContent = imagenAltaBase64 ? "Foto lista para enviar con el próximo código." : "";
+      };
+      reader.onerror = function () {
+        estadoFotoProd.textContent = "No se pudo leer la foto.";
+      };
+      reader.readAsDataURL(f);
+    });
+  }
+
+  btnManual.addEventListener("click", function () {
+    enviarCodigo(inputManual.value);
+    inputManual.value = "";
+  });
+  inputManual.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      enviarCodigo(inputManual.value);
+      inputManual.value = "";
+    }
+  });
+
+  if (via === "b") badgeModo.textContent = "Modo foto (HTTP)";
+  if (sessionStorage.getItem(K_DEV)) {
+    iniciarPolling();
+  } else if (sessionStorage.getItem(K_PAIR)) {
+    estadoMsg.textContent = "Listo para vincular. Tocá 'Vincular celular'.";
+  } else {
+    estadoMsg.textContent = "Escaneá el QR desde Mostrador para obtener un enlace válido.";
+  }
+  guardarCola(leerCola());
+})();
+"#;

@@ -470,7 +470,23 @@ function extraerPermisosOr(cuerpo) {
   return Array.from(permisosOr);
 }
 
-function detectarAutorizacion(cuerpo, nombre) {
+function recolectarHelpersAuth(texto) {
+  const helpers = new Map();
+  const regexFn = /fn\s+(exigir_\w+)\s*\(/g;
+  let m;
+  while ((m = regexFn.exec(texto)) !== null) {
+    const posLlave = texto.indexOf("{", m.index);
+    if (posLlave < 0) continue;
+    const cuerpo = extraerCuerpoFuncion(texto, posLlave);
+    const permisosOr = extraerPermisosOr(cuerpo);
+    if (permisosOr.length > 0) {
+      helpers.set(m[1], permisosOr.join(" o "));
+    }
+  }
+  return helpers;
+}
+
+function detectarAutorizacion(cuerpo, nombre, helpersAuth = new Map()) {
   // Casos explícitos con acceso público parcial verificados contra el cuerpo real.
   if (
     nombre === "listar_medios_pago" &&
@@ -515,6 +531,13 @@ function detectarAutorizacion(cuerpo, nombre) {
   const permisosOr = extraerPermisosOr(cuerpo);
   if (permisosOr.length > 0) {
     return permisosOr.join(" o ");
+  }
+
+  // Helpers locales de autorización `fn exigir_...` definidos en el mismo archivo de comandos.
+  for (const [helperNombre, helperAuth] of helpersAuth.entries()) {
+    if (new RegExp(`\\b${helperNombre}\\s*\\(`).test(cuerpo)) {
+      return helperAuth;
+    }
   }
 
   if (/autorizar_supervisor\s*\(/.test(cuerpo)) return "PIN de supervisor";
@@ -578,6 +601,7 @@ function generarComandosIpc() {
   const comandos = [];
   for (const rel of fuentes) {
     const texto = leerTexto(rel);
+    const helpersAuth = recolectarHelpersAuth(texto);
     const regexCmd = /#\[tauri::command(?:\([^)]*\))?\]/g;
     let m;
     while ((m = regexCmd.exec(texto)) !== null) {
@@ -603,7 +627,7 @@ function generarComandosIpc() {
       const nombre = matchFn[2];
       const posLlave = resto.indexOf("{", matchFn.index);
       const cuerpo = posLlave >= 0 ? extraerCuerpoFuncion(resto, posLlave) : "";
-      const auth = detectarAutorizacion(cuerpo, nombre);
+      const auth = detectarAutorizacion(cuerpo, nombre, helpersAuth);
 
       comandos.push({
         nombre,

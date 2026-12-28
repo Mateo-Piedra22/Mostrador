@@ -7,6 +7,7 @@ pub mod comandos;
 pub mod core;
 pub mod db;
 pub mod error;
+pub mod escaner;
 pub mod impresion;
 pub mod reportes;
 pub mod seguridad;
@@ -43,6 +44,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(bd)
+        .manage(crate::escaner::servidor::GestorEscanerMovil::nuevo())
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -238,6 +240,18 @@ pub fn run() {
             comandos::arca::consultar_estado_cobro_digital,
             comandos::arca::cancelar_cobro_digital,
             comandos::arca::listar_cobros_digitales,
+            comandos::escaner::obtener_config_escaner_hid,
+            comandos::escaner::guardar_config_escaner_hid,
+            comandos::escaner::obtener_estado_escaner_movil,
+            comandos::escaner::iniciar_servidor_escaner_movil,
+            comandos::escaner::detener_servidor_escaner_movil,
+            comandos::escaner::cambiar_modo_escaner_movil,
+            comandos::escaner::aprobar_dispositivo_escaner,
+            comandos::escaner::revocar_dispositivo_escaner,
+            comandos::escaner::listar_conteos_moviles,
+            comandos::escaner::aplicar_conteo_movil,
+            comandos::escaner::descartar_conteo_movil,
+            comandos::escaner::obtener_comando_firewall_escaner,
             actualizador::verificar_actualizacion,
             actualizador::instalar_actualizacion,
         ])
@@ -253,6 +267,11 @@ pub fn run() {
 
     app.run(|handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            if let Some(escaner_state) =
+                handle.try_state::<crate::escaner::servidor::GestorEscanerMovil>()
+            {
+                escaner_state.detener_sincrono();
+            }
             if let Some(bd_state) = handle.try_state::<BaseDatos>() {
                 bd_state.cerrar_limpiamente();
             }

@@ -1,48 +1,341 @@
 /**
- * Interceptor global de lector de código de barras USB HID (keyboard wedge) y feedback sonoro.
- *
- * Distingue ráfagas rápidas terminadas en `Enter` o `Tab` respecto del tipeo humano,
- * ignora campos editables salvo `data-scanner-ok="true"`, previene doble envío y resetea el
- * buffer antes de invocar el callback para no perder escaneos consecutivos.
+ * Interceptor global de lector de código de barras USB HID v2 (keyboard wedge),
+ * mapeo US ASCII (`ev.code` + `CapsLock`), parsers GS1-128 / QR fiscal ARCA / QR interno,
+ * cola FIFO serializada y feedback sonoro con `AudioContext` singleton.
  */
 
 import { useEffect, useRef } from "react";
+import { parsearEnteroNoNegativo } from "./dinero";
+
+export type TipoTerminadorHid = "enter" | "tab" | "ambos";
+
+export interface ConfigEscanerHid {
+  prefijo: string;
+  sufijo: string;
+  terminador: TipoTerminadorHid;
+  tolerancia_ms: number;
+  usar_mapa_us: boolean;
+  sonido_habilitado: boolean;
+  calibrado: boolean;
+}
+
+export const CONFIG_ESCANER_HID_DEFAULT: ConfigEscanerHid = {
+  prefijo: "",
+  sufijo: "",
+  terminador: "ambos",
+  tolerancia_ms: 65,
+  usar_mapa_us: true,
+  sonido_habilitado: true,
+  calibrado: false,
+};
+
+export interface StatsRafagaHid {
+  codigoCrudo: string;
+  codigoMapeado: string;
+  velocidadMsPorChar: number;
+  prefijoDetectado: string;
+  sufijoDetectado: string;
+  terminador: "Enter" | "Tab";
+  longitud: number;
+}
 
 export interface OpcionesEscanerHid {
   activo?: boolean | undefined;
   /** Prefijo opcional configurado en el lector (se recorta antes de emitir el código). */
   prefijo?: string | undefined;
+  /** Sufijo opcional configurado en el lector (se recorta antes de emitir el código). */
+  sufijo?: string | undefined;
+  /** Terminador aceptado al cerrar la ráfaga (`enter`, `tab` o `ambos`). */
+  terminador?: TipoTerminadorHid | undefined;
   /** Longitud mínima del código aceptado (por defecto 4 caracteres). */
   minLongitud?: number | undefined;
   /** Máximo intervalo entre teclas consecutivas de una misma ráfaga (por defecto 65 ms). */
   maxIntervaloMs?: number | undefined;
+  /** Mapea `ev.code` a layout US ASCII para evitar corrupción en teclados `es-AR`. */
+  usarMapaUs?: boolean | undefined;
+  /** Pausa automáticamente el escáner mientras haya un `<dialog open>` en pantalla. */
+  pausarConDialogo?: boolean | undefined;
+  /** Callback de diagnóstico para el calibrador HID en vivo. */
+  onStats?: ((stats: StatsRafagaHid) => void) | undefined;
 }
 
-/** Reproduce un tono breve vía Web Audio API sin lanzar errores si está bloqueada o ausente. */
-export function reproducirBeepEscaner(tipo: "ok" | "error"): void {
+export type ResultadoLecturaEscaner =
+  | { tipo: "presupuesto"; id: number; raw: string }
+  | { tipo: "venta"; id: number; raw: string }
+  | { tipo: "qr_arca"; url: string; datos: Record<string, unknown> | null; raw: string }
+  | {
+      tipo: "gs1";
+      gtin: string | null;
+      lote: string | null;
+      vencimiento: string | null;
+      raw: string;
+    }
+  | { tipo: "codigo"; codigo: string; esBalanzaEan13: boolean; raw: string };
+
+let audioCtxSingleton: AudioContext | null = null;
+
+function obtenerAudioContext(): AudioContext | null {
   try {
+    if (typeof window === "undefined") return null;
+    if (audioCtxSingleton && audioCtxSingleton.state !== "closed") {
+      return audioCtxSingleton;
+    }
     const Ctx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
+    if (!Ctx) return null;
+    audioCtxSingleton = new Ctx();
+    return audioCtxSingleton;
+  } catch {
+    return null;
+  }
+}
+
+/** Reproduce un tono breve vía Web Audio API reutilizando un `AudioContext` singleton. */
+export function reproducirBeepEscaner(
+  tipo: "ok" | "warn" | "error",
+  habilitado = true,
+): void {
+  if (!habilitado) return;
+  try {
+    const ctx = obtenerAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = tipo === "ok" ? "sine" : "sawtooth";
-    osc.frequency.value = tipo === "ok" ? 880 : 220;
+    if (tipo === "ok") {
+      osc.type = "sine";
+      osc.frequency.value = 880;
+    } else if (tipo === "warn") {
+      osc.type = "triangle";
+      osc.frequency.value = 587;
+    } else {
+      osc.type = "sawtooth";
+      osc.frequency.value = 220;
+    }
     gain.gain.value = 0.08;
     osc.connect(gain);
     gain.connect(ctx.destination);
     const ahora = ctx.currentTime;
-    const duracion = tipo === "ok" ? 0.08 : 0.16;
+    const duracion = tipo === "ok" ? 0.08 : tipo === "warn" ? 0.12 : 0.16;
     osc.start(ahora);
     osc.stop(ahora + duracion);
-    osc.onended = () => {
-      void ctx.close().catch(() => {});
-    };
   } catch {
     // Entornos sin hardware de audio (tests o navegador sin gesto de usuario).
   }
+}
+
+/** Mapea un evento de teclado físico a ASCII estadounidense (evita rotura de `- / _ : =` en `es-AR`). */
+export function mapearTeclaUs(ev: {
+  code?: string;
+  key: string;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  getModifierState?: (keyArg: string) => boolean;
+}): string | null {
+  if (ev.key === "\x1d") return "\x1d";
+  if (ev.ctrlKey && (ev.key === "]" || ev.code === "BracketRight")) {
+    return "\x1d";
+  }
+
+  const shift = Boolean(ev.shiftKey);
+  const caps = Boolean(ev.getModifierState?.("CapsLock"));
+  const code = ev.code ?? "";
+
+  if (code.startsWith("Key") && code.length === 4) {
+    const letra = code[3] ?? "";
+    const mayus = shift !== caps;
+    return mayus ? letra.toUpperCase() : letra.toLowerCase();
+  }
+  if (code.startsWith("Digit") && code.length === 6) {
+    const d = code[5] ?? "";
+    if (!shift) return d;
+    const simb: Record<string, string> = {
+      "1": "!",
+      "2": "@",
+      "3": "#",
+      "4": "$",
+      "5": "%",
+      "6": "^",
+      "7": "&",
+      "8": "*",
+      "9": "(",
+      "0": ")",
+    };
+    return simb[d] ?? ev.key;
+  }
+  if (code.startsWith("Numpad") && code.length === 7 && /\d/.test(code[6] ?? "")) {
+    return code[6] ?? null;
+  }
+
+  const mapaFijo: Record<string, [string, string]> = {
+    Minus: ["-", "_"],
+    Equal: ["=", "+"],
+    BracketLeft: ["[", "{"],
+    BracketRight: ["]", "}"],
+    Backslash: ["\\", "|"],
+    Semicolon: [";", ":"],
+    Quote: ["'", '"'],
+    Backquote: ["`", "~"],
+    Comma: [",", "<"],
+    Period: [".", ">"],
+    Slash: ["/", "?"],
+    Space: [" ", " "],
+    NumpadSubtract: ["-", "-"],
+    NumpadAdd: ["+", "+"],
+    NumpadDecimal: [".", "."],
+    NumpadDivide: ["/", "/"],
+    NumpadMultiply: ["*", "*"],
+  };
+  const par = mapaFijo[code];
+  if (par) return shift ? par[1] : par[0];
+
+  if (ev.key.length === 1) return ev.key;
+  return null;
+}
+
+function decodificarBase64Utf8(b64: string): string | null {
+  try {
+    const norm = b64.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
+    const bin = atob(norm + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function normalizarFechaGs1(yyMmDd: string): string {
+  const yy = yyMmDd.slice(0, 2);
+  const mm = yyMmDd.slice(2, 4);
+  const dd = yyMmDd.slice(4, 6);
+  return `20${yy}-${mm}-${dd === "00" ? "01" : dd}`;
+}
+
+/**
+ * Parser estructurado para lecturas de pistola HID o cámara móvil:
+ * - QR interno de presupuesto: `MST-PRES:<id>`
+ * - QR interno de ticket/venta: `MST-VTA:<id>`
+ * - QR fiscal ARCA (ex-AFIP): `https://www.arca.gob.ar/fe/qr/?p=...`
+ * - Código GS1-128 con separador `\x1D` (`Ctrl+]`) o paréntesis `(01)...(10)...(17)...`
+ * - Código lineal estándar / etiqueta de balanza EAN-13 (prefijos 20–29).
+ */
+export function parsearCodigoEscaner(raw: string): ResultadoLecturaEscaner {
+  const limpio = raw.trim();
+
+  const mPres = /^MST-PRES:(\d+)$/i.exec(limpio);
+  if (mPres) {
+    const id = parsearEnteroNoNegativo(mPres[1] ?? "");
+    if (id && id > 0) return { tipo: "presupuesto", id, raw: limpio };
+  }
+
+  const mVta = /^MST-VTA:(\d+)$/i.exec(limpio);
+  if (mVta) {
+    const id = parsearEnteroNoNegativo(mVta[1] ?? "");
+    if (id && id > 0) return { tipo: "venta", id, raw: limpio };
+  }
+
+  if (/^https?:\/\/(?:www\.)?(?:arca|afip)\.gob\.ar\/fe\/qr\/?/i.test(limpio)) {
+    let datos: Record<string, unknown> | null = null;
+    try {
+      const url = new URL(limpio);
+      const p = url.searchParams.get("p");
+      if (p) {
+        const jsonTxt = decodificarBase64Utf8(p);
+        if (jsonTxt) {
+          const parsed = JSON.parse(jsonTxt) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            datos = parsed as Record<string, unknown>;
+          }
+        }
+      }
+    } catch {
+      datos = null;
+    }
+    return { tipo: "qr_arca", url: limpio, datos, raw: limpio };
+  }
+
+  // GS1-128: formato con paréntesis `(01)GTIN(17)YYMMDD(10)LOTE` o FNC1 `\x1D`.
+  if (limpio.includes("\x1d") || /^\(01\)\d{14}/.test(limpio)) {
+    let gtin: string | null = null;
+    let lote: string | null = null;
+    let vencimiento: string | null = null;
+
+    if (/^\(01\)/.test(limpio)) {
+      const m01 = /\(01\)(\d{14})/.exec(limpio);
+      const m17 = /\(17\)(\d{6})/.exec(limpio);
+      const m10 = /\(10\)([^(]+)/.exec(limpio);
+      gtin = m01?.[1] ?? null;
+      vencimiento = m17?.[1] ? normalizarFechaGs1(m17[1]) : null;
+      lote = m10?.[1]?.trim() ?? null;
+    } else {
+      let i = 0;
+      let src = limpio;
+      while (src.startsWith("\x1d")) src = src.slice(1);
+      while (i < src.length) {
+        if (src[i] === "\x1d") {
+          i += 1;
+          continue;
+        }
+        const ai = src.slice(i, i + 2);
+        if (ai === "01" && i + 16 <= src.length) {
+          gtin = src.slice(i + 2, i + 16);
+          i += 16;
+        } else if (ai === "17" && i + 8 <= src.length) {
+          vencimiento = normalizarFechaGs1(src.slice(i + 2, i + 8));
+          i += 8;
+        } else if (ai === "10") {
+          const fin = src.indexOf("\x1d", i + 2);
+          const nextIdx = fin === -1 ? src.length : fin;
+          lote = src.slice(i + 2, nextIdx).trim() || null;
+          i = nextIdx + 1;
+        } else {
+          const fin = src.indexOf("\x1d", i);
+          i = fin === -1 ? src.length : fin + 1;
+        }
+      }
+    }
+
+    if (gtin || lote || vencimiento) {
+      return { tipo: "gs1", gtin, lote, vencimiento, raw: limpio };
+    }
+  }
+
+  const soloSinGs = limpio.replaceAll("\x1d", "");
+  const esBalanzaEan13 = /^2[0-9]\d{11}$/.test(soloSinGs);
+  return { tipo: "codigo", codigo: soloSinGs, esBalanzaEan13, raw: limpio };
+}
+
+/** Cola FIFO para procesar lecturas rápidas de escáner de manera estrictamente serializada. */
+export interface ColaFifoAsync {
+  encolar: <T>(tarea: () => Promise<T>) => Promise<T>;
+  pendientes: () => number;
+}
+
+export function crearColaFifoAsync(): ColaFifoAsync {
+  let cadena: Promise<unknown> = Promise.resolve();
+  let enCurso = 0;
+
+  return {
+    encolar<T>(tarea: () => Promise<T>): Promise<T> {
+      enCurso += 1;
+      const resultado = cadena.then(
+        () => tarea(),
+        () => tarea(),
+      );
+      cadena = resultado.finally(() => {
+        enCurso = Math.max(0, enCurso - 1);
+      });
+      return resultado;
+    },
+    pendientes: () => enCurso,
+  };
 }
 
 function esCampoEditable(target: EventTarget | null): boolean {
@@ -55,9 +348,24 @@ function esCampoEditable(target: EventTarget | null): boolean {
   return target.isContentEditable || (ce !== null && ce !== "false");
 }
 
+function hayDialogoAbierto(): boolean {
+  return typeof document !== "undefined" && document.querySelector("dialog[open]") !== null;
+}
+
+function restaurarInputSiCambio(el: HTMLInputElement, valorPrevio: string): void {
+  if (el.value === valorPrevio) return;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  if (setter) {
+    setter.call(el, valorPrevio);
+  } else {
+    el.value = valorPrevio;
+  }
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 /**
- * Hook global de escáner HID compatible con llamadas legacy `(onCodigo, boolean)`
- * y con objeto de opciones `{ activo, prefijo, minLongitud, maxIntervaloMs }`.
+ * Hook global de escáner HID v2 compatible con `(onCodigo, boolean)` y con opciones completas.
+ * Limpia automáticamente el texto de ráfaga en inputs con `data-scanner-ok="true"`.
  */
 export function useEscanerHidGlobal(
   onCodigo: (codigo: string) => void,
@@ -67,19 +375,31 @@ export function useEscanerHidGlobal(
     typeof activoOOpciones === "boolean" ? { activo: activoOOpciones } : activoOOpciones;
   const activo = opts.activo ?? true;
   const prefijo = opts.prefijo ?? "";
+  const sufijo = opts.sufijo ?? "";
+  const terminador = opts.terminador ?? "ambos";
   const minLongitud = opts.minLongitud ?? 4;
   const maxIntervaloMs = opts.maxIntervaloMs ?? 65;
+  const usarMapaUs = opts.usarMapaUs ?? false;
+  const pausarConDialogo = opts.pausarConDialogo ?? true;
 
-  const bufferRef = useRef("");
+  const bufferCrudoRef = useRef("");
+  const bufferMapeadoRef = useRef("");
+  const primerTsRef = useRef(0);
   const ultimoTsRef = useRef(0);
+  const snapshotInputRef = useRef<{ el: HTMLInputElement; valorPrevio: string } | null>(null);
   const timerRef = useRef<number | null>(null);
   const callbackRef = useRef(onCodigo);
+  const onStatsRef = useRef(opts.onStats);
   callbackRef.current = onCodigo;
+  onStatsRef.current = opts.onStats;
 
   useEffect(() => {
     if (!activo) {
-      bufferRef.current = "";
+      bufferCrudoRef.current = "";
+      bufferMapeadoRef.current = "";
+      primerTsRef.current = 0;
       ultimoTsRef.current = 0;
+      snapshotInputRef.current = null;
       return;
     }
 
@@ -91,12 +411,25 @@ export function useEscanerHidGlobal(
     }
 
     function reiniciarBuffer() {
-      bufferRef.current = "";
+      bufferCrudoRef.current = "";
+      bufferMapeadoRef.current = "";
+      primerTsRef.current = 0;
       ultimoTsRef.current = 0;
+      snapshotInputRef.current = null;
       limpiarTimer();
     }
 
+    function terminadorAceptado(key: string): boolean {
+      if (key === "Enter") return terminador === "enter" || terminador === "ambos";
+      if (key === "Tab") return terminador === "tab" || terminador === "ambos";
+      return false;
+    }
+
     function manejarTecla(ev: KeyboardEvent) {
+      if (pausarConDialogo && hayDialogoAbierto()) {
+        reiniciarBuffer();
+        return;
+      }
       if (esCampoEditable(ev.target)) {
         reiniciarBuffer();
         return;
@@ -106,32 +439,76 @@ export function useEscanerHidGlobal(
       const gap = ultimoTsRef.current === 0 ? Infinity : ahora - ultimoTsRef.current;
 
       if (ev.key === "Enter" || ev.key === "Tab") {
-        let codigo = bufferRef.current;
-        const esRafaga = gap <= maxIntervaloMs;
+        const codigoCrudo = bufferCrudoRef.current;
+        const codigoMapeadoBase = bufferMapeadoRef.current;
+        const inicio = primerTsRef.current;
+        const snap = snapshotInputRef.current;
+        const esRafaga = gap <= maxIntervaloMs && terminadorAceptado(ev.key);
         reiniciarBuffer();
 
-        if (!esRafaga || codigo.length === 0) return;
+        if (!esRafaga || codigoMapeadoBase.length === 0) return;
 
+        let codigoFinal = codigoMapeadoBase;
+        let prefijoDetectado = "";
+        let sufijoDetectado = "";
         if (prefijo) {
-          if (!codigo.startsWith(prefijo)) return;
-          codigo = codigo.slice(prefijo.length);
+          if (!codigoFinal.startsWith(prefijo)) return;
+          prefijoDetectado = prefijo;
+          codigoFinal = codigoFinal.slice(prefijo.length);
+        }
+        if (sufijo) {
+          if (!codigoFinal.endsWith(sufijo)) return;
+          sufijoDetectado = sufijo;
+          codigoFinal = codigoFinal.slice(0, -sufijo.length);
         }
 
-        if (codigo.length >= minLongitud) {
+        if (codigoFinal.length >= minLongitud) {
           ev.preventDefault();
           ev.stopPropagation();
-          callbackRef.current(codigo);
+          if (snap) {
+            restaurarInputSiCambio(snap.el, snap.valorPrevio);
+          }
+          const duracionTotal = Math.max(0, ahora - inicio);
+          const velocidadMsPorChar =
+            codigoMapeadoBase.length > 1
+              ? Math.round(duracionTotal / (codigoMapeadoBase.length - 1))
+              : 0;
+          onStatsRef.current?.({
+            codigoCrudo,
+            codigoMapeado: codigoFinal,
+            velocidadMsPorChar,
+            prefijoDetectado,
+            sufijoDetectado,
+            terminador: ev.key as "Enter" | "Tab",
+            longitud: codigoFinal.length,
+          });
+          callbackRef.current(codigoFinal);
         }
         return;
       }
 
-      if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-        ultimoTsRef.current = ahora;
+      const esFnc1 = ev.key === "\x1d" || (ev.ctrlKey && (ev.key === "]" || ev.code === "BracketRight"));
+      if (esFnc1 || (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey)) {
+        const charCrudo = esFnc1 ? "\x1d" : ev.key;
+        const charMapeado = usarMapaUs ? (mapearTeclaUs(ev) ?? charCrudo) : charCrudo;
+
         if (gap > maxIntervaloMs) {
-          bufferRef.current = ev.key;
+          primerTsRef.current = ahora;
+          bufferCrudoRef.current = charCrudo;
+          bufferMapeadoRef.current = charMapeado;
+          snapshotInputRef.current =
+            ev.target instanceof HTMLInputElement && ev.target.dataset.scannerOk === "true"
+              ? { el: ev.target, valorPrevio: ev.target.value }
+              : null;
         } else {
-          bufferRef.current += ev.key;
+          bufferCrudoRef.current += charCrudo;
+          bufferMapeadoRef.current += charMapeado;
+          // A partir del 3.º carácter consecutivo rápido se bloquea el volcado en `data-scanner-ok`.
+          if (snapshotInputRef.current && bufferMapeadoRef.current.length >= 3) {
+            ev.preventDefault();
+          }
         }
+        ultimoTsRef.current = ahora;
         limpiarTimer();
         timerRef.current = window.setTimeout(() => {
           reiniciarBuffer();
@@ -146,5 +523,5 @@ export function useEscanerHidGlobal(
       window.removeEventListener("keydown", manejarTecla, true);
       reiniciarBuffer();
     };
-  }, [activo, prefijo, minLongitud, maxIntervaloMs]);
+  }, [activo, prefijo, sufijo, terminador, minLongitud, maxIntervaloMs, usarMapaUs, pausarConDialogo]);
 }

@@ -18,6 +18,12 @@ import { listarColaArca, reintentarItemArca, type ItemColaArca } from "../lib/ar
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
+import {
+  parsearCodigoEscaner,
+  reproducirBeepEscaner,
+  useEscanerHidGlobal,
+} from "../lib/escanerHid";
+import { useConfigEscanerHid } from "../lib/escaner_movil";
 import { comprobanteDtoADatos, ventaAComprobante } from "../lib/impresion_helpers";
 import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
 import { imprimirVentaTicket, obtenerComprobanteVenta } from "../lib/reportes_impresion";
@@ -42,6 +48,7 @@ export function PanelVentas() {
   const puedeAnular = puede("sales.void");
   const puedeDevolver = puede("sales.return");
   const puedeVerCosto = puede("catalog.see_cost");
+  const cfgHid = useConfigEscanerHid();
 
   const [ventas, setVentas] = useState<VentaResumen[]>([]);
   const [devoluciones, setDevoluciones] = useState<DevolucionResumen[]>([]);
@@ -162,6 +169,26 @@ export function PanelVentas() {
       });
     }
   }
+
+  useEscanerHidGlobal(
+    (codigo) => {
+      const parsed = parsearCodigoEscaner(codigo);
+      if (parsed.tipo === "venta") {
+        reproducirBeepEscaner("ok", cfgHid.sonido_habilitado);
+        void abrirDetalle(parsed.id);
+      } else {
+        setFiltroQ(parsed.raw);
+      }
+    },
+    {
+      activo: true,
+      prefijo: cfgHid.prefijo,
+      sufijo: cfgHid.sufijo,
+      terminador: cfgHid.terminador,
+      maxIntervaloMs: cfgHid.tolerancia_ms,
+      usarMapaUs: cfgHid.usar_mapa_us,
+    },
+  );
 
   async function abrirComprobante(v: VentaDetalle, modo: "venta" | "cambio") {
     setAnchoComp(perfil.ancho_ticket);

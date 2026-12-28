@@ -2,6 +2,7 @@
 
 pub mod arca;
 pub mod catalogo;
+pub mod escaner;
 pub mod reportes_impresion;
 pub mod seguridad;
 pub mod transacciones;

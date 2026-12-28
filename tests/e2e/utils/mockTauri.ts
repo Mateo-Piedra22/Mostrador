@@ -588,6 +588,72 @@ export async function instalarMockTauriEnPagina(
         presupuesto_origen_id: null,
       };
 
+      let configEscanerHid = {
+        prefijo: "",
+        sufijo: "",
+        terminador: "enter",
+        tolerancia_ms: 45,
+        usar_mapa_us: false,
+        sonido_habilitado: true,
+        calibrado: false,
+      };
+
+      const comandoFirewallEscaner =
+        'New-NetFirewallRule -DisplayName "Mostrador Escáner Móvil" -Direction Inbound -Protocol TCP -LocalPort 48731,48732 -Action Allow -Profile Private';
+
+      let conteosMoviles = [
+        {
+          id: 1,
+          idempotency_key: "scan-e2e-001",
+          codigo: "7790895000997",
+          producto_id: 1,
+          sku: "YER-1K",
+          nombre_producto: "Yerba Mate Playadito 1kg",
+          cantidad_milli: 2000,
+          dispositivo_nombre: "Celular depósito",
+          estado: "pendiente",
+          creado_en: "2026-12-28T11:20:00-03:00",
+        },
+      ];
+
+      let estadoEscanerMovil = {
+        activo: false,
+        ip_lan: "192.168.1.50",
+        interfaces_disponibles: [{ nombre: "Wi-Fi", ip: "192.168.1.50" }],
+        puerto_https: 48731,
+        puerto_http_fallback: 48732,
+        url_https: null as string | null,
+        url_http_fallback: null as string | null,
+        url_cert_crt: null as string | null,
+        url_cert_ios: null as string | null,
+        qr_https: null as { size: number; rects: Array<{ x: number; y: number; w: number; h: number }> } | null,
+        qr_http_fallback: null as { size: number; rects: Array<{ x: number; y: number; w: number; h: number }> } | null,
+        modo: "pos_venta",
+        expira_en: null as string | null,
+        dispositivos: [] as Array<{
+          id: string;
+          nombre: string;
+          ip: string;
+          estado: string;
+          codigo_sas: string;
+          conectado: boolean;
+          lecturas: number;
+          ultima_actividad: string;
+        }>,
+        conteos_pendientes: conteosMoviles.filter((c) => c.estado === "pendiente").length,
+        comando_firewall: comandoFirewallEscaner,
+      };
+
+      const qrDemoEscaner = {
+        size: 21,
+        rects: [
+          { x: 0, y: 0, w: 7, h: 1 },
+          { x: 0, y: 6, w: 7, h: 1 },
+          { x: 14, y: 0, w: 7, h: 1 },
+          { x: 2, y: 2, w: 3, h: 3 },
+        ],
+      };
+
       const dispatch = (cmd: string, args: Record<string, unknown> = {}) => {
         switch (cmd) {
           case "obtener_sesion_actual":
@@ -970,12 +1036,131 @@ export async function instalarMockTauriEnPagina(
             return [];
           case "listar_series_producto":
             return [];
+          case "obtener_config_escaner_hid":
+            return configEscanerHid;
+          case "guardar_config_escaner_hid":
+            configEscanerHid = {
+              ...configEscanerHid,
+              ...((args.cfg as Record<string, unknown>) ?? {}),
+            };
+            return configEscanerHid;
+          case "obtener_estado_escaner_movil":
+            return {
+              ...estadoEscanerMovil,
+              conteos_pendientes: conteosMoviles.filter((c) => c.estado === "pendiente").length,
+            };
+          case "iniciar_servidor_escaner_movil": {
+            const ip = String(args.ipLan ?? estadoEscanerMovil.ip_lan ?? "192.168.1.50");
+            const modo = String(args.modo ?? "pos_venta");
+            estadoEscanerMovil = {
+              ...estadoEscanerMovil,
+              activo: true,
+              ip_lan: ip,
+              modo,
+              url_https: `https://${ip}:48731/#tok-e2e-escaner`,
+              url_http_fallback: `http://${ip}:48732/#tok-e2e-escaner`,
+              url_cert_crt: `http://${ip}:48732/cert.crt`,
+              url_cert_ios: `http://${ip}:48732/mostrador-ca.mobileconfig`,
+              qr_https: qrDemoEscaner,
+              qr_http_fallback: qrDemoEscaner,
+              expira_en: "2026-12-28T19:00:00-03:00",
+              dispositivos: [
+                {
+                  id: "disp-e2e-1",
+                  nombre: "Celular mostrador",
+                  ip: "192.168.1.88",
+                  estado: "pendiente",
+                  codigo_sas: "4821",
+                  conectado: true,
+                  lecturas: 0,
+                  ultima_actividad: "2026-12-28T15:00:00-03:00",
+                },
+              ],
+              conteos_pendientes: conteosMoviles.filter((c) => c.estado === "pendiente").length,
+            };
+            return estadoEscanerMovil;
+          }
+          case "detener_servidor_escaner_movil":
+            estadoEscanerMovil = {
+              ...estadoEscanerMovil,
+              activo: false,
+              url_https: null,
+              url_http_fallback: null,
+              url_cert_crt: null,
+              url_cert_ios: null,
+              qr_https: null,
+              qr_http_fallback: null,
+              expira_en: null,
+              dispositivos: [],
+            };
+            return estadoEscanerMovil;
+          case "cambiar_modo_escaner_movil":
+            estadoEscanerMovil = {
+              ...estadoEscanerMovil,
+              modo: String(args.modo ?? estadoEscanerMovil.modo),
+            };
+            return estadoEscanerMovil;
+          case "aprobar_dispositivo_escaner": {
+            const dispId = String(args.dispositivoId ?? "");
+            estadoEscanerMovil = {
+              ...estadoEscanerMovil,
+              dispositivos: estadoEscanerMovil.dispositivos.map((d) =>
+                d.id === dispId ? { ...d, estado: "aprobado" } : d,
+              ),
+            };
+            return estadoEscanerMovil;
+          }
+          case "revocar_dispositivo_escaner": {
+            const dispId = String(args.dispositivoId ?? "");
+            estadoEscanerMovil = {
+              ...estadoEscanerMovil,
+              dispositivos: estadoEscanerMovil.dispositivos.filter((d) => d.id !== dispId),
+            };
+            return estadoEscanerMovil;
+          }
+          case "listar_conteos_moviles": {
+            const soloPend = Boolean(args.soloPendientes);
+            return soloPend
+              ? conteosMoviles.filter((c) => c.estado === "pendiente")
+              : conteosMoviles;
+          }
+          case "aplicar_conteo_movil": {
+            const ids = Array.isArray(args.ids) ? args.ids.map(Number) : [];
+            let aplicados = 0;
+            let omitidos = 0;
+            conteosMoviles = conteosMoviles.map((c) => {
+              if (!ids.includes(c.id) || c.estado !== "pendiente") return c;
+              if (c.producto_id == null) {
+                omitidos += 1;
+                return c;
+              }
+              aplicados += 1;
+              return { ...c, estado: "aplicado" };
+            });
+            return { aplicados, omitidos_sin_producto: omitidos };
+          }
+          case "descartar_conteo_movil": {
+            const ids = Array.isArray(args.ids) ? args.ids.map(Number) : [];
+            let desc = 0;
+            conteosMoviles = conteosMoviles.map((c) => {
+              if (!ids.includes(c.id) || c.estado !== "pendiente") return c;
+              desc += 1;
+              return { ...c, estado: "descartado" };
+            });
+            return desc;
+          }
+          case "obtener_comando_firewall_escaner":
+            return comandoFirewallEscaner;
+          case "plugin:event|listen":
+            return 1;
+          case "plugin:event|unlisten":
+            return null;
           case "verificar_actualizacion":
-            return { version_actual: "0.4.0", disponible: false, version_nueva: null, fecha: null, notas: null, mensaje: "Tenés la última versión." };
+            return { version_actual: "0.5.0", disponible: false, version_nueva: null, fecha: null, notas: null, mensaje: "Tenés la última versión." };
           case "previsualizar_proximo_sku":
             return "ART-1006";
           case "exportar_diagnostico_soporte":
-            return { nombre_archivo: "diagnostico-mostrador.json", contenido_json: JSON.stringify({ version: "0.4.0", integridad: "ok" }) };
+            return { nombre_archivo: "diagnostico-mostrador.json", contenido_json: JSON.stringify({ version: "0.5.0", integridad: "ok" }) };
           default:
             return null;
         }
@@ -986,6 +1171,9 @@ export async function instalarMockTauriEnPagina(
         transformCallback: () => 0,
         convertFileSrc: (src: string) => src,
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+      };
+      (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+        unregisterListener: () => undefined,
       };
     },
     { escenario, rol, tema, onboardingCompletado, permisos, modulos },

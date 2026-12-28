@@ -10,6 +10,7 @@ import {
   listarProductosCatalogo,
   obtenerUltimoCostoProducto,
   registrarCompra,
+  resolverCodigoBarrasPos,
   type CompraItemEntrada,
   type ProductoCatalogo,
   type Proveedor,
@@ -22,7 +23,13 @@ import {
   parsearCentavosEs,
   parsearMilesimas,
 } from "../../lib/dinero";
-import { extraerMensajeError } from "../../lib/ipc";
+import {
+  parsearCodigoEscaner,
+  reproducirBeepEscaner,
+  useEscanerHidGlobal,
+} from "../../lib/escanerHid";
+import { useConfigEscanerHid } from "../../lib/escaner_movil";
+import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
 
 export function FormNuevaCompra({
   proveedores,
@@ -50,6 +57,59 @@ export function FormNuevaCompra({
   const [registrando, setRegistrando] = useState(false);
   const prodSelRef = useRef<number | null>(null);
   const searchSeqRef = useRef(0);
+  const cfgHid = useConfigEscanerHid();
+
+  useEscanerHidGlobal(
+    (raw) => {
+      if (!enEntornoTauri()) return;
+      const parsed = parsearCodigoEscaner(raw);
+      const cod =
+        parsed.tipo === "gs1"
+          ? (parsed.gtin ?? parsed.raw)
+          : parsed.tipo === "codigo"
+            ? parsed.codigo
+            : parsed.raw;
+      void resolverCodigoBarrasPos(cod)
+        .then((res) => {
+          if (!res) {
+            reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
+            onAviso({ tipo: "err", texto: `No se encontró el producto para “${cod}”.` });
+            return;
+          }
+          const loteScan = parsed.tipo === "gs1" ? (parsed.lote ?? undefined) : undefined;
+          const venceScan = parsed.tipo === "gs1" ? (parsed.vencimiento ?? undefined) : undefined;
+          setItemsCompra((prev) => [
+            ...prev,
+            {
+              producto_id: res.producto_id,
+              sku: res.sku,
+              nombre: res.nombre,
+              cantidad_milli: res.cantidad_milli,
+              costo_unit_centavos: res.costo_centavos ?? 0,
+              lote: lotesActivos ? loteScan : undefined,
+              vence_el: lotesActivos ? venceScan : undefined,
+            },
+          ]);
+          reproducirBeepEscaner("ok", cfgHid.sonido_habilitado);
+          onAviso({
+            tipo: "ok",
+            texto: `Agregado por escáner: ${res.nombre}${loteScan ? ` (Lote ${loteScan})` : ""}.`,
+          });
+        })
+        .catch((err) => {
+          reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
+          onAviso({ tipo: "err", texto: extraerMensajeError(err, `Error al leer “${cod}”.`) });
+        });
+    },
+    {
+      activo: true,
+      prefijo: cfgHid.prefijo,
+      sufijo: cfgHid.sufijo,
+      terminador: cfgHid.terminador,
+      maxIntervaloMs: cfgHid.tolerancia_ms,
+      usarMapaUs: cfgHid.usar_mapa_us,
+    },
+  );
 
   useEffect(() => {
     const seq = ++searchSeqRef.current;

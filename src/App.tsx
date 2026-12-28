@@ -7,6 +7,7 @@ import {
   Landmark,
   Menu,
   Printer,
+  QrCode,
   Receipt,
   Search,
   Settings,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { Toaster, toast } from "sonner";
 import { LogoMostrador } from "./componentes/LogoMostrador";
+import { ModalEscanerMovil } from "./componentes/compartidos/ModalEscanerMovil";
 import { PanelPos } from "./componentes/PanelPos";
 import { PantallaLogin } from "./componentes/PantallaLogin";
 import { AsistenteInicial } from "./componentes/ui/AsistenteInicial";
@@ -129,6 +131,7 @@ function AppInterna() {
   const [reauthMotivo, setReauthMotivo] = useState<string | null>(null);
   const [paletaAbierta, setPaletaAbierta] = useState(false);
   const [atajosAbierto, setAtajosAbierto] = useState(false);
+  const [escanerAbierto, setEscanerAbierto] = useState(false);
   const [actualizacion, setActualizacion] = useState<EstadoActualizacion | null>(null);
   const [instalandoUpd, setInstalandoUpd] = useState(false);
   const [alertas, setAlertas] = useState<AlertasOperativas | null>(null);
@@ -445,14 +448,24 @@ function AppInterna() {
               />
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm btn-escaner-topbar"
+                title="Escáner móvil por QR y calibrador de lector USB"
+                style={{ whiteSpace: "nowrap" }}
+                onClick={() => setEscanerAbierto(true)}
+              >
+                <QrCode size={14} aria-hidden="true" />
+                <span className="topbar-btn-texto">Escáner</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-buscar-topbar"
                 title="Buscar o ir a una sección (Ctrl+K)"
                 style={{ whiteSpace: "nowrap" }}
                 onClick={() => setPaletaAbierta(true)}
               >
                 <Search size={14} aria-hidden="true" />
                 <span>Buscar…</span>
-                <kbd>Ctrl+K</kbd>
+                <kbd className="topbar-kbd">Ctrl+K</kbd>
               </button>
             </div>
           </header>
@@ -543,6 +556,11 @@ function AppInterna() {
         />
 
         <ModalAtajos abierto={atajosAbierto} onCerrar={() => setAtajosAbierto(false)} />
+
+        <ModalEscanerMovil
+          abierto={escanerAbierto}
+          onCerrar={() => setEscanerAbierto(false)}
+        />
 
         <ModalReautenticacion
           abierto={Boolean(reauthMotivo && sesion)}
