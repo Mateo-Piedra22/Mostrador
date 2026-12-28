@@ -514,3 +514,41 @@ test.describe("Fase 13 — Tarjetas POS uniformes, Vaciar ticket, Filtros en fol
     await expect(page.locator(".pos-cart, .ticket-panel, body")).toContainText("Yerba Mate Playadito 1kg");
   });
 });
+
+test.describe("Fase 14 — Drawers de Catálogo, etiquetas humanas en Reportes y sin <h1> duplicado", () => {
+  test("productos abre Drawer en 'Nuevo producto' y reportes formatea 'Efectivo' en tabla", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+
+    // Catálogo: botón Nuevo producto abre <Drawer> lateral (role="dialog" / dialog[open]).
+    await page.goto("/#/productos");
+    await esperarVistaLista(page);
+    await page.getByRole("button", { name: /Nuevo producto/i }).first().click();
+    const drawerProd = page.locator("dialog[open], [role='dialog']").first();
+    await expect(drawerProd).toBeVisible();
+    await expect(drawerProd).toContainText(/General|Precios y stock/i);
+    await page.keyboard.press("Escape");
+    await expect(drawerProd).toBeHidden();
+
+    // Reportes: la tabla inferior de medios de pago muestra 'Efectivo' (no 'efectivo' crudo).
+    await page.goto("/#/reportes");
+    await esperarVistaLista(page);
+    const tablaMedios = page.locator("table.data tbody").first();
+    await expect(tablaMedios.locator("td").first()).toHaveText("Efectivo");
+    await expect(tablaMedios).toContainText("QR / Billetera");
+    await expect(tablaMedios).not.toContainText(/\bqr\b/);
+
+    // Configuración: un único <h1> incluso embebiendo Facturación y Usuarios y Permisos.
+    await page.goto("/#/configuracion");
+    await esperarVistaLista(page);
+    await expect(page.locator("h1")).toHaveCount(1);
+    await page.getByRole("tab", { name: /Cobros y Facturación/i }).click();
+    await page.waitForTimeout(150);
+    await expect(page.locator("h1")).toHaveCount(1);
+    await page.getByRole("tab", { name: /Usuarios y Permisos/i }).click();
+    await page.waitForTimeout(150);
+    await expect(page.locator("h1")).toHaveCount(1);
+  });
+});

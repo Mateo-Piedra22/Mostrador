@@ -59,7 +59,7 @@ export interface EstadoActualizacion {
 export async function obtenerEstadoSistema(): Promise<EstadoSistema> {
   if (!enEntornoTauri()) {
     return {
-      version_app: "0.4.0",
+      version_app: "0.5.0",
       version_esquema: 0,
       ruta_bd: null,
       modo_journal: "preview",
@@ -141,7 +141,7 @@ export async function crearRespaldoManual(): Promise<string> {
 export async function verificarActualizacion(): Promise<EstadoActualizacion> {
   if (!enEntornoTauri()) {
     return {
-      version_actual: "0.4.0",
+      version_actual: "0.5.0",
       disponible: false,
       version_nueva: null,
       fecha: null,

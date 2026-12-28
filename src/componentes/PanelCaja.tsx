@@ -7,6 +7,7 @@ import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearCentavosEs, parsearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
+import { etiquetaMovimientoCaja } from "../lib/etiquetas";
 import { turnoAReporteZ } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
 import { imprimirReporteZ } from "../lib/reportes_impresion";
@@ -290,7 +291,7 @@ export function PanelCaja() {
                             : "info"
                       }
                     >
-                      {m.tipo.replaceAll("_", " ")}
+                      {etiquetaMovimientoCaja(m.tipo)}
                     </BadgeEstado>
                   ),
                 },

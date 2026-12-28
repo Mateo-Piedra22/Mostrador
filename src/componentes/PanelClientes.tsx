@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Download, Edit3, FileSpreadsheet, UserX } from "lucide-react";
+import { Download, Edit3, FileSpreadsheet, Plus, UserX } from "lucide-react";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
@@ -13,6 +13,7 @@ import {
   parsearCentavosEs,
 } from "../lib/dinero";
 import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
+import { etiquetaCondicionIva } from "../lib/etiquetas";
 import { descargarArchivoTexto, exportarCsvReporte } from "../lib/reportes_impresion";
 import {
   anonimizarCliente,
@@ -29,14 +30,7 @@ import {
 } from "../lib/transacciones";
 import { formatearCuitEnVivo } from "../lib/validacion";
 
-const ETIQUETAS_IVA_CLIENTE: Record<string, string> = {
-  consumidor_final: "Cons. Final",
-  responsable_inscripto: "Resp. Inscripto",
-  monotributo: "Monotributo",
-  exento: "Exento",
-};
-
-/** Panel de clientes con edición completa, filtros, exportación CSV y derechos Ley 25.326. */
+/** Panel de clientes con alta/edición en Drawer, filtros, exportación CSV y derechos Ley 25.326. */
 export function PanelClientes() {
   const { moduloActivo } = usePerfil();
   const ctaCteActiva = moduloActivo("mod_cuentas_corrientes");
@@ -51,6 +45,7 @@ export function PanelClientes() {
   const [filtroEstado, setFiltroEstado] = useState<"todos" | "con_deuda" | "al_dia" | "con_limite" | "anonimizados">("todos");
 
   const [editId, setEditId] = useState<number | null>(null);
+  const [drawerFormAbierto, setDrawerFormAbierto] = useState(false);
   const [nombre, setNombre] = useState("");
   const [documento, setDocumento] = useState("");
   const [condicionIva, setCondicionIva] = useState("consumidor_final");
@@ -138,6 +133,11 @@ export function PanelClientes() {
     setLimiteTexto("0");
   }
 
+  function abrirNuevoCliente() {
+    limpiarForm();
+    setDrawerFormAbierto(true);
+  }
+
   function cargarParaEdicion(c: ClienteResumen) {
     setEditId(c.id);
     setNombre(c.nombre);
@@ -148,6 +148,7 @@ export function PanelClientes() {
     setDireccion(c.direccion);
     setNota(c.nota);
     setLimiteTexto(formatearCentavosParaInput(c.limite_centavos));
+    setDrawerFormAbierto(true);
   }
 
   async function manejarGuardar(ev: FormEvent) {
@@ -171,6 +172,7 @@ export function PanelClientes() {
       });
       const eraEdicion = editId !== null;
       limpiarForm();
+      setDrawerFormAbierto(false);
       await cargar();
       setAviso({
         tipo: "ok",
@@ -294,9 +296,17 @@ export function PanelClientes() {
 
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Clientes y Cuenta Corriente</h1>
-        <p>Datos fiscales, saldo bidireccional conciliado y derechos Ley 25.326.</p>
+      <div className="encabezado-pagina acciones-fila" style={{ justifyContent: "space-between" }}>
+        <div>
+          <h1>Clientes y Cuenta Corriente</h1>
+          <p>Datos fiscales, saldo bidireccional conciliado y derechos Ley 25.326.</p>
+        </div>
+        {puedeGestionar && (
+          <button type="button" className="btn btn-primario btn-sm" onClick={abrirNuevoCliente}>
+            <Plus size={15} aria-hidden="true" />
+            <span>Nuevo cliente</span>
+          </button>
+        )}
       </div>
 
       {!ctaCteActiva && (
@@ -308,115 +318,128 @@ export function PanelClientes() {
         </div>
       )}
 
-      {!libro && aviso && (
+      {!libro && !drawerFormAbierto && aviso && (
         <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
           <span>{aviso.texto}</span>
         </div>
       )}
 
-      {puedeGestionar && (
-        <section className="card">
-          <form onSubmit={(e) => void manejarGuardar(e)} className="form-stack">
-            <h2>{editId !== null ? `Editar cliente #${editId}` : "Registrar cliente"}</h2>
-            <div className="form-grid">
-              <div className="campo">
-                <label htmlFor="cli-nombre">Nombre / Razón social</label>
-                <input
-                  id="cli-nombre"
-                  type="text"
-                  value={nombre}
-                  onChange={(e) => setNombre(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="cli-doc">CUIT o DNI</label>
-                <input
-                  id="cli-doc"
-                  type="text"
-                  className="mono"
-                  spellCheck={false}
-                  value={documento}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setDocumento(v.replace(/\D/g, "").length >= 10 ? formatearCuitEnVivo(v) : v);
-                  }}
-                  placeholder="20-11111111-2"
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="cli-iva">Condición IVA</label>
-                <select
-                  id="cli-iva"
-                  value={condicionIva}
-                  onChange={(e) => setCondicionIva(e.target.value)}
-                >
-                  <option value="consumidor_final">Consumidor Final</option>
-                  <option value="responsable_inscripto">IVA Responsable Inscripto</option>
-                  <option value="monotributo">Responsable Monotributo</option>
-                  <option value="exento">IVA Sujeto Exento</option>
-                </select>
-              </div>
-              <div className="campo">
-                <label htmlFor="cli-tel">Teléfono</label>
-                <input
-                  id="cli-tel"
-                  type="text"
-                  value={telefono}
-                  onChange={(e) => setTelefono(e.target.value)}
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="cli-email">Email</label>
-                <input
-                  id="cli-email"
-                  type="text"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="cli-dir">Dirección</label>
-                <input
-                  id="cli-dir"
-                  type="text"
-                  value={direccion}
-                  onChange={(e) => setDireccion(e.target.value)}
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="cli-lim">Límite crédito ($)</label>
-                <input
-                  id="cli-lim"
-                  type="text"
-                  inputMode="decimal"
-                  value={limiteTexto}
-                  onChange={(e) => setLimiteTexto(e.target.value)}
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="cli-nota">Nota interna</label>
-                <input
-                  id="cli-nota"
-                  type="text"
-                  value={nota}
-                  onChange={(e) => setNota(e.target.value)}
-                />
-              </div>
+      <Drawer
+        abierto={drawerFormAbierto}
+        lado="derecha"
+        ancho="amplio"
+        titulo={editId !== null ? `Editar cliente #${editId}` : "Nuevo cliente"}
+        onCerrar={() => setDrawerFormAbierto(false)}
+      >
+        <form onSubmit={(e) => void manejarGuardar(e)} className="form-stack">
+          {aviso && (
+            <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
+              <span>{aviso.texto}</span>
             </div>
-            <div className="acciones-fila">
-              <button type="submit" className="btn btn-primario">
-                {editId !== null ? "Guardar cambios" : "Registrar cliente"}
-              </button>
-              {editId !== null && (
-                <button type="button" className="btn" onClick={limpiarForm}>
-                  Cancelar edición
-                </button>
-              )}
+          )}
+          <div className="form-grid">
+            <div className="campo">
+              <label htmlFor="cli-nombre">Nombre / Razón social</label>
+              <input
+                id="cli-nombre"
+                type="text"
+                value={nombre}
+                onChange={(e) => setNombre(e.target.value)}
+                required
+              />
             </div>
-          </form>
-        </section>
-      )}
+            <div className="campo">
+              <label htmlFor="cli-doc">CUIT o DNI</label>
+              <input
+                id="cli-doc"
+                type="text"
+                className="mono"
+                spellCheck={false}
+                value={documento}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setDocumento(v.replace(/\D/g, "").length >= 10 ? formatearCuitEnVivo(v) : v);
+                }}
+                placeholder="20-11111111-2"
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cli-iva">Condición IVA</label>
+              <select
+                id="cli-iva"
+                value={condicionIva}
+                onChange={(e) => setCondicionIva(e.target.value)}
+              >
+                <option value="consumidor_final">Consumidor Final</option>
+                <option value="responsable_inscripto">IVA Responsable Inscripto</option>
+                <option value="monotributo">Responsable Monotributo</option>
+                <option value="exento">IVA Sujeto Exento</option>
+              </select>
+            </div>
+            <div className="campo">
+              <label htmlFor="cli-tel">Teléfono</label>
+              <input
+                id="cli-tel"
+                type="text"
+                value={telefono}
+                onChange={(e) => setTelefono(e.target.value)}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cli-email">Email</label>
+              <input
+                id="cli-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cli-dir">Dirección</label>
+              <input
+                id="cli-dir"
+                type="text"
+                value={direccion}
+                onChange={(e) => setDireccion(e.target.value)}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cli-lim">Límite crédito ($)</label>
+              <input
+                id="cli-lim"
+                type="text"
+                inputMode="decimal"
+                value={limiteTexto}
+                onChange={(e) => setLimiteTexto(e.target.value)}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cli-nota">Nota interna</label>
+              <input
+                id="cli-nota"
+                type="text"
+                value={nota}
+                onChange={(e) => setNota(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="acciones-fila">
+            <button type="submit" className="btn btn-primario">
+              {editId !== null ? "Guardar cambios" : "Registrar cliente"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                limpiarForm();
+                setDrawerFormAbierto(false);
+              }}
+            >
+              Cancelar
+            </button>
+          </div>
+        </form>
+      </Drawer>
 
       <section className="card form-stack">
         <FiltrosColapsables
@@ -506,9 +529,7 @@ export function PanelClientes() {
               clave: "iva",
               titulo: "IVA",
               render: (c) => (
-                <span className="nowrap">
-                  {ETIQUETAS_IVA_CLIENTE[c.condicion_iva] ?? c.condicion_iva.replaceAll("_", " ")}
-                </span>
+                <span className="nowrap">{etiquetaCondicionIva(c.condicion_iva)}</span>
               ),
             },
             {

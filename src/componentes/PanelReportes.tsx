@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { BarChart3, FileSpreadsheet, HardDriveDownload, Printer, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { BarChart3, FileSpreadsheet, Printer } from "lucide-react";
+import { SeccionRespaldos } from "./compartidos/SeccionRespaldos";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
 import { DateRangePicker } from "./ui/DateRangePicker";
-import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
@@ -10,24 +10,16 @@ import {
   formatearCentavosEs,
   formatearEnteroEs,
   formatearMilesimasEs,
-  formatearTamanoBytesEs,
   hoyArgentinaYmd,
   inicioMesArgentinaYmd,
-  parsearEnteroNoNegativo,
   pluralEs,
 } from "../lib/dinero";
+import { etiquetaMedioPago } from "../lib/etiquetas";
 import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
 import {
-  crearRespaldoComprimido,
   descargarArchivoTexto,
   exportarCsvReporte,
   generarReportePnl,
-  guardarConfigRespaldo,
-  listarRespaldos,
-  obtenerConfigRespaldo,
-  restaurarRespaldo,
-  type ArchivoRespaldo,
-  type ConfigRespaldo,
   type ReportePnl,
 } from "../lib/reportes_impresion";
 
@@ -40,32 +32,14 @@ export function PanelReportes() {
   const [desde, setDesde] = useState(() => inicioMesArgentinaYmd());
   const [hasta, setHasta] = useState(() => hoyArgentinaYmd());
   const [reporte, setReporte] = useState<ReportePnl | null>(null);
-  const [respaldos, setRespaldos] = useState<ArchivoRespaldo[]>([]);
-  const [respaldoARestaurar, setRespaldoARestaurar] = useState<ArchivoRespaldo | null>(null);
-  const [procesando, setProcesando] = useState(false);
-  const [cfgRespaldo, setCfgRespaldo] = useState<ConfigRespaldo>({
-    automatico_habilitado: true,
-    frecuencia_horas: 24,
-    retencion_maxima: 15,
-    comprimir_gzip: true,
-    ultimo_respaldo_en: "",
-    incluir_imagenes: false,
-    respaldar_al_cerrar_turno: false,
-  });
   const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(
     null,
   );
 
   const cargar = useCallback(async () => {
     try {
-      const [rep, cfg, lst] = await Promise.all([
-        generarReportePnl(desde, hasta),
-        obtenerConfigRespaldo(),
-        listarRespaldos(),
-      ]);
+      const rep = await generarReportePnl(desde, hasta);
       setReporte(rep);
-      setCfgRespaldo(cfg);
-      setRespaldos(lst);
     } catch (err) {
       setMensaje({
         tipo: "err",
@@ -92,62 +66,6 @@ export function PanelReportes() {
         tipo: "err",
         texto: extraerMensajeError(err, `No se pudo exportar CSV de ${tipo}.`),
       });
-    }
-  }
-
-  async function manejarCrearRespaldo() {
-    setMensaje(null);
-    setProcesando(true);
-    try {
-      const arch = await crearRespaldoComprimido();
-      setMensaje({
-        tipo: "ok",
-        texto: `Respaldo creado: ${arch.nombre} (${formatearTamanoBytesEs(arch.tamano_bytes)}).`,
-      });
-      await cargar();
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo crear el respaldo."),
-      });
-    } finally {
-      setProcesando(false);
-    }
-  }
-
-  async function manejarGuardarCfgRespaldo(ev: FormEvent) {
-    ev.preventDefault();
-    setMensaje(null);
-    try {
-      const saved = await guardarConfigRespaldo(cfgRespaldo);
-      setCfgRespaldo(saved);
-      setMensaje({ tipo: "ok", texto: "Configuración de respaldos guardada." });
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "Error al guardar la configuración de respaldos."),
-      });
-    }
-  }
-
-  async function confirmarRestaurar() {
-    if (!respaldoARestaurar) return;
-    setProcesando(true);
-    try {
-      const res = await restaurarRespaldo(respaldoARestaurar.nombre);
-      setRespaldoARestaurar(null);
-      setMensaje({
-        tipo: "ok",
-        texto: res.mensaje || "Respaldo restaurado. Reiniciá la aplicación.",
-      });
-      await cargar();
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo restaurar el respaldo."),
-      });
-    } finally {
-      setProcesando(false);
     }
   }
 
@@ -257,21 +175,10 @@ export function PanelReportes() {
                 >
                   {reporte.medios_pago.map((m) => {
                     const pct =
-                      maxMedio > 0 ? Math.max(2, Math.min(100, Math.trunc((m.total_centavos * 100) / maxMedio))) : 0;
-                    const etiquetaMedio: Record<string, string> = {
-                      efectivo: "Efectivo",
-                      transferencia: "Transferencia",
-                      qr: "QR / Billetera",
-                      mercado_pago: "Mercado Pago",
-                      mercadopago_qr: "Mercado Pago QR",
-                      mercadopago_point: "Mercado Pago Point",
-                      debito: "Débito",
-                      tarjeta_debito: "Tarjeta Débito",
-                      credito: "Crédito",
-                      tarjeta_credito: "Tarjeta Crédito",
-                      fiado: "Cuenta corriente",
-                    };
-                    const label = etiquetaMedio[m.medio_pago_codigo] ?? m.medio_pago_codigo.replaceAll("_", " ");
+                      maxMedio > 0
+                        ? Math.max(2, Math.min(100, Math.trunc((m.total_centavos * 100) / maxMedio)))
+                        : 0;
+                    const label = etiquetaMedioPago(m.medio_pago_codigo);
                     return (
                       <div
                         key={m.medio_pago_codigo}
@@ -303,9 +210,9 @@ export function PanelReportes() {
                   <tbody>
                     {reporte.medios_pago.map((m) => (
                       <tr key={m.medio_pago_codigo}>
-                        <td>{m.medio_pago_codigo}</td>
+                        <td>{etiquetaMedioPago(m.medio_pago_codigo)}</td>
                         <td className="mono">{formatearEnteroEs(m.cantidad_pagos)}</td>
-                        <td className="mono">{formatearCentavosEs(m.total_centavos)}</td>
+                        <td className="mono nowrap">{formatearCentavosEs(m.total_centavos)}</td>
                       </tr>
                     ))}
                     {reporte.medios_pago.length === 0 && (
@@ -447,149 +354,7 @@ export function PanelReportes() {
         </>
       )}
 
-      <section className="card no-print">
-        <div className="card-head">
-          <h2>Copias de seguridad comprimidas</h2>
-          <button
-            type="button"
-            className="btn btn-primario"
-            disabled={!puedeBackup || procesando}
-            onClick={() => void manejarCrearRespaldo()}
-          >
-            <HardDriveDownload size={15} aria-hidden="true" /> Crear respaldo ahora
-          </button>
-        </div>
-
-        <form className="acciones-fila" onSubmit={(e) => void manejarGuardarCfgRespaldo(e)}>
-          <label className="chip">
-            <input
-              type="checkbox"
-              checked={cfgRespaldo.automatico_habilitado}
-              disabled={!puedeBackup}
-              onChange={(e) =>
-                setCfgRespaldo({ ...cfgRespaldo, automatico_habilitado: e.target.checked })
-              }
-            />{" "}
-            Automático
-          </label>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            Frecuencia (hs)
-            <input
-              type="number"
-              min={1}
-              max={720}
-              value={cfgRespaldo.frecuencia_horas}
-              disabled={!puedeBackup}
-              onChange={(e) =>
-                setCfgRespaldo({
-                  ...cfgRespaldo,
-                  frecuencia_horas: parsearEnteroNoNegativo(e.target.value, 720) ?? 24,
-                })
-              }
-            />
-          </label>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            Retención máx.
-            <input
-              type="number"
-              min={1}
-              max={200}
-              value={cfgRespaldo.retencion_maxima}
-              disabled={!puedeBackup}
-              onChange={(e) =>
-                setCfgRespaldo({
-                  ...cfgRespaldo,
-                  retencion_maxima: parsearEnteroNoNegativo(e.target.value, 200) ?? 15,
-                })
-              }
-            />
-          </label>
-          <label className="chip">
-            <input
-              type="checkbox"
-              checked={Boolean(cfgRespaldo.incluir_imagenes)}
-              disabled={!puedeBackup}
-              onChange={(e) =>
-                setCfgRespaldo({ ...cfgRespaldo, incluir_imagenes: e.target.checked })
-              }
-            />{" "}
-            Incluir imágenes
-          </label>
-          <label className="chip">
-            <input
-              type="checkbox"
-              checked={cfgRespaldo.comprimir_gzip}
-              disabled={!puedeBackup}
-              onChange={(e) =>
-                setCfgRespaldo({ ...cfgRespaldo, comprimir_gzip: e.target.checked })
-              }
-            />{" "}
-            Comprimir gzip
-          </label>
-          <button type="submit" className="btn btn-sm" disabled={!puedeBackup}>
-            Guardar política
-          </button>
-        </form>
-
-        <div
-          className="table-wrap"
-          style={{ marginTop: 12 }}
-          tabIndex={0}
-          role="region"
-          aria-label="Respaldos locales"
-        >
-          <table className="data">
-            <thead>
-              <tr>
-                <th>Archivo</th>
-                <th>Tamaño</th>
-                <th>Última copia</th>
-                <th>Acción</th>
-              </tr>
-            </thead>
-            <tbody>
-              {respaldos.map((b) => (
-                <tr key={b.nombre}>
-                  <td className="mono">{b.nombre}</td>
-                  <td className="mono">{formatearTamanoBytesEs(b.tamano_bytes)}</td>
-                  <td className="mono">{b.creado_en}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={!puedeBackup}
-                      onClick={() => setRespaldoARestaurar(b)}
-                    >
-                      <RotateCcw size={14} aria-hidden="true" /> Restaurar
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {respaldos.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="texto-suave">
-                    Aún no hay respaldos guardados en la carpeta local.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <DialogoConfirmacion
-        abierto={respaldoARestaurar !== null}
-        titulo="Restaurar respaldo"
-        descripcion={
-          respaldoARestaurar
-            ? `Se verificará integridad de "${respaldoARestaurar.nombre}", se guardará una copia previa automática y se cerrarán las sesiones.`
-            : ""
-        }
-        etiquetaConfirmar="Restaurar"
-        procesando={procesando}
-        onConfirmar={() => void confirmarRestaurar()}
-        onCancelar={() => setRespaldoARestaurar(null)}
-      />
+      <SeccionRespaldos puedeBackup={puedeBackup} ocultarEnImpresion />
     </div>
   );
 }

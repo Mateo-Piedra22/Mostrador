@@ -1,0 +1,321 @@
+/**
+ * Pestañas fiscales ARCA: cola de comprobantes pendientes, configuración de emisión y certificados.
+ */
+
+import type { ChangeEvent, FormEvent } from "react";
+import { RefreshCw } from "lucide-react";
+import { BadgeEstado } from "../ui/BadgeEstado";
+import type { GeometriaQr } from "../ui/CodigoQr";
+import { Switch } from "../ui/Switch";
+import { TablaDatos } from "../ui/TablaDatos";
+import type { ConfigArca, ItemColaArca } from "../../lib/arca";
+import { parsearEnteroNoNegativo } from "../../lib/dinero";
+import { enEntornoTauri } from "../../lib/ipc";
+import { formatearCuitEnVivo } from "../../lib/validacion";
+import { estadoVencimientoCert, nombreComprobante, tonoCola } from "./utilidadesArca";
+
+export interface QrModalData {
+  titulo: string;
+  payload: string;
+  geo: GeometriaQr;
+}
+
+export function TabColaPendientes({
+  cola,
+  puedeConfig,
+  procesando,
+  onProcesarCola,
+  onReintentar,
+  onVerQr,
+}: {
+  cola: ItemColaArca[];
+  puedeConfig: boolean;
+  procesando: boolean;
+  onProcesarCola: () => void;
+  onReintentar: (id: number) => void;
+  onVerQr: (qr: QrModalData) => void;
+}) {
+  return (
+    <section className="card form-stack">
+      <div className="card-head">
+        <h2>Comprobantes pendientes de envío</h2>
+        {puedeConfig && (
+          <button
+            type="button"
+            className="btn btn-primario btn-sm"
+            disabled={procesando || !enEntornoTauri()}
+            onClick={onProcesarCola}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>Procesar pendientes</span>
+          </button>
+        )}
+      </div>
+      <TablaDatos
+        ariaLabel="Comprobantes pendientes"
+        filas={cola}
+        obtenerClave={(it) => it.id}
+        vacio="No hay comprobantes pendientes en la cola fiscal."
+        columnas={[
+          {
+            clave: "origen",
+            titulo: "Origen",
+            render: (it) =>
+              it.venta_id
+                ? `Venta #${it.venta_id}`
+                : it.devolucion_id
+                  ? `Devolución #${it.devolucion_id}`
+                  : `#${it.id}`,
+          },
+          {
+            clave: "tipo",
+            titulo: "Tipo",
+            render: (it) => nombreComprobante(it.tipo_comprobante),
+          },
+          {
+            clave: "numero",
+            titulo: "N.º",
+            render: (it) => (
+              <span className="mono">
+                {String(it.punto_venta).padStart(5, "0")}-
+                {it.numero_comprobante ? String(it.numero_comprobante).padStart(8, "0") : "—"}
+              </span>
+            ),
+          },
+          {
+            clave: "estado",
+            titulo: "Estado",
+            render: (it) => <BadgeEstado tono={tonoCola(it.estado)}>{it.estado}</BadgeEstado>,
+          },
+          {
+            clave: "intentos",
+            titulo: "Intentos",
+            render: (it) => <span className="mono">{it.intentos}</span>,
+          },
+          {
+            clave: "error",
+            titulo: "Último error",
+            render: (it) => <span className="sku-wrap">{it.error_ultimo || "—"}</span>,
+          },
+          {
+            clave: "reintento",
+            titulo: "Próximo reintento",
+            render: (it) => <span className="mono">{it.proximo_reintento_en || "—"}</span>,
+          },
+          {
+            clave: "acciones",
+            titulo: "Acciones",
+            render: (it) => (
+              <div className="acciones-fila" style={{ gap: 4 }}>
+                {it.estado !== "emitido" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onReintentar(it.id)}
+                  >
+                    Reintentar
+                  </button>
+                )}
+                {it.qr_geometria && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      onVerQr({
+                        titulo: `QR fiscal ${nombreComprobante(it.tipo_comprobante)}`,
+                        payload: it.qr_payload,
+                        geo: it.qr_geometria as GeometriaQr,
+                      })
+                    }
+                  >
+                    Ver QR
+                  </button>
+                )}
+              </div>
+            ),
+          },
+        ]}
+      />
+    </section>
+  );
+}
+
+export function TabConfigFiscal({
+  arca,
+  puedeConfig,
+  procesando,
+  onChangeArca,
+  onGuardar,
+}: {
+  arca: ConfigArca;
+  puedeConfig: boolean;
+  procesando: boolean;
+  onChangeArca: (next: ConfigArca) => void;
+  onGuardar: (ev: FormEvent) => void;
+}) {
+  return (
+    <section className="card form-stack">
+      <h2>Datos fiscales de emisión</h2>
+      <form className="form-stack" onSubmit={onGuardar}>
+        <div className="acciones-fila">
+          <Switch
+            activo={arca.habilitado}
+            etiqueta="Facturación electrónica habilitada"
+            deshabilitado={!puedeConfig}
+            onChange={(v) => onChangeArca({ ...arca, habilitado: v })}
+          />
+          <Switch
+            activo={Boolean(arca.emision_automatica)}
+            etiqueta="Emitir automáticamente al confirmar ventas"
+            deshabilitado={!puedeConfig}
+            onChange={(v) => onChangeArca({ ...arca, emision_automatica: v })}
+          />
+          <Switch
+            activo={arca.emitir_nc_automatica}
+            etiqueta="Generar nota de crédito al devolver"
+            deshabilitado={!puedeConfig}
+            onChange={(v) => onChangeArca({ ...arca, emitir_nc_automatica: v })}
+          />
+        </div>
+
+        <div className="form-grid">
+          <div className="campo">
+            <label htmlFor="arca-amb">Ambiente</label>
+            <select
+              id="arca-amb"
+              value={arca.ambiente}
+              disabled={!puedeConfig}
+              onChange={(e) =>
+                onChangeArca({ ...arca, ambiente: e.target.value as ConfigArca["ambiente"] })
+              }
+            >
+              <option value="homologacion">Homologación (pruebas ARCA)</option>
+              <option value="produccion">Producción (comprobantes reales)</option>
+            </select>
+          </div>
+          <div className="campo">
+            <label htmlFor="arca-cuit">CUIT emisor</label>
+            <input
+              id="arca-cuit"
+              type="text"
+              className="mono"
+              spellCheck={false}
+              placeholder="20-12345678-9"
+              value={arca.cuit_emisor}
+              disabled={!puedeConfig}
+              onChange={(e) =>
+                onChangeArca({ ...arca, cuit_emisor: formatearCuitEnVivo(e.target.value) })
+              }
+            />
+          </div>
+          <div className="campo">
+            <label htmlFor="arca-razon">Razón social</label>
+            <input
+              id="arca-razon"
+              type="text"
+              value={arca.razon_social}
+              disabled={!puedeConfig}
+              onChange={(e) => onChangeArca({ ...arca, razon_social: e.target.value })}
+            />
+          </div>
+          <div className="campo">
+            <label htmlFor="arca-pv">Punto de venta</label>
+            <input
+              id="arca-pv"
+              type="number"
+              min={1}
+              max={99999}
+              value={arca.punto_venta}
+              disabled={!puedeConfig}
+              onChange={(e) =>
+                onChangeArca({
+                  ...arca,
+                  punto_venta: parsearEnteroNoNegativo(e.target.value, 99999) ?? 1,
+                })
+              }
+            />
+          </div>
+          <div className="campo">
+            <label htmlFor="arca-iva">Condición frente al IVA</label>
+            <select
+              id="arca-iva"
+              value={arca.condicion_iva}
+              disabled={!puedeConfig}
+              onChange={(e) => onChangeArca({ ...arca, condicion_iva: e.target.value })}
+            >
+              <option value="monotributo">Responsable Monotributo (C)</option>
+              <option value="responsable_inscripto">IVA Responsable Inscripto (A/B)</option>
+              <option value="exento">IVA Sujeto Exento (C)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="acciones-fila">
+          <button
+            type="submit"
+            className="btn btn-primario"
+            disabled={!puedeConfig || procesando}
+          >
+            Guardar configuración
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+export function TabCertificados({
+  arca,
+  puedeConfig,
+  onSubirPem,
+}: {
+  arca: ConfigArca;
+  puedeConfig: boolean;
+  onSubirPem: (tipo: "certificado" | "clave", ev: ChangeEvent<HTMLInputElement>) => void;
+}) {
+  const certEstado = arca.cert_vencimiento ? estadoVencimientoCert(arca.cert_vencimiento) : null;
+
+  return (
+    <section className="card form-stack">
+      <h2>Certificado digital y clave privada</h2>
+      <p className="texto-suave">
+        La clave privada se guarda cifrada fuera de la base principal y nunca vuelve a mostrarse en
+        pantalla.
+      </p>
+      <div className="acciones-fila">
+        <BadgeEstado tono={arca.certificado_cargado ? "ok" : "warn"}>
+          Certificado: {arca.certificado_cargado ? "Configurado" : "Faltante"}
+        </BadgeEstado>
+        <BadgeEstado tono={arca.clave_cargada ? "ok" : "warn"}>
+          Clave privada: {arca.clave_cargada ? "Configurada" : "Faltante"}
+        </BadgeEstado>
+        {certEstado && <BadgeEstado tono={certEstado.tono}>{certEstado.texto}</BadgeEstado>}
+      </div>
+      {arca.cert_subject && (
+        <p className="texto-suave mono-wrap">Titular: {arca.cert_subject}</p>
+      )}
+      {puedeConfig && (
+        <div className="acciones-fila">
+          <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+            Cargar certificado (.crt / .pem)
+            <input
+              type="file"
+              accept=".crt,.pem"
+              className="sr-only"
+              onChange={(e) => onSubirPem("certificado", e)}
+            />
+          </label>
+          <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+            Cargar clave privada (.key)
+            <input
+              type="file"
+              accept=".key,.pem"
+              className="sr-only"
+              onChange={(e) => onSubirPem("clave", e)}
+            />
+          </label>
+        </div>
+      )}
+    </section>
+  );
+}

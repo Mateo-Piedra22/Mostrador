@@ -1,19 +1,14 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Barcode, Plus, Printer, Trash2 } from "lucide-react";
+import { FormularioImpresora } from "./compartidos/FormularioImpresora";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
+import { useSesion } from "../lib/ContextoSesion";
 import { listarProductosCatalogo, type ProductoCatalogo } from "../lib/catalogo";
 import { formatearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
 import {
-  abrirCajonDinero,
   generarEtiquetaGeometria,
-  guardarConfigImpresora,
-  imprimirTicketPrueba,
-  listarImpresorasSistema,
-  obtenerConfigImpresora,
-  type ConfigImpresora,
   type GeometriaEtiqueta,
-  type InfoImpresora,
 } from "../lib/reportes_impresion";
 
 interface EtiquetaEnLote {
@@ -27,18 +22,9 @@ interface EtiquetaEnLote {
 }
 
 export function PanelImpresionEtiquetas() {
-  const [cfg, setCfg] = useState<ConfigImpresora>({
-    tipo_conexion: "navegador",
-    ancho_mm: 80,
-    host_tcp: "",
-    puerto_tcp: 9100,
-    nombre_spooler: "",
-    abrir_cajon_efectivo: false,
-    cortar_papel: true,
-    copias: 1,
-    codepage_escpos: 19,
-  });
-  const [impresoras, setImpresoras] = useState<InfoImpresora[]>([]);
+  const { puede } = useSesion();
+  const puedeConfig = puede("config.manage");
+  const puedeImprimir = puede("prints.manage") || puedeConfig;
   const [catalogo, setCatalogo] = useState<ProductoCatalogo[]>([]);
   const [busquedaProd, setBusquedaProd] = useState("");
   const [lote, setLote] = useState<EtiquetaEnLote[]>([]);
@@ -51,26 +37,6 @@ export function PanelImpresionEtiquetas() {
   const [copiasEtiq, setCopiasEtiq] = useState(2);
 
   const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
-
-  const cargar = useCallback(async () => {
-    try {
-      const [actual, imps] = await Promise.all([
-        obtenerConfigImpresora(),
-        listarImpresorasSistema().catch(() => []),
-      ]);
-      setCfg(actual);
-      setImpresoras(imps);
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo leer la configuración de impresora."),
-      });
-    }
-  }, []);
-
-  useEffect(() => {
-    void cargar();
-  }, [cargar]);
 
   useEffect(() => {
     let activo = true;
@@ -88,47 +54,6 @@ export function PanelImpresionEtiquetas() {
       window.clearTimeout(timer);
     };
   }, [busquedaProd]);
-
-  async function manejarGuardar(ev: FormEvent) {
-    ev.preventDefault();
-    setMensaje(null);
-    try {
-      const saved = await guardarConfigImpresora(cfg);
-      setCfg(saved);
-      setMensaje({ tipo: "ok", texto: "Configuración térmica guardada." });
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo guardar la impresora."),
-      });
-    }
-  }
-
-  async function manejarPrueba() {
-    setMensaje(null);
-    try {
-      const res = await imprimirTicketPrueba();
-      setMensaje({ tipo: "ok", texto: res });
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "Error enviando ticket de prueba."),
-      });
-    }
-  }
-
-  async function manejarCajon() {
-    setMensaje(null);
-    try {
-      const res = await abrirCajonDinero();
-      setMensaje({ tipo: "ok", texto: res });
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "Error abriendo cajón de dinero."),
-      });
-    }
-  }
 
   async function agregarProductoAlLote(p: ProductoCatalogo) {
     setMensaje(null);
@@ -204,126 +129,11 @@ export function PanelImpresionEtiquetas() {
         </div>
       )}
 
-      <section className="card no-print">
-        <div className="card-head">
-          <h2>Impresora térmica</h2>
-          <div className="acciones-fila">
-            <button type="button" className="btn btn-sm" onClick={() => void manejarPrueba()}>
-              <Printer size={14} aria-hidden="true" /> Probar ticket
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => void manejarCajon()}>
-              Abrir cajón
-            </button>
-          </div>
-        </div>
-
-        <form className="acciones-fila" onSubmit={(e) => void manejarGuardar(e)}>
-          <select
-            aria-label="Tipo de conexión"
-            value={cfg.tipo_conexion}
-            onChange={(e) =>
-              setCfg({ ...cfg, tipo_conexion: e.target.value as ConfigImpresora["tipo_conexion"] })
-            }
-          >
-            <option value="navegador">Navegador / Sistema</option>
-            <option value="tcp">Impresora de red (TCP 9100)</option>
-            <option value="spooler">Impresora local (Windows)</option>
-          </select>
-          <select
-            aria-label="Ancho de papel"
-            value={cfg.ancho_mm}
-            onChange={(e) =>
-              setCfg({ ...cfg, ancho_mm: parsearEnteroNoNegativo(e.target.value, 80) ?? 80 })
-            }
-          >
-            <option value={80}>80 mm (48 cols)</option>
-            <option value={58}>58 mm (32 cols)</option>
-          </select>
-          {cfg.tipo_conexion === "tcp" && (
-            <>
-              <input
-                type="text"
-                placeholder="IP impresora"
-                aria-label="IP de impresora TCP"
-                spellCheck={false}
-                value={cfg.host_tcp}
-                onChange={(e) => setCfg({ ...cfg, host_tcp: e.target.value })}
-              />
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                aria-label="Puerto TCP"
-                value={cfg.puerto_tcp}
-                onChange={(e) =>
-                  setCfg({
-                    ...cfg,
-                    puerto_tcp: parsearEnteroNoNegativo(e.target.value, 65535) ?? 9100,
-                  })
-                }
-              />
-            </>
-          )}
-          {cfg.tipo_conexion === "spooler" &&
-            (impresoras.length > 0 ? (
-              <select
-                aria-label="Impresora de Windows"
-                value={cfg.nombre_spooler}
-                onChange={(e) => setCfg({ ...cfg, nombre_spooler: e.target.value })}
-              >
-                <option value="">Seleccionar impresora…</option>
-                {impresoras.map((im) => (
-                  <option key={im.nombre} value={im.nombre}>
-                    {im.nombre}
-                    {im.predeterminada ? " (Predeterminada)" : ""}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                placeholder="Nombre en Windows"
-                aria-label="Nombre de impresora en Windows"
-                value={cfg.nombre_spooler}
-                onChange={(e) => setCfg({ ...cfg, nombre_spooler: e.target.value })}
-              />
-            ))}
-          <input
-            type="number"
-            min={0}
-            max={255}
-            aria-label="Tabla de caracteres"
-            title="Tabla de caracteres (19 recomendado para español)"
-            value={cfg.codepage_escpos ?? 19}
-            style={{ width: 84 }}
-            onChange={(e) =>
-              setCfg({
-                ...cfg,
-                codepage_escpos: parsearEnteroNoNegativo(e.target.value, 255) ?? 19,
-              })
-            }
-          />
-          <label className="chip">
-            <input
-              type="checkbox"
-              checked={cfg.abrir_cajon_efectivo}
-              onChange={(e) => setCfg({ ...cfg, abrir_cajon_efectivo: e.target.checked })}
-            />{" "}
-            Abrir cajón
-          </label>
-          <label className="chip">
-            <input
-              type="checkbox"
-              checked={cfg.cortar_papel}
-              onChange={(e) => setCfg({ ...cfg, cortar_papel: e.target.checked })}
-            />{" "}
-            Corte auto
-          </label>
-          <button type="submit" className="btn btn-primario">
-            Guardar impresora
-          </button>
-        </form>
-      </section>
+      <FormularioImpresora
+        puedeImprimir={puedeImprimir}
+        puedeConfig={puedeConfig}
+        ocultarEnImpresion
+      />
 
       <section className="card no-print form-stack">
         <h2>Seleccionar productos del catálogo</h2>

@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { KeyRound, Plus, Shield, Trash2, Users } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { KeyRound, Shield, Users } from "lucide-react";
 import { ModalSupervisor } from "./ModalSupervisor";
+import { TabAuditoria } from "./seguridad/TabAuditoria";
+import { TabRoles } from "./seguridad/TabRoles";
+import { TabUsuarios } from "./seguridad/TabUsuarios";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { Tabs } from "./ui/Tabs";
 import { parsearEnteroNoNegativo } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
 import {
   actualizarConfigSeguridad,
   eliminarRol,
   guardarRol,
-  guardarUsuario,
   listarAuditoria,
   listarCatalogoPermisos,
   listarRoles,
@@ -25,7 +28,11 @@ import { enEntornoTauri } from "../lib/tauri";
 type TabSeguridad = "politicas" | "usuarios" | "roles" | "auditoria";
 
 /** Panel de políticas de acceso, usuarios, roles/permisos y auditoría. */
-export function PanelSeguridad() {
+export function PanelSeguridad({
+  ocultarEncabezado = false,
+}: {
+  ocultarEncabezado?: boolean | undefined;
+}) {
   const [tab, setTab] = useState<TabSeguridad>("politicas");
   const [config, setConfig] = useState<ConfigSeguridad>({
     seguridad_activa: false,
@@ -40,81 +47,69 @@ export function PanelSeguridad() {
   const [filtroAccion, setFiltroAccion] = useState("");
   const [filtroUsuario, setFiltroUsuario] = useState("");
 
-  // Formulario usuario
-  const [uId, setUId] = useState<number | null>(null);
-  const [uNombre, setUNombre] = useState("");
-  const [uRolId, setURolId] = useState<number>(1);
-  const [uPin, setUPin] = useState("");
-  const [uActivo, setUActivo] = useState(true);
-
   // Rol seleccionado en la matriz
   const [rolSelId, setRolSelId] = useState<number | null>(null);
   const [rCodigo, setRCodigo] = useState("");
   const [rNombre, setRNombre] = useState("");
   const [rDesc, setRDesc] = useState("");
   const [rPermisos, setRPermisos] = useState<string[]>([]);
+  const rolInicializadoRef = useRef(false);
 
   const [modalSup, setModalSup] = useState(false);
   const [rolAEliminar, setRolAEliminar] = useState<RolDetalle | null>(null);
   const [eliminandoRol, setEliminandoRol] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
-  const cargarTodo = useCallback(async () => {
-    try {
-      const [cfg, cat, rs, us, aud] = await Promise.all([
-        obtenerConfigSeguridad(),
-        listarCatalogoPermisos(),
-        listarRoles(),
-        listarUsuarios(),
-        listarAuditoria({ limite: 50 }),
-      ]);
-      setConfig(cfg);
-      setCatalogo(cat);
-      setRoles(rs);
-      setUsuarios(us);
-      setAuditoria(aud);
-      if (rs[0]) {
-        setURolId((prev) => prev || rs[0].id);
-        setRolSelId((prev) => {
-          if (prev !== null) return prev;
-          setRCodigo(rs[0].codigo);
-          setRNombre(rs[0].nombre);
-          setRDesc(rs[0].descripcion);
-          setRPermisos(rs[0].permisos);
-          return rs[0].id;
-        });
-      }
-    } catch (err) {
-      setAviso({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudieron cargar los datos de seguridad."),
-      });
-    }
-  }, []);
-
-  useEffect(() => {
-    void cargarTodo();
-  }, [cargarTodo]);
-
-  const gruposPermisos = useMemo(() => {
-    const mapa = new Map<string, PermisoInfo[]>();
-    for (const p of catalogo) {
-      const actual = mapa.get(p.grupo) ?? [];
-      actual.push(p);
-      mapa.set(p.grupo, actual);
-    }
-    return Array.from(mapa.entries());
-  }, [catalogo]);
-
-  function seleccionarRol(rol: RolDetalle) {
+  const seleccionarRol = useCallback((rol: RolDetalle) => {
     setRolSelId(rol.id);
     setRCodigo(rol.codigo);
     setRNombre(rol.nombre);
     setRDesc(rol.descripcion);
     setRPermisos([...rol.permisos]);
-  }
+  }, []);
+
+  const cargarTodo = useCallback(async () => {
+    const [cfgRes, catRes, rsRes, usRes, audRes] = await Promise.allSettled([
+      obtenerConfigSeguridad(),
+      listarCatalogoPermisos(),
+      listarRoles(),
+      listarUsuarios(),
+      listarAuditoria({ limite: 50 }),
+    ]);
+
+    if (cfgRes.status === "fulfilled") setConfig(cfgRes.value);
+    if (catRes.status === "fulfilled") setCatalogo(catRes.value);
+    if (rsRes.status === "fulfilled") {
+      setRoles(rsRes.value);
+      const primero = rsRes.value[0];
+      if (primero && !rolInicializadoRef.current) {
+        rolInicializadoRef.current = true;
+        seleccionarRol(primero);
+      }
+    }
+    if (usRes.status === "fulfilled") setUsuarios(usRes.value);
+    if (audRes.status === "fulfilled") setAuditoria(audRes.value);
+
+    const falloTotal =
+      cfgRes.status === "rejected" &&
+      catRes.status === "rejected" &&
+      rsRes.status === "rejected" &&
+      usRes.status === "rejected" &&
+      audRes.status === "rejected";
+    if (falloTotal) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(cfgRes.reason, "No se pudieron cargar los datos de seguridad."),
+      });
+    }
+  }, [seleccionarRol]);
+
+  useEffect(() => {
+    void cargarTodo();
+  }, [cargarTodo]);
 
   function prepararNuevoRol() {
+    rolInicializadoRef.current = true;
     setRolSelId(null);
     setRCodigo("");
     setRNombre("");
@@ -136,38 +131,10 @@ export function PanelSeguridad() {
     }
   }
 
-  async function manejarGuardarUsuario(ev: FormEvent) {
-    ev.preventDefault();
-    if (!enEntornoTauri()) {
-      setAviso({ tipo: "info", texto: "El alta y edición de usuarios requiere runtime Tauri." });
-      return;
-    }
-    try {
-      await guardarUsuario({
-        id: uId,
-        nombre: uNombre,
-        rol_id: uRolId,
-        pin: uPin.trim() ? uPin.trim() : null,
-        activo: uActivo,
-      });
-      setUId(null);
-      setUNombre("");
-      setUPin("");
-      setUActivo(true);
-      await cargarTodo();
-      setAviso({ tipo: "ok", texto: "Usuario guardado correctamente." });
-    } catch (err) {
-      setAviso({
-        tipo: "err",
-        texto: extraerMensajeError(err, "Error al guardar usuario."),
-      });
-    }
-  }
-
   async function manejarGuardarRol(ev: FormEvent) {
     ev.preventDefault();
     if (!enEntornoTauri()) {
-      setAviso({ tipo: "info", texto: "La edición de roles requiere runtime Tauri." });
+      setAviso({ tipo: "info", texto: "La edición de roles requiere aplicación de escritorio." });
       return;
     }
     try {
@@ -225,22 +192,16 @@ export function PanelSeguridad() {
     }
   }
 
-  function alternarPermiso(codigo: string) {
-    setRPermisos((prev) =>
-      prev.includes(codigo) ? prev.filter((p) => p !== codigo) : [...prev, codigo],
-    );
-  }
-
-  const rolActual = roles.find((r) => r.id === rolSelId) ?? null;
-
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Seguridad, Roles y Auditoría</h1>
-        <p>
-          Acceso local por usuario y PIN, permisos por rol y registro de acciones del mostrador.
-        </p>
-      </div>
+      {!ocultarEncabezado && (
+        <div className="encabezado-pagina">
+          <h1>Seguridad, Roles y Auditoría</h1>
+          <p>
+            Acceso local por usuario y PIN, permisos por rol y registro de acciones del mostrador.
+          </p>
+        </div>
+      )}
 
       {aviso && (
         <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
@@ -248,47 +209,32 @@ export function PanelSeguridad() {
         </div>
       )}
 
-      <div className="tabs" role="tablist" aria-label="Secciones de seguridad">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "politicas"}
-          className={`tab-btn ${tab === "politicas" ? "activo" : ""}`}
-          onClick={() => setTab("politicas")}
-        >
-          <KeyRound size={15} aria-hidden="true" />
-          <span>Políticas de acceso</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "usuarios"}
-          className={`tab-btn ${tab === "usuarios" ? "activo" : ""}`}
-          onClick={() => setTab("usuarios")}
-        >
-          <Users size={15} aria-hidden="true" />
-          <span>Usuarios ({usuarios.length})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "roles"}
-          className={`tab-btn ${tab === "roles" ? "activo" : ""}`}
-          onClick={() => setTab("roles")}
-        >
-          <Shield size={15} aria-hidden="true" />
-          <span>Roles y permisos ({roles.length})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "auditoria"}
-          className={`tab-btn ${tab === "auditoria" ? "activo" : ""}`}
-          onClick={() => setTab("auditoria")}
-        >
-          <span>Auditoría ({auditoria.length})</span>
-        </button>
-      </div>
+      <Tabs<TabSeguridad>
+        ariaLabel="Secciones de seguridad"
+        activa={tab}
+        onChange={setTab}
+        tabs={[
+          {
+            id: "politicas",
+            etiqueta: "Políticas de acceso",
+            icono: <KeyRound size={15} aria-hidden="true" />,
+          },
+          {
+            id: "usuarios",
+            etiqueta: `Usuarios (${usuarios.length})`,
+            icono: <Users size={15} aria-hidden="true" />,
+          },
+          {
+            id: "roles",
+            etiqueta: `Roles y permisos (${roles.length})`,
+            icono: <Shield size={15} aria-hidden="true" />,
+          },
+          {
+            id: "auditoria",
+            etiqueta: `Auditoría (${auditoria.length})`,
+          },
+        ]}
+      />
 
       {tab === "politicas" && (
         <section className="card" aria-label="Políticas de acceso">
@@ -372,271 +318,47 @@ export function PanelSeguridad() {
       )}
 
       {tab === "usuarios" && (
-        <section className="card form-stack" aria-label="Gestión de usuarios">
-          <form onSubmit={(e) => void manejarGuardarUsuario(e)} className="form-grid">
-            <div className="campo">
-              <label htmlFor="u-nombre">Nombre</label>
-              <input
-                id="u-nombre"
-                type="text"
-                maxLength={60}
-                value={uNombre}
-                onChange={(e) => setUNombre(e.target.value)}
-                required
-                placeholder="Ej.: Lucía"
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="u-rol">Rol</label>
-              <select
-                id="u-rol"
-                value={uRolId}
-                onChange={(e) => setURolId(parsearEnteroNoNegativo(e.target.value) ?? 1)}
-              >
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.nombre}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="campo">
-              <label htmlFor="u-pin">
-                {uId ? "Nuevo PIN (vacío = conservar)" : "PIN (4–12 dígitos)"}
-              </label>
-              <input
-                id="u-pin"
-                type="password"
-                inputMode="numeric"
-                minLength={4}
-                maxLength={12}
-                value={uPin}
-                onChange={(e) => setUPin(e.target.value)}
-                placeholder="••••"
-              />
-            </div>
-            <label className="modulo-check" style={{ alignSelf: "end" }}>
-              <input
-                type="checkbox"
-                checked={uActivo}
-                onChange={(e) => setUActivo(e.target.checked)}
-              />
-              <div>
-                <strong>Usuario activo</strong>
-              </div>
-            </label>
-            <div className="acciones-fila">
-              <button type="submit" className="btn btn-primario">
-                {uId ? "Actualizar usuario" : "Agregar usuario"}
-              </button>
-              {uId && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setUId(null);
-                    setUNombre("");
-                    setUPin("");
-                    setUActivo(true);
-                  }}
-                >
-                  Cancelar edición
-                </button>
-              )}
-            </div>
-          </form>
-
-          <div className="table-wrap" tabIndex={0} role="region" aria-label="Lista de usuarios">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Usuario</th>
-                  <th>Rol</th>
-                  <th>PIN</th>
-                  <th>Estado</th>
-                  <th>Acción</th>
-                </tr>
-              </thead>
-              <tbody>
-                {usuarios.map((u) => (
-                  <tr key={u.id}>
-                    <td>
-                      <strong>{u.nombre}</strong>
-                    </td>
-                    <td>{u.rol_nombre}</td>
-                    <td>
-                      <span className={`chip ${u.tiene_pin ? "ok" : "warn"}`}>
-                        {u.tiene_pin ? "PIN activo" : "Sin PIN"}
-                      </span>
-                    </td>
-                    <td>{u.activo ? "Activo" : "Inactivo"}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setUId(u.id);
-                          setUNombre(u.nombre);
-                          setURolId(u.rol_id);
-                          setUPin("");
-                          setUActivo(u.activo);
-                        }}
-                      >
-                        Editar
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <TabUsuarios
+          usuarios={usuarios}
+          roles={roles}
+          onRecargar={cargarTodo}
+          onAviso={setAviso}
+        />
       )}
 
       {tab === "roles" && (
-        <section className="card form-stack" aria-label="Roles y matriz de permisos">
-          <div className="acciones-fila">
-            {roles.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                className={`btn btn-sm ${rolSelId === r.id ? "btn-primario" : ""}`}
-                onClick={() => seleccionarRol(r)}
-              >
-                {r.nombre} ({r.permisos.length})
-              </button>
-            ))}
-            <button type="button" className="btn btn-sm" onClick={prepararNuevoRol}>
-              <Plus size={14} aria-hidden="true" />
-              <span>Nuevo rol</span>
-            </button>
-          </div>
-
-          <form onSubmit={(e) => void manejarGuardarRol(e)} className="form-stack">
-            <div className="form-grid">
-              <div className="campo">
-                <label htmlFor="r-codigo">Código interno</label>
-                <input
-                  id="r-codigo"
-                  type="text"
-                  spellCheck={false}
-                  value={rCodigo}
-                  disabled={Boolean(rolActual?.sistema)}
-                  onChange={(e) => setRCodigo(e.target.value)}
-                  placeholder="encargado_turno"
-                  required
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="r-nombre">Nombre visible</label>
-                <input
-                  id="r-nombre"
-                  type="text"
-                  value={rNombre}
-                  onChange={(e) => setRNombre(e.target.value)}
-                  placeholder="Encargado de turno"
-                  required
-                />
-              </div>
-            </div>
-            <div className="campo">
-              <label htmlFor="r-desc">Descripción</label>
-              <input
-                id="r-desc"
-                type="text"
-                value={rDesc}
-                onChange={(e) => setRDesc(e.target.value)}
-                placeholder="Alcance operativo del rol"
-              />
-            </div>
-
-            <div className="modulos-grid">
-              {gruposPermisos.map(([grupo, lista]) => (
-                <fieldset key={grupo} className="grupo-permisos">
-                  <legend>{grupo}</legend>
-                  {lista.map((p) => (
-                    <label key={p.codigo} className="check-inline">
-                      <input
-                        type="checkbox"
-                        checked={rPermisos.includes(p.codigo)}
-                        onChange={() => alternarPermiso(p.codigo)}
-                      />
-                      <span>
-                        <strong>{p.nombre}</strong>
-                        <small>{p.descripcion}</small>
-                      </span>
-                    </label>
-                  ))}
-                </fieldset>
-              ))}
-            </div>
-
-            <div className="acciones-fila">
-              <button type="submit" className="btn btn-primario">
-                {rolSelId ? "Guardar permisos del rol" : "Crear rol"}
-              </button>
-              {rolActual && !rolActual.sistema && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setRolAEliminar(rolActual)}
-                >
-                  <Trash2 size={15} aria-hidden="true" />
-                  <span>Eliminar rol</span>
-                </button>
-              )}
-            </div>
-          </form>
-        </section>
+        <TabRoles
+          roles={roles}
+          catalogo={catalogo}
+          rolSelId={rolSelId}
+          rCodigo={rCodigo}
+          rNombre={rNombre}
+          rDesc={rDesc}
+          rPermisos={rPermisos}
+          onSeleccionarRol={seleccionarRol}
+          onNuevoRol={prepararNuevoRol}
+          onChangeCodigo={setRCodigo}
+          onChangeNombre={setRNombre}
+          onChangeDesc={setRDesc}
+          onAlternarPermiso={(codigo) =>
+            setRPermisos((prev) =>
+              prev.includes(codigo) ? prev.filter((p) => p !== codigo) : [...prev, codigo],
+            )
+          }
+          onGuardar={(e) => void manejarGuardarRol(e)}
+          onPedirEliminar={setRolAEliminar}
+        />
       )}
 
       {tab === "auditoria" && (
-        <section className="card form-stack" aria-label="Registro de auditoría">
-          <form onSubmit={(e) => void manejarFiltrarAuditoria(e)} className="acciones-fila">
-            <input
-              type="text"
-              placeholder="Acción (ej. login, rol_editar)"
-              aria-label="Filtrar por acción"
-              value={filtroAccion}
-              onChange={(e) => setFiltroAccion(e.target.value)}
-            />
-            <input
-              type="text"
-              placeholder="Usuario"
-              aria-label="Filtrar por usuario"
-              value={filtroUsuario}
-              onChange={(e) => setFiltroUsuario(e.target.value)}
-            />
-            <button type="submit" className="btn btn-sm">
-              Filtrar
-            </button>
-          </form>
-
-          <div className="table-wrap" tabIndex={0} role="region" aria-label="Tabla de auditoría">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Fecha</th>
-                  <th>Usuario</th>
-                  <th>Rol</th>
-                  <th>Acción</th>
-                  <th>Detalle</th>
-                </tr>
-              </thead>
-              <tbody>
-                {auditoria.map((a) => (
-                  <tr key={a.id}>
-                    <td className="mono">{a.fecha}</td>
-                    <td>{a.usuario_nombre}</td>
-                    <td>{a.rol_codigo}</td>
-                    <td className="mono">{a.accion}</td>
-                    <td>{a.detalle}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <TabAuditoria
+          auditoria={auditoria}
+          filtroAccion={filtroAccion}
+          filtroUsuario={filtroUsuario}
+          onChangeAccion={setFiltroAccion}
+          onChangeUsuario={setFiltroUsuario}
+          onFiltrar={(e) => void manejarFiltrarAuditoria(e)}
+        />
       )}
 
       <ModalSupervisor
