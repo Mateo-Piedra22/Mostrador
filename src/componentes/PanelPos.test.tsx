@@ -6,11 +6,11 @@ import { PanelPos } from "./PanelPos";
 import { PanelPresupuestos } from "./PanelPresupuestos";
 
 describe("Core transaccional (Fase 2)", () => {
-  it("renderiza el POS con botón de pago N-mixto y confirmar venta", async () => {
+  it("renderiza el POS 100dvh con botón de pago mixto y confirmar venta (F12)", async () => {
     render(<PanelPos />);
-    expect(await screen.findByRole("heading", { name: /Punto de Venta/i })).toBeInTheDocument();
+    expect(await screen.findByLabelText(/Buscar producto/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /\+ Agregar medio de pago/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Confirmar venta/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Confirmar venta \(F12\)/i })).toBeInTheDocument();
   });
 
   it("renderiza Caja con botón para abrir turno", async () => {

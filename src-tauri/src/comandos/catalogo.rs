@@ -23,14 +23,24 @@ use crate::db::BaseDatos;
 use crate::error::ErrorMostrador;
 use crate::seguridad::exigir_permiso;
 
-/// Lista categorías de productos.
+/// Lista categorías de productos (habilitado para `catalog.view` y `pos.sell`).
 #[tauri::command]
 pub fn listar_categorias(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<Vec<Categoria>, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
-    bd.con_conexion(|conn| auxiliares::listar_categorias(conn))
+    bd.con_conexion(|conn| {
+        let actor = crate::seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("catalog.view")
+            && !actor.tiene_permiso("pos.sell")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar categorías.".to_string(),
+            ));
+        }
+        auxiliares::listar_categorias(conn)
+    })
 }
 
 /// Crea o actualiza una categoría.

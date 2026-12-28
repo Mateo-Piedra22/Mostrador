@@ -2,8 +2,8 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Comandos declarados**: 124
-- **Comandos registrados en `src-tauri/src/lib.rs`**: 124
+- **Comandos declarados**: 127
+- **Comandos registrados en `src-tauri/src/lib.rs`**: 127
 
 | Comando | Tipo | Registrado | Permiso / Auth | Origen | Descripción |
 | --- | --- | :---: | --- | --- | --- |
@@ -16,7 +16,7 @@
 | `obtener_config_cobro_digital` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Obtiene la configuración de cobros digitales (QR interoperable y Mercado Pago). |
 | `guardar_config_cobro_digital` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/arca.rs` | Guarda la configuración de cobros digitales. |
 | `generar_qr_cobro` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/arca.rs` | Genera un payload QR interoperable EMVCo con CRC-16/CCITT-FALSE exacto. |
-| `listar_categorias` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista categorías de productos. |
+| `listar_categorias` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/catalogo.rs` | Lista categorías de productos (habilitado para `catalog.view` y `pos.sell`). |
 | `guardar_categoria` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una categoría. |
 | `listar_unidades` | Sync | Sí | `catalog.view` | `src-tauri/src/comandos/catalogo.rs` | Lista unidades de medida. |
 | `guardar_unidad` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Crea o actualiza una unidad de medida. |
@@ -78,6 +78,9 @@
 | `obtener_config_respaldo` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Obtiene la configuración de respaldos comprimidos. |
 | `guardar_config_respaldo` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Guarda la configuración de respaldos comprimidos. |
 | `crear_respaldo_comprimido` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Crea un respaldo SQLite comprimido `.sqlite.gz` aplicando retención (`BE-33`). |
+| `obtener_alertas_operativas` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/reportes_impresion.rs` | Devuelve alertas operativas reales del negocio (turno abierto de día anterior, stock, lotes, respaldos, ARCA). |
+| `buscar_rapido_global` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/reportes_impresion.rs` | Búsqueda rápida unificada para la paleta de comandos `Ctrl+K` (filtrada estrictamente por RBAC). |
+| `exportar_diagnostico_soporte` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Exporta diagnóstico técnico limpio en JSON sin secretos, claves privadas, tokens ni hashes de PIN (`config.manage`). |
 | `listar_respaldos` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Lista los respaldos guardados en disco (`BE-33`). |
 | `restaurar_respaldo` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/reportes_impresion.rs` | Restaura atómicamente un respaldo verificando `PRAGMA integrity_check` y revocando sesiones (`BE-15`). |
 | `listar_catalogo_permisos` | Sync | Sí | Público (pantalla de login) | `src-tauri/src/comandos/seguridad.rs` | Devuelve el catálogo oficial de permisos granulares en español. |

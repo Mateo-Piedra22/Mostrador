@@ -7,8 +7,9 @@
  * - Respaldos y DR (scheduler automático, incluir imágenes, restauración atómica confirmada).
  */
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
+  Download,
   HardDriveDownload,
   Printer,
   RefreshCw,
@@ -16,18 +17,24 @@ import {
   Save,
   Sparkles,
   Trash2,
+  Upload,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   ComprobanteImprimible,
   type AnchoComprobante,
   type DatosComprobante,
 } from "./comprobantes/ComprobanteImprimible";
+import { PanelArcaCobros } from "./PanelArcaCobros";
+import { PanelSeguridad } from "./PanelSeguridad";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { Tabs } from "./ui/Tabs";
 import { usePerfil, type ClaveModuloRubro } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import { generarSkusFaltantes, limpiarImagenesHuerfanas, previsualizarProximoSku } from "../lib/catalogo";
 import {
   formatearBpsEs,
+  formatearEnteroEs,
   formatearTamanoBytesEs,
   parsearBpsEs,
   parsearEnteroNoNegativo,
@@ -43,6 +50,7 @@ import {
 import {
   abrirCajonDinero,
   crearRespaldoComprimido,
+  descargarArchivoTexto,
   guardarConfigImpresora,
   guardarConfigRespaldo,
   imprimirTicketPrueba,
@@ -56,14 +64,26 @@ import {
   type ConfigRespaldo,
   type InfoImpresora,
 } from "../lib/reportes_impresion";
+import { exportarDiagnosticoSoporte } from "../lib/soporte";
 import {
   actualizarModulosRubro,
+  migrarDesdeLegacyJson,
+  obtenerEstadoSistema,
   obtenerPresetRubro,
+  type EstadoSistema,
   type ModulosRubro,
 } from "../lib/tauri";
 import { formatearCuitEnVivo, validarCuitArgentino, validarEmail } from "../lib/validacion";
 
-type TabConfig = "comercio" | "modulos" | "sku" | "impresora" | "respaldos";
+type TabConfig =
+  | "comercio"
+  | "modulos"
+  | "sku"
+  | "impresora"
+  | "cobros"
+  | "respaldos"
+  | "usuarios"
+  | "avanzado";
 
 const PERFILES_RUBRO = [
   { id: "general", etiqueta: "General" },
@@ -117,8 +137,8 @@ const DEFINICION_MODULOS: Array<{
   },
   {
     clave: "mod_arca_fiscal",
-    titulo: "Facturación ARCA (Fase 10)",
-    detalle: "Simulación local de homologación; emisión real en Fase 10.",
+    titulo: "Facturación electrónica (ARCA)",
+    detalle: "Preparación local en modo prueba. La emisión directa llegará próximamente.",
   },
 ];
 
@@ -155,6 +175,7 @@ export function PanelConfiguracionComercio() {
   const [cfgImp, setCfgImp] = useState<ConfigImpresora | null>(null);
   const [cfgResp, setCfgResp] = useState<ConfigRespaldo | null>(null);
   const [respaldos, setRespaldos] = useState<ArchivoRespaldo[]>([]);
+  const [estadoSistema, setEstadoSistema] = useState<EstadoSistema | null>(null);
   const [respaldoARestaurar, setRespaldoARestaurar] = useState<ArchivoRespaldo | null>(null);
   const [procesando, setProcesando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
@@ -167,23 +188,25 @@ export function PanelConfiguracionComercio() {
 
   const cargarExtras = useCallback(async () => {
     try {
-      const [impRes, listaImpRes, respCfgRes, listaRespRes] = await Promise.allSettled([
+      const [impRes, listaImpRes, respCfgRes, listaRespRes, sisRes] = await Promise.allSettled([
         obtenerConfigImpresora(),
         puedeImprimir ? listarImpresorasSistema() : Promise.resolve([]),
         puedeBackup ? obtenerConfigRespaldo() : Promise.resolve(null),
         puedeBackup ? listarRespaldos() : Promise.resolve([]),
+        puedeConfig ? obtenerEstadoSistema() : Promise.resolve(null),
       ]);
       if (impRes.status === "fulfilled") setCfgImp(impRes.value);
       if (listaImpRes.status === "fulfilled") setImpresoras(listaImpRes.value);
       if (respCfgRes.status === "fulfilled" && respCfgRes.value) setCfgResp(respCfgRes.value);
       if (listaRespRes.status === "fulfilled") setRespaldos(listaRespRes.value);
+      if (sisRes.status === "fulfilled" && sisRes.value) setEstadoSistema(sisRes.value);
     } catch (err) {
       setAviso({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo leer la configuración adicional."),
       });
     }
-  }, [puedeImprimir, puedeBackup]);
+  }, [puedeImprimir, puedeBackup, puedeConfig]);
 
   useEffect(() => {
     void cargarExtras();
@@ -436,28 +459,21 @@ export function PanelConfiguracionComercio() {
         </div>
       )}
 
-      <div className="tabs" role="tablist" aria-label="Secciones de configuración">
-        {(
-          [
-            ["comercio", "Comercio y Ticket"],
-            ["modulos", "Rubro y Módulos"],
-            ["sku", "Productos y SKU"],
-            ["impresora", "Impresora y Cajón"],
-            ["respaldos", "Respaldos"],
-          ] as Array<[TabConfig, string]>
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            className={`tab-btn ${tab === id ? "activo" : ""}`}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs<TabConfig>
+        ariaLabel="Secciones de configuración"
+        activa={tab}
+        onChange={setTab}
+        tabs={[
+          { id: "comercio", etiqueta: "Comercio y Ticket" },
+          { id: "modulos", etiqueta: "Rubro y Módulos" },
+          { id: "sku", etiqueta: "Productos y SKU" },
+          { id: "impresora", etiqueta: "Impresora y Cajón" },
+          { id: "cobros", etiqueta: "Cobros y Facturación" },
+          { id: "respaldos", etiqueta: "Respaldos" },
+          { id: "usuarios", etiqueta: "Usuarios y Permisos" },
+          ...(puedeConfig ? [{ id: "avanzado" as const, etiqueta: "Avanzado" }] : []),
+        ]}
+      />
 
       {tab === "comercio" && (
         <div className="pos-grid">
@@ -1207,6 +1223,121 @@ export function PanelConfiguracionComercio() {
                 )}
               </tbody>
             </table>
+          </div>
+        </section>
+      )}
+
+      {tab === "cobros" && <PanelArcaCobros />}
+
+      {tab === "usuarios" && <PanelSeguridad />}
+
+      {tab === "avanzado" && puedeConfig && (
+        <section className="card form-stack" aria-label="Avanzado y diagnóstico">
+          <h2>Avanzado / Diagnóstico</h2>
+          <p className="texto-suave">
+            Información técnica de soporte local, migración de respaldos anteriores y limpieza de
+            archivos.
+          </p>
+          <div className="metric-grid">
+            <div className="metric-cell">
+              <div className="metric-lbl">Versión</div>
+              <div className="metric-val">{estadoSistema?.version_app ?? "0.4.0"}</div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-lbl">Esquema / Journal</div>
+              <div className="metric-val">
+                v{estadoSistema?.version_esquema ?? 0} ·{" "}
+                {(estadoSistema?.modo_journal ?? "preview").toUpperCase()}
+              </div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-lbl">Integridad</div>
+              <div className="metric-val">
+                {estadoSistema?.integridad_ok === null || estadoSistema?.integridad_ok === undefined
+                  ? "—"
+                  : estadoSistema.integridad_ok
+                    ? "OK"
+                    : "Revisar"}
+              </div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-lbl">Registros</div>
+              <div className="metric-val">
+                {estadoSistema?.total_productos !== null && estadoSistema?.total_productos !== undefined
+                  ? formatearEnteroEs(estadoSistema.total_productos)
+                  : "—"}
+              </div>
+              <div className="metric-sub">productos</div>
+            </div>
+          </div>
+
+          <p className="texto-suave mono-wrap">
+            Carpeta de datos:{" "}
+            <span className="mono">
+              {estadoSistema?.en_vista_previa
+                ? "Vista previa web (sin carpeta local)"
+                : (estadoSistema?.ruta_bd ?? "—")}
+            </span>
+          </p>
+
+          <div className="acciones-fila">
+            <button
+              type="button"
+              className="btn btn-primario btn-sm"
+              disabled={!enEntornoTauri()}
+              onClick={() =>
+                void exportarDiagnosticoSoporte()
+                  .then((arch) => {
+                    descargarArchivoTexto(arch.nombre_archivo, arch.contenido_json, "application/json");
+                    toast.success(`Diagnóstico exportado: ${arch.nombre_archivo}`);
+                  })
+                  .catch((err) =>
+                    toast.error(extraerMensajeError(err, "No se pudo exportar el diagnóstico.")),
+                  )
+              }
+            >
+              <Download size={14} aria-hidden="true" />
+              <span>Exportar diagnóstico JSON</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!enEntornoTauri()}
+              onClick={() => void manejarLimpiarHuerfanas()}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              <span>Limpiar imágenes huérfanas</span>
+            </button>
+
+            <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+              <Upload size={14} aria-hidden="true" />
+              <span>Importar respaldo mostrador.json</span>
+              <input
+                type="file"
+                accept="application/json,.json"
+                className="sr-only"
+                onChange={(ev: ChangeEvent<HTMLInputElement>) => {
+                  const archivo = ev.target.files?.[0];
+                  ev.target.value = "";
+                  if (!archivo || !enEntornoTauri()) return;
+                  void archivo
+                    .text()
+                    .then((txt) => migrarDesdeLegacyJson(txt))
+                    .then((res) => {
+                      toast.success(
+                        `Migración completada: ${formatearEnteroEs(res.productos)} productos y ${formatearEnteroEs(res.ventas)} ventas.`,
+                      );
+                      return cargarExtras();
+                    })
+                    .catch((err) =>
+                      toast.error(
+                        extraerMensajeError(err, "No se pudo importar mostrador.json."),
+                      ),
+                    );
+                }}
+              />
+            </label>
           </div>
         </section>
       )}

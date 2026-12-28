@@ -14,6 +14,8 @@ pub mod transacciones;
 
 #[cfg(test)]
 mod fase8_tests;
+#[cfg(test)]
+mod fase9_tests;
 
 use tauri::{Manager, RunEvent};
 
@@ -177,6 +179,9 @@ pub fn run() {
             comandos::reportes_impresion::crear_respaldo_comprimido,
             comandos::reportes_impresion::listar_respaldos,
             comandos::reportes_impresion::restaurar_respaldo,
+            comandos::reportes_impresion::obtener_alertas_operativas,
+            comandos::reportes_impresion::buscar_rapido_global,
+            comandos::reportes_impresion::exportar_diagnostico_soporte,
             comandos::arca::obtener_config_arca,
             comandos::arca::guardar_config_arca,
             comandos::arca::cargar_credencial_arca,

@@ -23,8 +23,8 @@ export function MiniaturaProducto({
   src,
   alt,
   nombre,
-  colorFondo = "#dbeafe",
-  colorTexto = "#1e3a8a",
+  colorFondo = "var(--cat-default-bg)",
+  colorTexto = "var(--cat-default-ink)",
   tamano = 48,
 }: {
   src?: string | null | undefined;

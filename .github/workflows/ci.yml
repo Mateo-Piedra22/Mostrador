@@ -49,6 +49,9 @@ jobs:
       - name: Verificar documentación y versiones sincronizadas
         run: pnpm docs:verificar
 
+      - name: Verificar diseño, tokens y copy humano (UI gate)
+        run: node scripts/verificar-ui.mjs
+
   rust:
     name: Backend Rust (Fmt, Clippy y Tests)
     runs-on: windows-latest

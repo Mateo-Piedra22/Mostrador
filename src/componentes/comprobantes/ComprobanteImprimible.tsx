@@ -202,9 +202,9 @@ function QrFiscalSvg({ payload, clase }: { payload: string; clase: string }) {
       aria-label="Código QR fiscal ARCA"
       shapeRendering="crispEdges"
     >
-      <rect x={-1} y={-1} width={n + 2} height={n + 2} fill="#ffffff" />
+      <rect x={-1} y={-1} width={n + 2} height={n + 2} fill="var(--paper-pure-bg)" />
       {modulos.map((m) => (
-        <rect key={`${m.x}-${m.y}`} x={m.x} y={m.y} width={1} height={1} fill="#000000" />
+        <rect key={`${m.x}-${m.y}`} x={m.x} y={m.y} width={1} height={1} fill="var(--paper-pure-ink)" />
       ))}
     </svg>
   );

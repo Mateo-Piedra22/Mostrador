@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { toast } from "sonner";
 import {
   Edit3,
   FileSpreadsheet,
@@ -13,6 +15,7 @@ import {
   Trash2,
   TrendingUp,
 } from "lucide-react";
+import { truncarMedio } from "../lib/soporte";
 import {
   MiniaturaProducto,
   SelectorImagenProducto,
@@ -82,7 +85,7 @@ import { extraerMensajeError } from "../lib/ipc";
 
 type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas" | "csv";
 
-const LIMITE_PAGINA = 50;
+const LIMITE_PAGINA = 250;
 
 export function PanelCatalogo() {
   const { moduloActivo } = usePerfil();
@@ -187,6 +190,14 @@ export function PanelCatalogo() {
   const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(
     null,
   );
+  const listaScrollRef = useRef<HTMLDivElement>(null);
+  const virtualizer = useVirtualizer({
+    count: productos.length,
+    getScrollElement: () => listaScrollRef.current,
+    estimateSize: () => 56,
+    overscan: 6,
+    getItemKey: (idx) => productos[idx]?.id ?? idx,
+  });
 
   // Carga estática separada de la búsqueda para evitar 9 IPCs por cada tecla.
   const cargarEstaticos = useCallback(async () => {
@@ -517,16 +528,20 @@ export function PanelCatalogo() {
   async function manejarAltaCategoria(ev: FormEvent) {
     ev.preventDefault();
     try {
+      const colorToken =
+        typeof document !== "undefined"
+          ? getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()
+          : "";
       await guardarCategoria({
         id: editCatId,
         nombre: nuevaCat,
-        color: "#1D4ED8",
+        color: colorToken,
         orden: categorias.length,
         activa: true,
       });
       setEditCatId(null);
       setNuevaCat("");
-      setMensaje({ tipo: "ok", texto: editCatId ? "Categoría actualizada." : "Categoría creada." });
+      toast.success(editCatId ? "Categoría actualizada." : "Categoría creada.");
       await cargarEstaticos();
     } catch (err) {
       setMensaje({
@@ -670,8 +685,8 @@ export function PanelCatalogo() {
       <div className="encabezado-pagina">
         <h1>Catálogo, Precios y Balanzas</h1>
         <p>
-          Productos multirubro, multi-código/bulto, kardex, listas de precios, aumentos masivos con
-          historial inmutable, promociones y parser EAN-13 configurable.
+          Productos, códigos de barras, listas de precios, aumentos masivos con historial de
+          cambios, promociones y lectura de balanzas.
         </p>
       </div>
 
@@ -741,73 +756,105 @@ export function PanelCatalogo() {
                   </button>
                 )}
               </div>
-              <form className="acciones-fila" onSubmit={(e) => void manejarGuardarProducto(e)}>
-                <input
-                  type="text"
-                  placeholder="SKU"
-                  aria-label="SKU del producto"
-                  spellCheck={false}
-                  value={sku}
-                  onChange={(e) => setSku(e.target.value)}
-                  required
-                />
-                <input
-                  type="text"
-                  placeholder="Nombre"
-                  aria-label="Nombre del producto"
-                  value={nombre}
-                  onChange={(e) => setNombre(e.target.value)}
-                  required
-                />
-                {puedeVerCosto && (
+              <form className="acciones-fila" style={{ alignItems: "flex-end" }} onSubmit={(e) => void manejarGuardarProducto(e)}>
+                <div className="campo" style={{ width: 120 }}>
+                  <label htmlFor="cat-prod-sku">SKU</label>
                   <input
+                    id="cat-prod-sku"
+                    type="text"
+                    placeholder="ART-0001"
+                    aria-label="SKU del producto"
+                    spellCheck={false}
+                    value={sku}
+                    onChange={(e) => setSku(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="campo" style={{ flex: 1, minWidth: 180 }}>
+                  <label htmlFor="cat-prod-nom">Nombre</label>
+                  <input
+                    id="cat-prod-nom"
+                    type="text"
+                    placeholder="Nombre del artículo"
+                    aria-label="Nombre del producto"
+                    value={nombre}
+                    onChange={(e) => setNombre(e.target.value)}
+                    required
+                  />
+                </div>
+                {puedeVerCosto && (
+                  <div className="campo" style={{ width: 112 }}>
+                    <label htmlFor="cat-prod-costo">Costo ($)</label>
+                    <input
+                      id="cat-prod-costo"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      aria-label="Costo en pesos"
+                      value={costoPesos}
+                      onChange={(e) => setCostoPesos(e.target.value)}
+                    />
+                  </div>
+                )}
+                <div className="campo" style={{ width: 112 }}>
+                  <label htmlFor="cat-prod-precio">Precio ($)</label>
+                  <input
+                    id="cat-prod-precio"
                     type="text"
                     inputMode="decimal"
-                    placeholder="Costo $"
-                    aria-label="Costo en pesos"
-                    value={costoPesos}
-                    onChange={(e) => setCostoPesos(e.target.value)}
+                    placeholder="0,00"
+                    aria-label="Precio en pesos"
+                    value={precioPesos}
+                    onChange={(e) => setPrecioPesos(e.target.value)}
+                    required
                   />
-                )}
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="Precio $"
-                  aria-label="Precio en pesos"
-                  value={precioPesos}
-                  onChange={(e) => setPrecioPesos(e.target.value)}
-                  required
-                />
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="Stock inicial"
-                  aria-label="Stock inicial"
-                  value={stockInicial}
-                  onChange={(e) => setStockInicial(e.target.value)}
-                  disabled={editId !== null}
-                />
-                <select
-                  aria-label="Categoría"
-                  value={catId}
-                  onChange={(e) => setCatId(e.target.value)}
-                >
-                  <option value="">Sin categoría</option>
-                  {categorias.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nombre}
-                    </option>
-                  ))}
-                </select>
-                <select aria-label="IVA" value={ivaId} onChange={(e) => setIvaId(e.target.value)}>
-                  <option value="">IVA por defecto</option>
-                  {alicuotas.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.nombre}
-                    </option>
-                  ))}
-                </select>
-                <label className="chip" style={{ cursor: "pointer" }}>
+                </div>
+                <div className="campo" style={{ width: 100 }}>
+                  <label htmlFor="cat-prod-stock">Stock</label>
+                  <input
+                    id="cat-prod-stock"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0"
+                    aria-label="Stock inicial"
+                    value={stockInicial}
+                    onChange={(e) => setStockInicial(e.target.value)}
+                    disabled={editId !== null}
+                  />
+                </div>
+                <div className="campo" style={{ minWidth: 140 }}>
+                  <label htmlFor="cat-prod-cat">Categoría</label>
+                  <select
+                    id="cat-prod-cat"
+                    aria-label="Categoría"
+                    value={catId}
+                    onChange={(e) => setCatId(e.target.value)}
+                  >
+                    <option value="">Sin categoría</option>
+                    {categorias.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="campo" style={{ minWidth: 120 }}>
+                  <label htmlFor="cat-prod-iva">IVA</label>
+                  <select
+                    id="cat-prod-iva"
+                    aria-label="IVA"
+                    value={ivaId}
+                    onChange={(e) => setIvaId(e.target.value)}
+                  >
+                    <option value="">Por defecto</option>
+                    {alicuotas.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <label className="chip" style={{ cursor: "pointer", minHeight: 40 }}>
                   <input
                     type="checkbox"
                     checked={esPesable}
@@ -914,15 +961,19 @@ export function PanelCatalogo() {
                       value={nuevaVarSku}
                       onChange={(e) => setNuevaVarSku(e.target.value)}
                     />
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="Extra $"
-                      aria-label="Precio extra de variante"
-                      value={nuevaVarExtra}
-                      onChange={(e) => setNuevaVarExtra(e.target.value)}
-                      style={{ width: 100 }}
-                    />
+                    <div className="input-afijo" style={{ width: 112 }}>
+                      <span className="input-afijo-tag" aria-hidden="true">
+                        +$
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0,00"
+                        aria-label="Precio extra de variante"
+                        value={nuevaVarExtra}
+                        onChange={(e) => setNuevaVarExtra(e.target.value)}
+                      />
+                    </div>
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -1268,85 +1319,170 @@ export function PanelCatalogo() {
                 </button>
               </div>
             </div>
-            <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de productos">
-              <table className="data">
-                <thead>
-                  <tr>
-                    <th>SKU</th>
-                    <th>Producto</th>
-                    <th>Categoría</th>
-                    <th>IVA</th>
-                    {puedeVerCosto && <th>Costo</th>}
-                    <th>Precio</th>
-                    <th>Stock</th>
-                    {puedeEditar && <th>Acciones</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {productos.map((p) => (
-                    <tr key={p.id}>
-                      <td className="mono">{p.sku}</td>
-                      <td dir="auto">
-                        <div className="acciones-fila" style={{ gap: 8, flexWrap: "nowrap" }}>
-                          <MiniaturaProducto
-                            src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
-                            alt={p.imagen_alt || p.nombre}
-                            nombre={p.nombre}
-                            tamano={32}
-                          />
-                          <span>
-                            {p.nombre} {p.es_pesable && <span className="chip info">kg</span>}{" "}
-                            {!p.activo && <span className="chip warn">Inactivo</span>}
-                          </span>
-                        </div>
-                      </td>
-                      <td>{p.categoria_nombre || "—"}</td>
-                      <td className="mono">{formatearBpsEs(p.alicuota_iva_bps, 1)}</td>
-                      {puedeVerCosto && (
-                        <td className="mono">
-                          {p.costo_centavos === null ? "—" : formatearCentavosEs(p.costo_centavos)}
-                        </td>
-                      )}
-                      <td className="mono">
-                        <strong>{formatearCentavosEs(p.precio_centavos)}</strong>
-                      </td>
-                      <td className="mono">
-                        {formatearMilesimasEs(p.stock_milli)} {p.unidad_codigo}
-                      </td>
-                      {puedeEditar && (
-                        <td className="acciones-fila">
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => void manejarEditarProducto(p.id)}
-                          >
-                            <Pencil size={13} aria-hidden="true" /> Editar
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            aria-label={`${p.activo ? "Desactivar" : "Reactivar"} ${p.nombre}`}
-                            onClick={() => void manejarToggleActivo(p)}
-                          >
-                            <Power size={13} aria-hidden="true" />
-                            <span>{p.activo ? "Pausar" : "Activar"}</span>
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                  {productos.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={5 + (puedeVerCosto ? 1 : 0) + (puedeEditar ? 1 : 0)}
-                        className="texto-suave"
-                      >
+            <div
+              ref={listaScrollRef}
+              className="lista-virtual-contenedor"
+              tabIndex={0}
+              role="region"
+              aria-label="Listado de productos"
+            >
+              <div role="table" aria-label="Tabla de productos" style={{ width: "100%" }}>
+                <div role="rowgroup">
+                  <div
+                    className={`virtual-fila-grid virtual-fila-head ${puedeEditar ? "" : "sin-acciones"}`}
+                    role="row"
+                  >
+                    <span role="columnheader">SKU</span>
+                    <span role="columnheader">Producto</span>
+                    <span role="columnheader" className="virtual-col-desktop">
+                      Categoría
+                    </span>
+                    <span role="columnheader" className="virtual-col-desktop">
+                      IVA
+                    </span>
+                    <span role="columnheader" style={{ textAlign: "right" }}>
+                      Precio
+                    </span>
+                    <span
+                      role="columnheader"
+                      style={{ textAlign: "right" }}
+                      className="virtual-col-desktop"
+                    >
+                      Stock
+                    </span>
+                    {puedeEditar && <span role="columnheader">Acciones</span>}
+                  </div>
+                </div>
+                {productos.length === 0 ? (
+                  <div role="rowgroup">
+                    <div role="row">
+                      <div role="cell" className="texto-suave" style={{ padding: 14 }}>
                         Sin productos para mostrar.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  (() => {
+                    const vItems = virtualizer.getVirtualItems();
+                    const filas =
+                      vItems.length > 0
+                        ? vItems
+                        : productos.slice(0, 40).map((_p, index) => ({
+                            index,
+                            start: index * 56,
+                            size: 56,
+                            key: productos[index]?.id ?? index,
+                          }));
+                    const totalSize =
+                      vItems.length > 0 ? virtualizer.getTotalSize() : filas.length * 56;
+                    return (
+                      <div
+                        role="rowgroup"
+                        style={{
+                          height: `${totalSize}px`,
+                          width: "100%",
+                          position: "relative",
+                        }}
+                      >
+                        {filas.map((vr) => {
+                          const p = productos[vr.index];
+                          if (!p) return null;
+                          return (
+                            <div
+                              key={String(vr.key)}
+                              data-index={vr.index}
+                              role="row"
+                              className={`virtual-fila-grid ${puedeEditar ? "" : "sin-acciones"}`}
+                              style={{
+                                position: "absolute",
+                                top: 0,
+                                left: 0,
+                                width: "100%",
+                                height: `${vr.size}px`,
+                                transform: `translateY(${vr.start}px)`,
+                              }}
+                            >
+                              <span role="cell" className="mono sku-wrap" title={p.sku}>
+                                {truncarMedio(p.sku, 14)}
+                              </span>
+                              <div
+                                role="cell"
+                                dir="auto"
+                                className="acciones-fila"
+                                style={{ gap: 8, flexWrap: "nowrap", minWidth: 0 }}
+                              >
+                                <MiniaturaProducto
+                                  src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
+                                  alt={p.imagen_alt || p.nombre}
+                                  nombre={p.nombre}
+                                  tamano={32}
+                                />
+                                <span
+                                  style={{
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                    minWidth: 0,
+                                  }}
+                                  title={p.nombre}
+                                >
+                                  {p.nombre}
+                                  {!p.activo && (
+                                    <>
+                                      {" "}
+                                      <span className="chip warn">Inactivo</span>
+                                    </>
+                                  )}
+                                </span>
+                              </div>
+                              <span role="cell" className="virtual-col-desktop">
+                                {p.categoria_nombre || "—"}
+                              </span>
+                              <span role="cell" className="mono virtual-col-desktop">
+                                {formatearBpsEs(p.alicuota_iva_bps, 1)}
+                              </span>
+                              <strong role="cell" className="mono" style={{ textAlign: "right" }}>
+                                {formatearCentavosEs(p.precio_centavos)}
+                              </strong>
+                              <span
+                                role="cell"
+                                className="mono virtual-col-desktop"
+                                style={{ textAlign: "right" }}
+                              >
+                                {formatearMilesimasEs(p.stock_milli)} {p.unidad_codigo}
+                              </span>
+                              {puedeEditar && (
+                                <div
+                                  role="cell"
+                                  className="acciones-fila"
+                                  style={{ gap: 4, flexWrap: "nowrap" }}
+                                >
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    aria-label={`Editar ${p.nombre}`}
+                                    onClick={() => void manejarEditarProducto(p.id)}
+                                  >
+                                    <Pencil size={13} aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    aria-label={`${p.activo ? "Pausar" : "Activar"} ${p.nombre}`}
+                                    onClick={() => void manejarToggleActivo(p)}
+                                  >
+                                    <Power size={13} aria-hidden="true" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()
+                )}
+              </div>
             </div>
             {totalProductos > LIMITE_PAGINA && (
               <div className="acciones-fila" style={{ marginTop: 10 }}>

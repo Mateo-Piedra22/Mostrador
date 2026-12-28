@@ -6,7 +6,7 @@ import { PanelReportes } from "./PanelReportes";
 describe("PanelReportes y PanelImpresionEtiquetas", () => {
   it("renderiza el reporte P&L y la sección de respaldos gzip", async () => {
     render(<PanelReportes />);
-    expect(screen.getByRole("heading", { name: /Reportes P&L y Respaldos/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Reportes y copias de seguridad/i })).toBeInTheDocument();
     expect(await screen.findByText(/Ranking ABC de productos/i)).toBeInTheDocument();
   });
 

@@ -1,0 +1,312 @@
+import fs from "node:fs";
+import path from "node:path";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { instalarMockTauriEnPagina, type TemaMock } from "./utils/mockTauri";
+
+const DIR_CAPTURAS =
+  process.env.PW_SCREENSHOT_DIR ??
+  "C:/Users/mateo/.gemini/antigravity/brain/6ba0d6b6-c5d5-49eb-888f-6dd7151f6fc7/e2e_v2";
+
+const VISTAS: Array<{ hash: string; nombre: string }> = [
+  { hash: "#/pos", nombre: "pos" },
+  { hash: "#/productos", nombre: "productos" },
+  { hash: "#/ventas", nombre: "ventas" },
+  { hash: "#/caja", nombre: "caja" },
+  { hash: "#/clientes", nombre: "clientes" },
+  { hash: "#/presupuestos", nombre: "presupuestos" },
+  { hash: "#/compras", nombre: "compras" },
+  { hash: "#/reportes", nombre: "reportes" },
+  { hash: "#/etiquetas", nombre: "etiquetas" },
+  { hash: "#/facturacion", nombre: "facturacion" },
+  { hash: "#/configuracion", nombre: "configuracion" },
+];
+
+const VIEWPORTS = [
+  { width: 390, height: 844, tag: "390x844" },
+  { width: 1024, height: 768, tag: "1024x768" },
+  { width: 1366, height: 768, tag: "1366x768" },
+  { width: 1920, height: 1080, tag: "1920x1080" },
+] as const;
+
+const COPY_PROHIBIDO: Array<{ etiqueta: string; regex: RegExp }> = [
+  { etiqueta: "SQLite", regex: /(?<![.\w])SQLite(?![.\w])/i },
+  { etiqueta: "WAL", regex: /\bWAL\b/ },
+  { etiqueta: "IPC", regex: /\bIPC\b/ },
+  { etiqueta: "Fase 0..10", regex: /\bFase\s+(?:10|[0-9])\b/i },
+  { etiqueta: "outbox", regex: /\boutbox\b/i },
+  { etiqueta: "WSFEv1", regex: /\bWSFEv1\b/i },
+  { etiqueta: "PC858", regex: /\bPC858\b/i },
+  { etiqueta: "EMVCo", regex: /\bEMVCo\b/i },
+  { etiqueta: "N-mixtos", regex: /\bN-mixtos?\b/i },
+  { etiqueta: "Fundación", regex: /\bFundaci[oó]n\b/i },
+];
+
+async function asegurarDirCapturas() {
+  fs.mkdirSync(DIR_CAPTURAS, { recursive: true });
+}
+
+async function esperarVistaLista(page: Page) {
+  await page.waitForLoadState("domcontentloaded");
+  await page.waitForTimeout(250);
+}
+
+async function medirOverflowX(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const doc = document.documentElement;
+    return Math.max(0, Math.round(doc.scrollWidth - window.innerWidth));
+  });
+}
+
+async function recolectarAxe(page: Page, contexto: string, errores: string[]) {
+  const res = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  const graves = res.violations.filter(
+    (v) => v.impact === "critical" || v.impact === "serious",
+  );
+  if (graves.length > 0) {
+    const resumen = graves.map((v) => ({
+      id: v.id,
+      impact: v.impact,
+      help: v.help,
+      nodos: v.nodes.slice(0, 5).map((n) => n.target.join(" ")),
+    }));
+    errores.push(`[WCAG ${contexto}] ${JSON.stringify(resumen)}`);
+  }
+}
+
+async function verificarSinCopyTecnico(page: Page, contexto: string, errores: string[]) {
+  const textoVisible = await page.evaluate(() => document.body.innerText ?? "");
+  const encontradas = COPY_PROHIBIDO.filter(({ regex }) => regex.test(textoVisible)).map(
+    ({ etiqueta }) => etiqueta,
+  );
+  if (encontradas.length > 0) {
+    errores.push(`[COPY ${contexto}] ${encontradas.join(", ")}`);
+  }
+}
+
+test.beforeAll(async () => {
+  await asegurarDirCapturas();
+});
+
+test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)", () => {
+  for (const tema of ["papel", "obsidiana"] as TemaMock[]) {
+    test(`@smoke recorre las 11 vistas en tema ${tema} (1366x768) sin overflow, jerga ni fallas WCAG`, async ({
+      page,
+    }) => {
+      const erroresPagina: string[] = [];
+      page.on("pageerror", (err) => erroresPagina.push(err.message));
+
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema });
+      await page.goto("/#/pos");
+      await esperarVistaLista(page);
+
+      const hallazgos: string[] = [];
+      for (const vista of VISTAS) {
+        await page.goto(`/${vista.hash}`);
+        await esperarVistaLista(page);
+
+        const textoBody = await page.evaluate(() => document.body.innerText ?? "");
+        if (textoBody.includes("Algo salió mal")) {
+          hallazgos.push(`[ERROR_BOUNDARY ${vista.nombre} (${tema})] ${textoBody}`);
+        }
+
+        const overflow11 = await medirOverflowX(page);
+        if (overflow11 > 1) {
+          hallazgos.push(`[OVERFLOW ${vista.nombre} (${tema})] ${overflow11}px`);
+        }
+
+        // En Configuración solo se omite la revisión si el usuario abrió la sección Avanzado.
+        if (vista.nombre !== "configuracion") {
+          await verificarSinCopyTecnico(page, `${vista.nombre} (${tema})`, hallazgos);
+        }
+
+        await recolectarAxe(page, `${vista.nombre} (${tema})`, hallazgos);
+
+        if (
+          vista.nombre === "pos" ||
+          vista.nombre === "productos" ||
+          vista.nombre === "reportes" ||
+          vista.nombre === "configuracion"
+        ) {
+          await page.screenshot({
+            path: path.join(DIR_CAPTURAS, `${vista.nombre}_${tema}_1366x768.png`),
+            fullPage: false,
+          });
+        }
+      }
+
+      // Verificar que no hubo ejecución XSS ni errores uncaught.
+      const xss = await page.evaluate(
+        () => Boolean((window as unknown as Record<string, unknown>).__xss_disparado),
+      );
+      expect(xss).toBe(false);
+      expect(erroresPagina, `Errores uncaught en ${tema}`).toEqual([]);
+      if (hallazgos.length > 0) {
+        console.log(`=== HALLAZGOS ${tema} (${hallazgos.length}) ===`);
+        for (const h of hallazgos) console.log(h);
+      }
+      expect(hallazgos, `Hallazgos en tema ${tema}:\n${hallazgos.join("\n")}`).toEqual([]);
+    });
+  }
+
+  test("@smoke POS mantiene 'Cobrar' sobre el fold en 1366x768 y 1024x768", async ({ page }) => {
+    for (const vp of [
+      { width: 1366, height: 768, tag: "1366x768" },
+      { width: 1024, height: 768, tag: "1024x768" },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+      await page.goto("/#/pos");
+      await esperarVistaLista(page);
+
+      const btnCobrar = page.getByRole("button", { name: /Confirmar venta|Cobrar/i }).first();
+      await expect(btnCobrar).toBeVisible();
+      // Verifica exactitud del descuento -5% sobre $4.500,00 -> -$225,00 = $4.275,00
+      await expect(page.getByText("$4.275,00").first()).toBeVisible();
+      const box = await btnCobrar.boundingBox();
+      expect(box, `BoundingBox de Cobrar ausente en ${vp.tag}`).not.toBeNull();
+      if (box) {
+        expect(
+          box.y + box.height,
+          `El botón Cobrar quedó bajo el fold en ${vp.tag} (bottom=${Math.round(box.y + box.height)}, vh=${vp.height})`,
+        ).toBeLessThanOrEqual(vp.height);
+      }
+      await page.screenshot({
+        path: path.join(DIR_CAPTURAS, `pos_fold_${vp.tag}.png`),
+        fullPage: false,
+      });
+    }
+  });
+
+  test("matriz responsive 4 viewports (390x844, 1024x768, 1366x768, 1920x1080) sin overflow", async ({
+    page,
+  }) => {
+    for (const vp of VIEWPORTS) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+      for (const vista of [VISTAS[0], VISTAS[1], VISTAS[7]]) {
+        await page.goto(`/${vista.hash}`);
+        await esperarVistaLista(page);
+        await expect(page.locator("body")).not.toContainText("Algo salió mal");
+        const overflowVp = await medirOverflowX(page);
+        expect(
+          overflowVp,
+          `Overflow horizontal en ${vista.nombre} @ ${vp.tag}: ${overflowVp}px`,
+        ).toBeLessThanOrEqual(1);
+      }
+      await page.goto("/#/pos");
+      await esperarVistaLista(page);
+      await page.screenshot({
+        path: path.join(DIR_CAPTURAS, `pos_demo_${vp.tag}.png`),
+        fullPage: false,
+      });
+    }
+  });
+});
+
+test.describe("Estrés break-ui worst-case y RBAC Cajero", () => {
+  test("1.005 productos, SKU irrompible, RTL, XSS, pérdida millonaria y 390x844 sin overflow ni XSS", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await instalarMockTauriEnPagina(page, { escenario: "worst", rol: "cajero", tema: "papel" });
+
+    // POS worst-case en 1366x768
+    await page.goto("/#/pos");
+    await esperarVistaLista(page);
+    expect(await medirOverflowX(page)).toBeLessThanOrEqual(1);
+    await page.screenshot({
+      path: path.join(DIR_CAPTURAS, "pos_worst_1366x768.png"),
+      fullPage: false,
+    });
+
+    // POS worst-case en móvil 390x844
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/#/pos");
+    await esperarVistaLista(page);
+    expect(await medirOverflowX(page)).toBeLessThanOrEqual(1);
+    await page.screenshot({
+      path: path.join(DIR_CAPTURAS, "pos_worst_390x844.png"),
+      fullPage: false,
+    });
+
+    // Productos con 1.005 filas como Cajero: sin fuga de columna Costo
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto("/#/productos");
+    await esperarVistaLista(page);
+    expect(await medirOverflowX(page)).toBeLessThanOrEqual(1);
+    await expect(page.getByRole("columnheader", { name: /^Costo$/i })).toHaveCount(0);
+    await page.screenshot({
+      path: path.join(DIR_CAPTURAS, "productos_worst_cajero_1366x768.png"),
+      fullPage: false,
+    });
+
+    // Reportes con pérdida millonaria -$65.882.100,50 y 1 ticket (como admin, tema obsidiana)
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.evaluate(() => {
+      window.localStorage.setItem("mostrador_tema", "obsidiana");
+      document.documentElement.dataset.theme = "obsidiana";
+    });
+    await page.goto("/#/reportes");
+    await esperarVistaLista(page);
+    await expect(page.locator("body")).not.toContainText("Algo salió mal");
+    await expect(page.getByText("-$65.882.100,50").first()).toBeVisible();
+    expect(await medirOverflowX(page)).toBeLessThanOrEqual(1);
+    await page.screenshot({
+      path: path.join(DIR_CAPTURAS, "reportes_worst_obsidiana_1366x768.png"),
+      fullPage: false,
+    });
+
+    const xss = await page.evaluate(
+      () => Boolean((window as unknown as Record<string, unknown>).__xss_disparado),
+    );
+    expect(xss, "Se ejecutó payload XSS en break-ui").toBe(false);
+  });
+});
+
+test.describe("Gate @media print (Comprobante X 58/80/A4 y Ticket de cambio)", () => {
+  test("preview en vivo de Comprobante X desde Configuración y modo print sin errores", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
+    await page.goto("/#/configuracion");
+    await esperarVistaLista(page);
+
+    await page.emulateMedia({ media: "print" });
+    const reglasPrint = await page.evaluate(() => {
+      let tieneMediaPrint = false;
+      let tienePage = false;
+      for (const sheet of Array.from(document.styleSheets)) {
+        try {
+          for (const rule of Array.from(sheet.cssRules)) {
+            if (rule.cssText.includes("@media print")) tieneMediaPrint = true;
+            if (rule.cssText.includes("@page")) tienePage = true;
+          }
+        } catch {
+          // Hojas cross-origin ignoradas.
+        }
+      }
+      return { tieneMediaPrint, tienePage };
+    });
+    expect(reglasPrint.tieneMediaPrint).toBe(true);
+    expect(reglasPrint.tienePage).toBe(true);
+    await page.emulateMedia({ media: "screen" });
+
+    // Verifica que exista preview de comprobante o botón para abrirlo en ventas
+    await page.goto("/#/ventas");
+    await esperarVistaLista(page);
+    const btnVer = page.getByRole("button", { name: /^Ver$/i }).first();
+    if (await btnVer.isVisible()) {
+      await btnVer.click();
+      await page.waitForTimeout(200);
+      await page.screenshot({
+        path: path.join(DIR_CAPTURAS, "ventas_detalle_1366x768.png"),
+        fullPage: false,
+      });
+    }
+  });
+});

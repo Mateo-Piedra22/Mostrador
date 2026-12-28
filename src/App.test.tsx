@@ -4,15 +4,15 @@ import { App } from "./App";
 import { BannerActualizacion } from "./componentes/BannerActualizacion";
 
 describe("App y BannerActualizacion", () => {
-  it("renderiza el encabezado de Fundación Fase 0 y el perfil multirubro", async () => {
+  it("arranca directo en Vender con navegación limpia y aviso honesto de vista previa", async () => {
     render(<App />);
     expect(
-      await screen.findByRole("heading", { name: /Fundación de Mostrador · Fase 0/i }),
+      await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Almacén \/ Fiambrería/i })).toBeInTheDocument();
-    expect(screen.getByText(/Facturación ARCA \(Fase 10\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Modo vista previa \(sin base local\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Vista previa sin base local/i)).toBeInTheDocument();
     expect(screen.queryByText(/Integridad: OK/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Fundación/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Buscar…/i })).toBeInTheDocument();
   });
 
   it("muestra el aviso cuando existe una nueva versión disponible", () => {

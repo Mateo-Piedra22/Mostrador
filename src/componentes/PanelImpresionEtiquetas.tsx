@@ -193,8 +193,8 @@ export function PanelImpresionEtiquetas() {
       <div className="encabezado-pagina">
         <h1>Impresión Térmica y Etiquetas</h1>
         <p>
-          Impresoras instaladas en Windows RAW/USB, TCP 9100, cajón monedero y planchas de
-          etiquetas desde productos reales del catálogo (SVG declarativo).
+          Impresoras térmicas locales o de red, cajón de dinero y planchas de etiquetas con
+          productos reales del catálogo.
         </p>
       </div>
 
@@ -206,7 +206,7 @@ export function PanelImpresionEtiquetas() {
 
       <section className="card no-print">
         <div className="card-head">
-          <h2>Impresora térmica ESC/POS</h2>
+          <h2>Impresora térmica</h2>
           <div className="acciones-fila">
             <button type="button" className="btn btn-sm" onClick={() => void manejarPrueba()}>
               <Printer size={14} aria-hidden="true" /> Probar ticket
@@ -226,8 +226,8 @@ export function PanelImpresionEtiquetas() {
             }
           >
             <option value="navegador">Navegador / Sistema</option>
-            <option value="tcp">Red TCP RAW (9100)</option>
-            <option value="spooler">Windows RAW (USB / local)</option>
+            <option value="tcp">Impresora de red (TCP 9100)</option>
+            <option value="spooler">Impresora local (Windows)</option>
           </select>
           <select
             aria-label="Ancho de papel"
@@ -292,8 +292,8 @@ export function PanelImpresionEtiquetas() {
             type="number"
             min={0}
             max={255}
-            aria-label="Codepage ESC/POS (19 = CP858)"
-            title="Codepage ESC/POS (19 = CP858)"
+            aria-label="Tabla de caracteres"
+            title="Tabla de caracteres (19 recomendado para español)"
             value={cfg.codepage_escpos ?? 19}
             style={{ width: 84 }}
             onChange={(e) =>
@@ -514,9 +514,9 @@ export function PanelImpresionEtiquetas() {
                     <rect
                       width={item.geometria.width}
                       height={item.geometria.height}
-                      fill="#ffffff"
+                      fill="var(--paper-pure-bg)"
                     />
-                    <g fill="#000000">
+                    <g fill="var(--paper-pure-ink)">
                       {item.geometria.bars.map((barra, bIdx) => (
                         <rect
                           key={bIdx}
@@ -533,7 +533,7 @@ export function PanelImpresionEtiquetas() {
                       fontFamily="monospace"
                       fontSize={item.geometria.font_size}
                       textAnchor="middle"
-                      fill="#000000"
+                      fill="var(--paper-pure-ink)"
                     >
                       {item.geometria.text}
                     </text>

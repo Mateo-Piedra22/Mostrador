@@ -1,5 +1,6 @@
 //! Módulo de reportes financieros P&L, ranking ABC y respaldos comprimidos (Fase 4).
 
+pub mod operacion;
 pub mod pnl;
 pub mod respaldos;
 

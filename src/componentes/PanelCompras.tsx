@@ -727,7 +727,7 @@ export function PanelCompras() {
         }
         etiquetaConfirmar="Confirmar pago"
         mostrarMotivo
-        motivoPlaceholder="Ej.: transferencia bancaria #1234"
+        motivoPlaceholder="Ej.: transferencia bancaria 1234"
         procesando={procesandoSaldo}
         onConfirmar={(motivo) => void confirmarSaldar(motivo)}
         onCancelar={() => setProvASaldar(null)}

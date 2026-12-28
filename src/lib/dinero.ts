@@ -301,8 +301,11 @@ export function pluralEs(cantidad: number, singular: string, plural: string): st
 
 /** Aplica un porcentaje en basis points con redondeo *half-up* exacto en `bigint`. */
 export function aplicarBpsHalfUp(monto: number, bps: number): number {
-  const negativo = monto < 0;
-  const num = BigInt(Math.abs(Math.trunc(monto))) * BigInt(Math.trunc(bps));
+  const m = Math.trunc(monto);
+  const b = Math.trunc(bps);
+  if (m === 0 || b === 0) return 0;
+  const negativo = (m < 0) !== (b < 0);
+  const num = BigInt(Math.abs(m)) * BigInt(Math.abs(b));
   const res = (num + 5_000n) / 10_000n;
   const val = Number(res);
   return negativo && val !== 0 ? -val : val;

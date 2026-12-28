@@ -5,7 +5,9 @@ import {
   type DatosComprobante,
 } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
+import { BadgeEstado } from "./ui/BadgeEstado";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
@@ -234,56 +236,52 @@ export function PanelVentas() {
           </div>
         </div>
 
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de ventas">
-          <table className="data">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Fecha</th>
-                <th>Cliente</th>
-                <th>Medios</th>
-                <th>Total</th>
-                <th>Devuelto</th>
-                <th>Estado</th>
-                <th>Acción</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ventasFiltradas.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="texto-suave">
-                    Todavía no hay ventas registradas para este filtro.
-                  </td>
-                </tr>
-              ) : (
-                ventasFiltradas.map((v) => (
-                  <tr key={v.id}>
-                    <td className="mono">#{v.id}</td>
-                    <td className="mono">{v.fecha}</td>
-                    <td dir="auto">{v.cliente_nombre}</td>
-                    <td>{v.medios_resumen}</td>
-                    <td className="mono">{formatearCentavosEs(v.total_centavos)}</td>
-                    <td className="mono">{formatearCentavosEs(v.devuelto_centavos)}</td>
-                    <td>
-                      <span className={`chip ${v.anulada ? "err" : "ok"}`}>
-                        {v.anulada ? "Anulada" : "Válida"}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void abrirDetalle(v.id)}
-                      >
-                        Ver
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <TablaDatos
+          ariaLabel="Listado de ventas"
+          filas={ventasFiltradas}
+          obtenerClave={(v) => v.id}
+          vacio="Todavía no hay ventas registradas para este filtro."
+          columnas={[
+            { clave: "id", titulo: "#", render: (v) => <span className="mono">#{v.id}</span> },
+            { clave: "fecha", titulo: "Fecha", render: (v) => <span className="mono">{v.fecha}</span> },
+            { clave: "cliente", titulo: "Cliente", render: (v) => <span dir="auto">{v.cliente_nombre}</span> },
+            { clave: "medios", titulo: "Medios", render: (v) => v.medios_resumen },
+            {
+              clave: "total",
+              titulo: "Total",
+              alineacion: "right",
+              render: (v) => <span className="mono">{formatearCentavosEs(v.total_centavos)}</span>,
+            },
+            {
+              clave: "devuelto",
+              titulo: "Devuelto",
+              alineacion: "right",
+              render: (v) => <span className="mono">{formatearCentavosEs(v.devuelto_centavos)}</span>,
+            },
+            {
+              clave: "estado",
+              titulo: "Estado",
+              render: (v) => (
+                <BadgeEstado tono={v.anulada ? "err" : "ok"}>
+                  {v.anulada ? "Anulada" : "Válida"}
+                </BadgeEstado>
+              ),
+            },
+            {
+              clave: "accion",
+              titulo: "Acción",
+              render: (v) => (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void abrirDetalle(v.id)}
+                >
+                  Ver
+                </button>
+              ),
+            },
+          ]}
+        />
       </section>
 
       {detalle && (

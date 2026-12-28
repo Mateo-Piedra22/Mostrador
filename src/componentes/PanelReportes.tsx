@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { BarChart3, FileSpreadsheet, HardDriveDownload, Printer, RotateCcw } from "lucide-react";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
+import { DateRangePicker } from "./ui/DateRangePicker";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
@@ -29,12 +30,6 @@ import {
   type ConfigRespaldo,
   type ReportePnl,
 } from "../lib/reportes_impresion";
-
-function sumarDiasYmd(ymd: string, deltaDias: number): string {
-  const [y = 2026, m = 1, d = 1] = ymd.split("-").map((s) => parsearEnteroNoNegativo(s) ?? 1);
-  const dt = new Date(Date.UTC(y, m - 1, d + deltaDias));
-  return dt.toISOString().slice(0, 10);
-}
 
 export function PanelReportes() {
   const { moduloActivo } = usePerfil();
@@ -82,27 +77,6 @@ export function PanelReportes() {
   useEffect(() => {
     void cargar();
   }, [cargar]);
-
-  function aplicarPreset(preset: "hoy" | "ayer" | "7d" | "mes" | "todo") {
-    const hoy = hoyArgentinaYmd();
-    if (preset === "hoy") {
-      setDesde(hoy);
-      setHasta(hoy);
-    } else if (preset === "ayer") {
-      const ayer = sumarDiasYmd(hoy, -1);
-      setDesde(ayer);
-      setHasta(ayer);
-    } else if (preset === "7d") {
-      setDesde(sumarDiasYmd(hoy, -6));
-      setHasta(hoy);
-    } else if (preset === "mes") {
-      setDesde(inicioMesArgentinaYmd());
-      setHasta(hoy);
-    } else {
-      setDesde("2020-01-01");
-      setHasta(hoy);
-    }
-  }
 
   async function manejarExportar(tipo: "ventas" | "stock" | "pnl") {
     if (!enEntornoTauri()) {
@@ -184,8 +158,8 @@ export function PanelReportes() {
   return (
     <div className="form-stack">
       <div className="encabezado-pagina">
-        <h1>Reportes P&amp;L y Respaldos</h1>
-        <p>Estado de resultados real (Ventas netas − CMV − Gastos), alertas operativas y backups.</p>
+        <h1>Reportes y copias de seguridad</h1>
+        <p>Resumen de ventas netas, costos, gastos, ranking de productos y respaldos.</p>
       </div>
 
       {mensaje && (
@@ -195,38 +169,19 @@ export function PanelReportes() {
       )}
 
       <section className="card no-print form-stack">
-        <div className="acciones-fila" role="group" aria-label="Períodos rápidos">
-          <button type="button" className="btn btn-sm" onClick={() => aplicarPreset("hoy")}>
-            Hoy
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => aplicarPreset("ayer")}>
-            Ayer
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => aplicarPreset("7d")}>
-            Últimos 7 días
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => aplicarPreset("mes")}>
-            Este mes
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => aplicarPreset("todo")}>
-            Todo
-          </button>
-        </div>
+        <DateRangePicker
+          desde={desde}
+          hasta={hasta}
+          onChange={(d, h) => {
+            setDesde(d);
+            setHasta(h);
+          }}
+        />
 
         <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
-          <div className="acciones-fila">
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              Desde
-              <input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} />
-            </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              Hasta
-              <input type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} />
-            </label>
-            <button type="button" className="btn btn-primario" onClick={() => void cargar()}>
-              <BarChart3 size={15} aria-hidden="true" /> Actualizar P&amp;L
-            </button>
-          </div>
+          <button type="button" className="btn btn-primario" onClick={() => void cargar()}>
+            <BarChart3 size={15} aria-hidden="true" /> Actualizar reporte
+          </button>
           <div className="acciones-fila">
             <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("ventas")}>
               <FileSpreadsheet size={14} aria-hidden="true" /> CSV Ventas
@@ -235,7 +190,7 @@ export function PanelReportes() {
               <FileSpreadsheet size={14} aria-hidden="true" /> CSV Stock
             </button>
             <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("pnl")}>
-              <FileSpreadsheet size={14} aria-hidden="true" /> CSV P&amp;L
+              <FileSpreadsheet size={14} aria-hidden="true" /> CSV Resultados
             </button>
             <button
               type="button"
@@ -485,7 +440,7 @@ export function PanelReportes() {
 
       <section className="card no-print">
         <div className="card-head">
-          <h2>Respaldos comprimidos (.sqlite.gz)</h2>
+          <h2>Copias de seguridad comprimidas</h2>
           <button
             type="button"
             className="btn btn-primario"

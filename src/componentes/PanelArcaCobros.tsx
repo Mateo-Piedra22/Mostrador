@@ -144,7 +144,7 @@ export function PanelArcaCobros() {
       const n = await procesarColaArca();
       setMensaje({
         tipo: "ok",
-        texto: `Cola outbox procesada (simulación de homologación): ${n} comprobante(s).`,
+        texto: `Cola fiscal procesada en modo prueba: ${n} ${n === 1 ? "comprobante" : "comprobantes"}.`,
       });
       await cargar();
     } catch (err) {
@@ -180,7 +180,7 @@ export function PanelArcaCobros() {
     try {
       const payload = await generarQrCobro(cents, "PRUEBA-POS");
       setQrGenerado(payload);
-      setMensaje({ tipo: "ok", texto: "Payload QR EMVCo generado con CRC-16 exacto." });
+      setMensaje({ tipo: "ok", texto: "Código QR de cobro generado para prueba." });
     } catch (err) {
       setMensaje({
         tipo: "err",
@@ -192,18 +192,18 @@ export function PanelArcaCobros() {
   return (
     <>
       <div className="encabezado-pagina">
-        <h1>ARCA / AFIP y Cobros Digitales</h1>
+        <h1>Facturación y Cobros Digitales</h1>
         <p>
-          Simulación local de homologación (la emisión real WSAA/WSFEv1 en producción llega en Fase
-          10) y configuración preliminar de QR interoperable / Mercado Pago.
+          Preparación de datos fiscales en modo de prueba local y configuración de cobros con QR
+          interoperable o Mercado Pago.
         </p>
       </div>
 
       {!arcaActiva && (
         <div className="alerta info" role="status">
           <span>
-            El módulo ARCA fiscal está desactivado en Configuración. Podés dejar listos tus datos
-            de homologación; la emisión fiscal real WSFEv1 se habilitará en la Fase 10.
+            La facturación electrónica está desactivada en Configuración. Podés dejar listos tus
+            datos de prueba antes de activarla.
           </span>
         </div>
       )}
@@ -231,7 +231,7 @@ export function PanelArcaCobros() {
           className={`btn btn-sm ${pestana === "cola" ? "btn-primario" : ""}`}
           onClick={() => setPestana("cola")}
         >
-          <FileCheck2 size={14} aria-hidden="true" /> Cola Outbox ({cola.length})
+          <FileCheck2 size={14} aria-hidden="true" /> Comprobantes pendientes ({cola.length})
         </button>
         <button
           type="button"
@@ -265,8 +265,8 @@ export function PanelArcaCobros() {
                 setArca({ ...arca, ambiente: e.target.value as ConfigArca["ambiente"] })
               }
             >
-              <option value="homologacion">Homologación (Simulación local)</option>
-              <option value="produccion">Producción (Bloqueada hasta Fase 10)</option>
+              <option value="homologacion">Modo prueba local</option>
+              <option value="produccion">Producción (próximamente)</option>
             </select>
             <input
               type="text"
@@ -352,7 +352,7 @@ export function PanelArcaCobros() {
       {pestana === "cola" && (
         <section className="card">
           <div className="card-head">
-            <h2>Cola outbox offline ARCA</h2>
+            <h2>Comprobantes pendientes de envío</h2>
             {puedeConfig && (
               <button
                 type="button"
@@ -363,7 +363,7 @@ export function PanelArcaCobros() {
               </button>
             )}
           </div>
-          <div className="table-wrap" tabIndex={0} role="region" aria-label="Cola outbox ARCA">
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Comprobantes pendientes">
             <table className="data">
               <thead>
                 <tr>
@@ -465,7 +465,7 @@ export function PanelArcaCobros() {
           </section>
 
           <section className="card">
-            <h2>Probar payload QR EMVCo</h2>
+            <h2>Probar código QR de cobro</h2>
             <div className="acciones-fila">
               <input
                 type="text"

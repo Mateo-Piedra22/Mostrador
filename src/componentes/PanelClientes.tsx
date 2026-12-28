@@ -473,7 +473,8 @@ export function PanelClientes() {
                           <button
                             type="button"
                             className="btn btn-sm"
-                            aria-label={`Exportar datos de ${c.nombre}`}
+                            aria-label={`JSON de ${c.nombre}`}
+                            title={`Exportar datos personales de ${c.nombre} en JSON`}
                             onClick={() => void manejarExportarDatos(c)}
                           >
                             <Download size={14} aria-hidden="true" />

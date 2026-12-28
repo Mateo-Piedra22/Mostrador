@@ -238,8 +238,7 @@ export function PanelSeguridad() {
       <div className="encabezado-pagina">
         <h1>Seguridad, Roles y Auditoría</h1>
         <p>
-          Autenticación local con Argon2id, sesiones CSPRNG revocables, matriz de permisos granular
-          y autorización rápida de supervisor sin cerrar sesión.
+          Acceso local por usuario y PIN, permisos por rol y registro de acciones del mostrador.
         </p>
       </div>
 
@@ -467,7 +466,7 @@ export function PanelSeguridad() {
                     <td>{u.rol_nombre}</td>
                     <td>
                       <span className={`chip ${u.tiene_pin ? "ok" : "warn"}`}>
-                        {u.tiene_pin ? "Argon2id" : "Sin PIN"}
+                        {u.tiene_pin ? "PIN activo" : "Sin PIN"}
                       </span>
                     </td>
                     <td>{u.activo ? "Activo" : "Inactivo"}</td>

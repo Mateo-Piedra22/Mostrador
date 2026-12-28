@@ -1,37 +1,48 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Pause, Printer, ShieldCheck, ShoppingCart, Trash2 } from "lucide-react";
+import { Minus, Pause, Plus, Printer, ShieldCheck, ShoppingCart, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { MiniaturaProducto } from "./catalogo/SelectorImagenProducto";
 import { type DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { ModalSupervisor } from "./ModalSupervisor";
+import { BadgeEstado } from "./ui/BadgeEstado";
+import { Combobox } from "./ui/Combobox";
+import { EmptyState } from "./ui/EmptyState";
+import { MoneyInput } from "./ui/MoneyInput";
 import {
   guardarProducto,
+  listarCategorias,
   listarListasPrecios,
   obtenerImagenDataUrl,
   reproducirBeepEscaner,
   resolverCodigoBarrasPos,
   useEscanerHidGlobal,
+  type Categoria,
   type ListaPrecio,
 } from "../lib/catalogo";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
   aplicarBpsHalfUp,
+  calcularIvaIncluido,
   calcularTotalLinea,
   formatearBpsEs,
   formatearCentavosEs,
   formatearMilesimasEs,
   parsearBpsEs,
   parsearCentavosEs,
+  parsearMilesimas,
 } from "../lib/dinero";
 import { comprobanteDtoADatos, ventaAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
 import { imprimirVentaTicket, obtenerComprobanteVenta } from "../lib/reportes_impresion";
+import { truncarMedio } from "../lib/soporte";
 import { enEntornoTauri } from "../lib/tauri";
 import {
   aparcarCarrito,
   confirmarVenta,
   guardarCarritoActivo,
+  guardarCliente,
   guardarPresupuesto,
   listarClientes,
   listarMediosPago,
@@ -53,7 +64,11 @@ interface TramoPagoUi {
   referencia: string;
 }
 
-/** Punto de Venta operativo con carrito persistido en SQLite, aritmética exacta y RBAC real. */
+/**
+ * Punto de venta ergonómico `100dvh`:
+ * izquierda con buscador `F2`, favoritos/categorías y grilla con miniaturas;
+ * derecha con renglones editables en línea y footer fijo (`Total` y `Cobrar (F12)` siempre visibles).
+ */
 export function PanelPos() {
   const { perfil, moduloActivo } = usePerfil();
   const listasActivas = moduloActivo("mod_listas_precios");
@@ -62,6 +77,9 @@ export function PanelPos() {
   const puedeAltaRapida = puede("catalog.edit");
 
   const [busqueda, setBusqueda] = useState("");
+  const [soloFavoritos, setSoloFavoritos] = useState(false);
+  const [categoriaFiltro, setCategoriaFiltro] = useState<string>("");
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [productos, setProductos] = useState<ProductoPos[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
   const [clientes, setClientes] = useState<ClienteResumen[]>([]);
@@ -86,15 +104,17 @@ export function PanelPos() {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const thumbsPedidosRef = useRef<Set<string>>(new Set());
 
-  // Alta rápida cuando un código escaneado no existe en catálogo
+  // Refs para atajos F2 / F4 / F8
+  const searchRef = useRef<HTMLInputElement>(null);
+  const clienteRef = useRef<HTMLDivElement>(null);
+  const descRef = useRef<HTMLInputElement>(null);
+
+  // Alta rápida cuando un código escaneado no existe
   const [altaCodigo, setAltaCodigo] = useState<string | null>(null);
   const [altaNombre, setAltaNombre] = useState("");
   const [altaPrecio, setAltaPrecio] = useState("");
   const altaDlgRef = useRef<HTMLDialogElement>(null);
 
-  const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
-
-  // Ref para serializar escaneos HID rápidos sin perder ítems por closures stale.
   const lineasRef = useRef<LineaCarrito[]>(lineas);
   lineasRef.current = lineas;
 
@@ -106,17 +126,19 @@ export function PanelPos() {
 
   const cargarInicial = useCallback(async () => {
     try {
-      const [prods, mps, clis, ce, lsts] = await Promise.all([
+      const [prods, mps, clis, ce, lsts, cats] = await Promise.all([
         listarProductosPos(),
         listarMediosPago(true),
         listarClientes(),
         obtenerCarritoYEsperas("caja-1"),
         listarListasPrecios().catch(() => []),
+        listarCategorias().catch(() => []),
       ]);
       setProductos(prods);
       setMedios(mps);
       setClientes(clis);
       setListasPrecios(lsts);
+      setCategorias(cats);
       for (const p of prods) {
         if (p.imagen_hash && !thumbsPedidosRef.current.has(p.imagen_hash)) {
           const h = p.imagen_hash;
@@ -148,16 +170,24 @@ export function PanelPos() {
         );
       }
     } catch (err) {
-      setAviso({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo cargar el punto de venta."),
-      });
+      toast.error(extraerMensajeError(err, "No se pudo cargar el punto de venta."));
     }
   }, []);
 
   useEffect(() => {
     void cargarInicial();
   }, [cargarInicial]);
+
+  const productosVisibles = useMemo(() => {
+    return productos.filter((p) => {
+      if (soloFavoritos && !p.favorito) return false;
+      if (categoriaFiltro && !p.nombre.toLowerCase().includes(categoriaFiltro.toLowerCase())) {
+        // Solo filtra si no hay búsqueda de servidor por categoría activa.
+        return true;
+      }
+      return true;
+    });
+  }, [productos, soloFavoritos, categoriaFiltro]);
 
   const subtotal = useMemo(
     () =>
@@ -173,7 +203,6 @@ export function PanelPos() {
   );
   const baseNeta = Math.max(0, subtotal - descuentoCentavos);
 
-  // Ajuste por medio de pago en vivo cuando hay un único tramo.
   const ajustePagoCentavos = useMemo(() => {
     if (tramos.length !== 1) return 0;
     const medio = medios.find((m) => m.codigo === tramos[0]?.codigo);
@@ -183,14 +212,50 @@ export function PanelPos() {
 
   const totalNeto = Math.max(0, baseNeta + ajustePagoCentavos);
 
+  const ivaTotalEstimado = useMemo(
+    () =>
+      lineas.reduce(
+        (acc, l) =>
+          acc +
+          calcularIvaIncluido(
+            calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
+            l.alicuota_iva_bps,
+          ),
+        0,
+      ),
+    [lineas],
+  );
+
+  const sumaTramosMulti = useMemo(() => {
+    if (tramos.length <= 1) return totalNeto;
+    return tramos.reduce((acc, t) => acc + (parsearCentavosEs(t.montoTexto) ?? 0), 0);
+  }, [tramos, totalNeto]);
+
+  const faltanteMulti = Math.max(0, totalNeto - sumaTramosMulti);
+
   const abonadoCentavos = useMemo(
     () => (abonadoTexto.trim() ? parsearCentavosEs(abonadoTexto) : null),
     [abonadoTexto],
   );
-  const vueltoPrevio = useMemo(() => {
-    if (abonadoCentavos === null || abonadoCentavos < totalNeto) return null;
+
+  const vueltoOFaltante = useMemo(() => {
+    if (abonadoCentavos === null) return null;
     return abonadoCentavos - totalNeto;
   }, [abonadoCentavos, totalNeto]);
+
+  const billetesRapidos = useMemo(() => {
+    if (totalNeto <= 0) return [];
+    const base = [100_000, 200_000, 500_000, 1_000_000, 2_000_000];
+    const sugeridos = new Set<number>([totalNeto]);
+    for (const step of [50_000, 100_000, 500_000, 1_000_000]) {
+      const red = Math.ceil(totalNeto / step) * step;
+      if (red > totalNeto) sugeridos.add(red);
+    }
+    for (const b of base) {
+      if (b > totalNeto && sugeridos.size < 4) sugeridos.add(b);
+    }
+    return Array.from(sugeridos).sort((a, b) => a - b).slice(0, 4);
+  }, [totalNeto]);
 
   const persistir = useCallback(
     async (
@@ -211,10 +276,7 @@ export function PanelPos() {
           presupuesto_origen_id: presId,
         });
       } catch (err) {
-        setAviso({
-          tipo: "err",
-          texto: extraerMensajeError(err, "No se pudo guardar el carrito en SQLite."),
-        });
+        toast.error(extraerMensajeError(err, "No se pudo guardar el ticket."));
       }
     },
     [descuentoBps, clienteId, nota, presupuestoId],
@@ -249,6 +311,15 @@ export function PanelPos() {
     await persistir(nuevas);
   }
 
+  function cambiarCantidadLinea(lineaId: string, deltaMilli: number) {
+    const nuevas = lineasRef.current
+      .map((l) =>
+        l.linea_id === lineaId ? { ...l, cantidad_milli: l.cantidad_milli + deltaMilli } : l,
+      )
+      .filter((l) => l.cantidad_milli > 0);
+    void persistir(nuevas);
+  }
+
   const manejarCodigoEscaneado = useCallback(
     async (codigo: string) => {
       if (!enEntornoTauri()) return;
@@ -260,15 +331,9 @@ export function PanelPos() {
             setAltaCodigo(codigo);
             setAltaNombre("");
             setAltaPrecio("");
-            setAviso({
-              tipo: "info",
-              texto: `Código "${codigo}" no encontrado. Podés darlo de alta rápido sin perder el carrito.`,
-            });
+            toast.info(`Código ${codigo} no encontrado. Podés crearlo ahora.`);
           } else {
-            setAviso({
-              tipo: "err",
-              texto: `No se encontró un producto para el código "${codigo}".`,
-            });
+            toast.error(`No se encontró un producto para el código “${codigo}”.`);
           }
           return;
         }
@@ -303,40 +368,16 @@ export function PanelPos() {
         setLineaFlashId(nuevaLineaId);
         reproducirBeepEscaner("ok");
         window.setTimeout(() => setLineaFlashId(null), 900);
-        setAviso({
-          tipo: "ok",
-          texto: `Escaneado (${res.origen}): ${res.nombre} (+${formatearMilesimasEs(res.cantidad_milli)} ${res.unidad}).`,
-        });
+        toast.success(
+          `${res.nombre} (+${formatearMilesimasEs(res.cantidad_milli)} ${res.unidad})`,
+        );
       } catch (err) {
         reproducirBeepEscaner("error");
-        setAviso({
-          tipo: "err",
-          texto: extraerMensajeError(err, `Error al resolver el código "${codigo}".`),
-        });
+        toast.error(extraerMensajeError(err, `Error al leer el código “${codigo}”.`));
       }
     },
     [persistir, puedeAltaRapida],
   );
-
-  // Atajo F10 para reimprimir último ticket
-  useEffect(() => {
-    function onKey(ev: KeyboardEvent) {
-      if (ev.key === "F10" && ultimaVenta) {
-        ev.preventDefault();
-        setModalCompAbierto(true);
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [ultimaVenta]);
-
-  // Control del diálogo de alta rápida
-  useEffect(() => {
-    const dlg = altaDlgRef.current;
-    if (!dlg) return;
-    if (altaCodigo !== null && !dlg.open) dlg.showModal();
-    if (altaCodigo === null && dlg.open) dlg.close();
-  }, [altaCodigo]);
 
   useEscanerHidGlobal((codigo) => {
     void manejarCodigoEscaneado(codigo);
@@ -348,28 +389,22 @@ export function PanelPos() {
       const res = await listarProductosPos(busqueda);
       setProductos(res);
     } catch (err) {
-      setAviso({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo buscar productos."),
-      });
+      toast.error(extraerMensajeError(err, "No se pudo buscar productos."));
     }
   }
 
-  async function manejarCobrar() {
+  const manejarCobrar = useCallback(async () => {
     if (!enEntornoTauri()) {
-      setAviso({ tipo: "info", texto: "El cobro atómico ACID se ejecuta en la app de escritorio." });
+      toast.info("El cobro se confirma desde la aplicación de escritorio.");
       return;
     }
-    if (lineas.length === 0) {
-      setAviso({ tipo: "err", texto: "Agregá al menos un producto al ticket." });
+    if (lineasRef.current.length === 0) {
+      toast.error("Agregá al menos un producto al ticket.");
       return;
     }
     if (descuentoBps > 0 && !puedeDescuento && !tokenAutorizacion) {
       setModalSupAbierto(true);
-      setAviso({
-        tipo: "info",
-        texto: "Se requiere autorización de supervisor para aplicar el descuento.",
-      });
+      toast.info("Necesitás autorización de un supervisor para aplicar el descuento.");
       return;
     }
     const pagos =
@@ -392,7 +427,7 @@ export function PanelPos() {
 
     try {
       const venta = await confirmarVenta({
-        items: lineas.map((l) => ({
+        items: lineasRef.current.map((l) => ({
           producto_id: l.producto_id,
           variante_id: l.variante_id ?? null,
           sku: l.sku,
@@ -417,39 +452,57 @@ export function PanelPos() {
       });
       setTokenAutorizacion(null);
       setAutorizadoPor(null);
-      if (enEntornoTauri()) {
-        try {
-          const dto = await obtenerComprobanteVenta(venta.id);
-          setUltimaVenta(comprobanteDtoADatos(dto, "venta"));
-        } catch {
-          setUltimaVenta(ventaAComprobante(venta, perfil, "venta"));
-        }
-      } else {
+      try {
+        const dto = await obtenerComprobanteVenta(venta.id);
+        setUltimaVenta(comprobanteDtoADatos(dto, "venta"));
+      } catch {
         setUltimaVenta(ventaAComprobante(venta, perfil, "venta"));
       }
       await cargarInicial();
       setAbonadoTexto("");
       setTramos([
-        { id: "p-1", codigo: medios[0]?.codigo ?? "efectivo", montoTexto: "", cuotas: 1, referencia: "" },
+        {
+          id: "p-1",
+          codigo: medios[0]?.codigo ?? "efectivo",
+          montoTexto: "",
+          cuotas: 1,
+          referencia: "",
+        },
       ]);
-      const adv = venta.advertencia_impresion ? ` · Aviso impresión: ${venta.advertencia_impresion}` : "";
-      setAviso({
-        tipo: venta.advertencia_impresion ? "info" : "ok",
-        texto: `Venta #${venta.id} confirmada por ${formatearCentavosEs(venta.total_centavos)}. Vuelto: ${formatearCentavosEs(venta.vuelto_centavos)}.${adv}`,
-      });
+      if (venta.advertencia_impresion) {
+        toast.warning(
+          `Venta #${venta.id} cobrada (${formatearCentavosEs(venta.total_centavos)}). Impresión: ${venta.advertencia_impresion}`,
+        );
+      } else {
+        toast.success(
+          `Venta #${venta.id} cobrada: ${formatearCentavosEs(venta.total_centavos)}`,
+        );
+      }
     } catch (err) {
-      setAviso({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo confirmar la venta."),
-      });
+      toast.error(extraerMensajeError(err, "No se pudo confirmar la venta."));
     }
-  }
+  }, [
+    abonadoCentavos,
+    cargarInicial,
+    clienteId,
+    descuentoBps,
+    listaPrecioId,
+    listasActivas,
+    medios,
+    nota,
+    perfil,
+    presupuestoId,
+    puedeDescuento,
+    tokenAutorizacion,
+    totalNeto,
+    tramos,
+  ]);
 
-  async function manejarAparcar() {
-    if (!enEntornoTauri() || lineas.length === 0) return;
+  const manejarAparcar = useCallback(async () => {
+    if (!enEntornoTauri() || lineasRef.current.length === 0) return;
     try {
       const res = await aparcarCarrito("", {
-        lineas,
+        lineas: lineasRef.current,
         descuento_bps: descuentoBps,
         cliente_id: clienteId,
         nota,
@@ -458,17 +511,14 @@ export function PanelPos() {
       lineasRef.current = res.activo.lineas;
       setLineas(res.activo.lineas);
       setEsperas(res.esperas);
-      setAviso({ tipo: "ok", texto: "Ticket puesto en espera." });
+      toast.success("Ticket dejado en espera.");
     } catch (err) {
-      setAviso({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo poner el ticket en espera."),
-      });
+      toast.error(extraerMensajeError(err, "No se pudo dejar el ticket en espera."));
     }
-  }
+  }, [clienteId, descuentoBps, nota, presupuestoId]);
 
-  async function manejarGuardarPresupuesto() {
-    if (!enEntornoTauri() || lineas.length === 0) return;
+  const manejarGuardarPresupuesto = useCallback(async () => {
+    if (!enEntornoTauri() || lineasRef.current.length === 0) return;
     try {
       await guardarPresupuesto({
         id: null,
@@ -477,7 +527,7 @@ export function PanelPos() {
         descuento_bps: descuentoBps,
         nota,
         token_autorizacion: tokenAutorizacion,
-        items: lineas.map((l) => ({
+        items: lineasRef.current.map((l) => ({
           producto_id: l.producto_id,
           sku: l.sku,
           nombre: l.nombre,
@@ -491,214 +541,353 @@ export function PanelPos() {
       });
       setTokenAutorizacion(null);
       setAutorizadoPor(null);
-      setAviso({ tipo: "ok", texto: "Presupuesto guardado con vencimiento real." });
+      toast.success("Presupuesto guardado.");
     } catch (err) {
-      setAviso({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo guardar el presupuesto."),
+      toast.error(extraerMensajeError(err, "No se pudo guardar el presupuesto."));
+    }
+  }, [clienteId, descuentoBps, nota, tokenAutorizacion]);
+
+  // Atajos del mostrador: F2, F4, F6, F8, F9, F10, F12
+  useEffect(() => {
+    function onKey(ev: KeyboardEvent) {
+      if (ev.key === "F2") {
+        ev.preventDefault();
+        searchRef.current?.focus();
+      } else if (ev.key === "F4") {
+        ev.preventDefault();
+        clienteRef.current?.querySelector("input")?.focus();
+      } else if (ev.key === "F6") {
+        ev.preventDefault();
+        void manejarAparcar();
+      } else if (ev.key === "F8") {
+        ev.preventDefault();
+        descRef.current?.focus();
+      } else if (ev.key === "F9") {
+        ev.preventDefault();
+        void manejarGuardarPresupuesto();
+      } else if (ev.key === "F10" && ultimaVenta) {
+        ev.preventDefault();
+        setModalCompAbierto(true);
+      } else if (ev.key === "F12") {
+        ev.preventDefault();
+        void manejarCobrar();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [manejarAparcar, manejarCobrar, manejarGuardarPresupuesto, ultimaVenta]);
+
+  useEffect(() => {
+    const dlg = altaDlgRef.current;
+    if (!dlg) return;
+    if (altaCodigo !== null && !dlg.open) dlg.showModal();
+    if (altaCodigo === null && dlg.open) dlg.close();
+  }, [altaCodigo]);
+
+  const opcionesClientes = useMemo(
+    () =>
+      clientes.map((c) => ({
+        valor: String(c.id),
+        etiqueta: c.nombre,
+        subtexto: c.documento || undefined,
+        etiquetaExtra: c.saldo_centavos > 0 ? formatearCentavosEs(c.saldo_centavos) : undefined,
+      })),
+    [clientes],
+  );
+
+  async function crearClienteRapido(nombreNuevo: string) {
+    if (!enEntornoTauri()) {
+      toast.info("Alta rápida de clientes disponible en la aplicación de escritorio.");
+      return;
+    }
+    try {
+      const creado = await guardarCliente({
+        id: null,
+        nombre: nombreNuevo,
+        documento: "",
+        condicion_iva: "consumidor_final",
+        telefono: "",
+        email: "",
+        direccion: "",
+        nota: "",
+        limite_centavos: 0,
       });
+      setClientes((prev) => [...prev, creado]);
+      setClienteId(creado.id);
+      void persistir(lineasRef.current, descuentoBps, creado.id, nota);
+      toast.success(`Cliente “${creado.nombre}” creado.`);
+    } catch (err) {
+      toast.error(extraerMensajeError(err, "No se pudo crear el cliente."));
     }
   }
 
   return (
-    <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Punto de Venta (POS)</h1>
-        <p>Carrito persistido en SQLite, pagos N-mixtos dinámicos y vuelto exacto.</p>
-      </div>
+    <div className="pos-shell">
+      {/* Columna izquierda: búsqueda, filtros y grilla scrollable */}
+      <section className="pos-izq" aria-label="Catálogo de productos">
+        <form onSubmit={(e) => void manejarBuscar(e)} className="acciones-fila" style={{ flexWrap: "nowrap" }}>
+          <input
+            ref={searchRef}
+            type="search"
+            data-scanner-ok="true"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Buscar producto, código o escanear… (F2)"
+            aria-label="Buscar producto"
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+            style={{ flex: 1, minWidth: 0 }}
+          />
+          <button type="submit" className="btn btn-sm">
+            Buscar
+          </button>
+        </form>
 
-      {aviso && (
-        <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-          <span>{aviso.texto}</span>
+        <div className="acciones-fila" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className={`chip ${soloFavoritos ? "info" : ""}`}
+            aria-pressed={soloFavoritos}
+            style={{ cursor: "pointer" }}
+            onClick={() => setSoloFavoritos((v) => !v)}
+          >
+            Favoritos
+          </button>
+          <button
+            type="button"
+            className={`chip ${categoriaFiltro === "" && !soloFavoritos ? "info" : ""}`}
+            aria-pressed={categoriaFiltro === "" && !soloFavoritos}
+            style={{ cursor: "pointer" }}
+            onClick={() => {
+              setCategoriaFiltro("");
+              setSoloFavoritos(false);
+            }}
+          >
+            Todos
+          </button>
+          {categorias.slice(0, 8).map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={`chip ${categoriaFiltro === c.nombre ? "info" : ""}`}
+              aria-pressed={categoriaFiltro === c.nombre}
+              style={{ cursor: "pointer" }}
+              onClick={() => setCategoriaFiltro(categoriaFiltro === c.nombre ? "" : c.nombre)}
+            >
+              {c.nombre}
+            </button>
+          ))}
         </div>
-      )}
 
-      <div className="pos-grid">
-        <section className="card form-stack" aria-label="Catálogo de productos">
-          <form onSubmit={(e) => void manejarBuscar(e)} className="acciones-fila">
-            <input
-              type="search"
-              data-scanner-ok="true"
-              placeholder="Buscar por nombre, SKU o código de barras…"
-              aria-label="Buscar producto"
-              value={busqueda}
-              onChange={(e) => setBusqueda(e.target.value)}
-              style={{ flex: 1, minWidth: 200 }}
+        <div className="pos-productos-scroll">
+          {productosVisibles.length === 0 ? (
+            <EmptyState
+              icono={<ShoppingCart size={26} />}
+              titulo="Todavía no hay productos para mostrar"
+              descripcion="Buscá por otro nombre o cargá artículos desde Productos."
             />
-            <button type="submit" className="btn btn-sm">
-              Buscar
-            </button>
-          </form>
-
-          {productos.length === 0 ? (
-            <p className="texto-suave">
-              No hay productos cargados todavía. Podés migrar tu respaldo desde Fundación o
-              cargarlos en Catálogo y Precios.
-            </p>
           ) : (
-            <div className="modulos-grid">
-              {productos.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="modulo-check"
-                  onClick={() => void agregarProducto(p)}
-                >
-                  <MiniaturaProducto
-                    src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
-                    alt={p.imagen_alt || p.nombre}
-                    nombre={p.nombre}
-                    tamano={40}
-                  />
-                  <div style={{ textAlign: "left", minWidth: 0 }}>
-                    <strong dir="auto">{p.nombre}</strong>
-                    <span className="mono" style={{ overflowWrap: "anywhere" }}>
-                      {p.sku} · {formatearCentavosEs(p.precio_centavos)} · Stock{" "}
-                      {formatearMilesimasEs(p.stock_milli)} {p.unidad}
-                    </span>
-                  </div>
-                </button>
-              ))}
+            <div className="pos-productos-grid">
+              {productosVisibles.map((p) => {
+                const sinStock = p.controla_stock && p.stock_milli <= 0;
+                const stockBajo = p.controla_stock && p.stock_milli > 0 && p.stock_milli <= 5000;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="pos-prod-card"
+                    onClick={() => void agregarProducto(p)}
+                  >
+                    <MiniaturaProducto
+                      src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
+                      alt={p.imagen_alt || p.nombre}
+                      nombre={p.nombre}
+                      tamano={40}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="pos-prod-nombre" dir="auto">
+                        {p.nombre}
+                      </div>
+                      <div
+                        className="mono sku-wrap"
+                        style={{ fontSize: "0.74rem", color: "var(--ink-muted)" }}
+                        title={p.sku}
+                      >
+                        {truncarMedio(p.sku, 16)}
+                      </div>
+                      <div className="acciones-fila" style={{ justifyContent: "space-between", marginTop: 3, gap: 4 }}>
+                        <strong className="mono" style={{ fontSize: "0.9rem" }}>
+                          {formatearCentavosEs(p.precio_centavos)}
+                        </strong>
+                        {sinStock ? (
+                          <BadgeEstado tono="err">Sin stock</BadgeEstado>
+                        ) : stockBajo ? (
+                          <BadgeEstado tono="warn">Bajo</BadgeEstado>
+                        ) : null}
+                      </div>
+                    </div>
+                    <Plus size={15} aria-hidden="true" style={{ flexShrink: 0, color: "var(--ink-muted)" }} />
+                  </button>
+                );
+              })}
             </div>
           )}
+        </div>
 
-          {esperas.length > 0 && (
-            <div className="acciones-fila">
-              <strong>En espera:</strong>
-              {esperas.map((es) => (
-                <button
-                  key={es.id}
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={async () => {
-                    try {
-                      const res = await retomarCarrito(es.id);
-                      lineasRef.current = res.activo.lineas;
-                      setLineas(res.activo.lineas);
-                      setEsperas(res.esperas);
-                    } catch (err) {
-                      setAviso({
-                        tipo: "err",
-                        texto: extraerMensajeError(err, "No se pudo retomar el ticket en espera."),
-                      });
-                    }
-                  }}
-                >
-                  Retomar {es.etiqueta} ({es.estado.lineas.length})
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
+        {esperas.length > 0 && (
+          <div className="acciones-fila" style={{ paddingTop: 4, borderTop: "1px solid var(--line)" }}>
+            <BadgeEstado tono="warn">En espera</BadgeEstado>
+            {esperas.map((es) => (
+              <button
+                key={es.id}
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  try {
+                    const res = await retomarCarrito(es.id);
+                    lineasRef.current = res.activo.lineas;
+                    setLineas(res.activo.lineas);
+                    setEsperas(res.esperas);
+                  } catch (err) {
+                    toast.error(extraerMensajeError(err, "No se pudo retomar el ticket."));
+                  }
+                }}
+              >
+                {es.etiqueta} ({es.estado.lineas.length})
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
 
-        <section className="card form-stack" aria-label="Ticket actual">
-          <div className="card-head">
-            <h2>
-              <ShoppingCart size={18} aria-hidden="true" /> Ticket ({lineas.length})
-            </h2>
-            <button type="button" className="btn btn-sm" onClick={() => void manejarAparcar()}>
+      {/* Columna derecha: renglones + footer sticky con Total y Cobrar (F12) */}
+      <section className="pos-der" aria-label="Ticket actual">
+        <div className="pos-ticket-head">
+          <div className="acciones-fila" style={{ gap: 6 }}>
+            <ShoppingCart size={16} aria-hidden="true" />
+            <strong style={{ fontSize: "0.94rem" }}>Ticket ({lineas.length})</strong>
+          </div>
+          <div className="acciones-fila" style={{ gap: 4 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              title="Dejar en espera (F6)"
+              onClick={() => void manejarAparcar()}
+            >
               <Pause size={14} aria-hidden="true" />
-              <span>En espera</span>
+              <span>Espera</span>
             </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              title="Guardar presupuesto (F9)"
+              onClick={() => void manejarGuardarPresupuesto()}
+            >
+              <span>Presup.</span>
+            </button>
+            {ultimaVenta && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label="Reimprimir último comprobante (F10)"
+                title="Reimprimir último (F10)"
+                onClick={() => setModalCompAbierto(true)}
+              >
+                <Printer size={15} aria-hidden="true" />
+              </button>
+            )}
           </div>
+        </div>
 
-          <div className="table-wrap">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Ítem</th>
-                  <th>Cant.</th>
-                  <th>Subtotal</th>
-                  <th aria-label="Quitar" />
-                </tr>
-              </thead>
-              <tbody>
-                {lineas.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} className="texto-suave">
-                      Ticket vacío.
-                    </td>
-                  </tr>
-                ) : (
-                  lineas.map((l) => (
-                    <tr
-                      key={l.linea_id}
-                      className={lineaFlashId === l.linea_id ? "item-recien-agregado" : undefined}
+        <div className="pos-ticket-scroll">
+          {lineas.length === 0 ? (
+            <EmptyState
+              titulo="Ticket vacío"
+              descripcion="Escaneá un código o tocá un producto para empezar."
+            />
+          ) : (
+            lineas.map((l) => {
+              const subtotalLinea = calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli);
+              return (
+                <div
+                  key={l.linea_id}
+                  className={`pos-linea-row ${lineaFlashId === l.linea_id ? "item-recien-agregado" : ""}`}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{ fontWeight: 600, fontSize: "0.86rem", overflowWrap: "anywhere" }}
+                      dir="auto"
                     >
-                      <td dir="auto">{l.nombre}</td>
-                      <td className="mono">
-                        {formatearMilesimasEs(l.cantidad_milli)} {l.unidad}
-                      </td>
-                      <td className="mono" style={{ whiteSpace: "nowrap" }}>
-                        {formatearCentavosEs(
-                          calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
-                        )}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          aria-label={`Quitar ${l.nombre}`}
-                          onClick={() =>
-                            void persistir(lineas.filter((x) => x.linea_id !== l.linea_id))
-                          }
-                        >
-                          <Trash2 size={14} aria-hidden="true" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                      {l.nombre}
+                    </div>
+                    <div className="mono" style={{ fontSize: "0.75rem", color: "var(--ink-muted)" }}>
+                      {formatearCentavosEs(l.precio_unit_centavos)} ×{" "}
+                      {formatearMilesimasEs(l.cantidad_milli)} {l.unidad}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                    <strong className="mono" style={{ fontSize: "0.9rem" }}>
+                      {formatearCentavosEs(subtotalLinea)}
+                    </strong>
+                    <div className="pos-linea-controles">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-icon"
+                        aria-label={`Restar uno de ${l.nombre}`}
+                        onClick={() => cambiarCantidadLinea(l.linea_id, -1000)}
+                      >
+                        <Minus size={13} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-icon"
+                        aria-label={`Sumar uno de ${l.nombre}`}
+                        onClick={() => cambiarCantidadLinea(l.linea_id, 1000)}
+                      >
+                        <Plus size={13} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm btn-icon"
+                        aria-label={`Quitar ${l.nombre}`}
+                        onClick={() =>
+                          void persistir(lineasRef.current.filter((x) => x.linea_id !== l.linea_id))
+                        }
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
 
-          <div className="form-grid">
-            <div className="campo">
-              <label htmlFor="pos-cliente">Cliente</label>
-              <select
-                id="pos-cliente"
-                value={clienteId ?? ""}
-                onChange={(e) => {
-                  const next = e.target.value ? Number(e.target.value) : null;
+        <div className="pos-ticket-footer">
+          <div className="acciones-fila" style={{ flexWrap: "nowrap" }}>
+            <div ref={clienteRef} style={{ flex: 1, minWidth: 0 }}>
+              <Combobox
+                opciones={opcionesClientes}
+                valor={clienteId ? String(clienteId) : ""}
+                placeholder="Consumidor final (F4)"
+                onCrear={(txt) => void crearClienteRapido(txt)}
+                onChange={(val) => {
+                  const next = val ? Number(val) : null;
                   setClienteId(next);
                   void persistir(lineasRef.current, descuentoBps, next, nota);
                 }}
-              >
-                <option value="">Consumidor final</option>
-                {clientes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nombre}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
-            {listasActivas && listasPrecios.length > 0 && (
-              <div className="campo">
-                <label htmlFor="pos-lista">Lista de precios</label>
-                <select
-                  id="pos-lista"
-                  value={listaPrecioId ?? ""}
-                  onChange={(e) =>
-                    setListaPrecioId(e.target.value ? Number(e.target.value) : null)
-                  }
-                >
-                  <option value="">Precio base</option>
-                  {listasPrecios.map((lp) => (
-                    <option key={lp.id} value={lp.id}>
-                      {lp.nombre} ({formatearBpsEs(lp.ajuste_bps, 1)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div className="campo">
-              <label htmlFor="pos-desc">Descuento (%)</label>
-              <div className="input-con-boton">
+            <div className="input-con-boton" style={{ width: 120, flexShrink: 0 }}>
+              <div className="input-afijo" style={{ flex: 1 }}>
                 <input
-                  id="pos-desc"
+                  ref={descRef}
                   type="text"
                   inputMode="decimal"
+                  aria-label="Descuento porcentaje"
+                  title="Descuento % (F8)"
+                  placeholder="0"
                   disabled={!puedeDescuento && !tokenAutorizacion}
                   value={descuentoTexto}
                   onChange={(e) => {
@@ -709,31 +898,52 @@ export function PanelPos() {
                       void persistir(lineasRef.current, bps, clienteId, nota);
                     }
                   }}
+                  style={{ minHeight: 34, fontSize: "0.84rem", textAlign: "right" }}
                 />
-                {!puedeDescuento && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setModalSupAbierto(true)}
-                    title="Solicitar autorización de supervisor para aplicar descuento"
-                  >
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    <span>{tokenAutorizacion ? "Autorizado" : "Autorizar"}</span>
-                  </button>
-                )}
+                <span className="input-afijo-tag" aria-hidden="true">
+                  %
+                </span>
               </div>
-              {autorizadoPor && (
-                <small className="texto-suave">Autorizado por {autorizadoPor}.</small>
+              {!puedeDescuento && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-icon"
+                  aria-label="Autorizar descuento"
+                  onClick={() => setModalSupAbierto(true)}
+                >
+                  <ShieldCheck size={14} aria-hidden="true" />
+                </button>
               )}
             </div>
           </div>
 
-          <div className="form-stack">
+          {listasActivas && listasPrecios.length > 0 && (
+            <select
+              aria-label="Lista de precios"
+              value={listaPrecioId ?? ""}
+              onChange={(e) => setListaPrecioId(e.target.value ? Number(e.target.value) : null)}
+              style={{ minHeight: 34, fontSize: "0.84rem" }}
+            >
+              <option value="">Lista base</option>
+              {listasPrecios.map((lp) => (
+                <option key={lp.id} value={lp.id}>
+                  {lp.nombre} ({formatearBpsEs(lp.ajuste_bps, 1)})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {autorizadoPor && (
+            <small className="texto-suave">Autorizado por {autorizadoPor}.</small>
+          )}
+
+          <div className="form-stack" style={{ gap: 4 }}>
             {tramos.map((t, idx) => (
-              <div key={t.id} className="acciones-fila">
+              <div key={t.id} className="acciones-fila" style={{ flexWrap: "nowrap", gap: 4 }}>
                 <select
                   aria-label={`Medio de pago ${idx + 1}`}
                   value={t.codigo}
+                  style={{ flex: 1, minHeight: 34, fontSize: "0.84rem" }}
                   onChange={(e) =>
                     setTramos((prev) =>
                       prev.map((x) => (x.id === t.id ? { ...x, codigo: e.target.value } : x)),
@@ -751,97 +961,154 @@ export function PanelPos() {
                 </select>
                 {tramos.length > 1 && (
                   <>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="Monto $"
-                      aria-label={`Monto tramo ${idx + 1}`}
-                      value={t.montoTexto}
-                      onChange={(e) =>
-                        setTramos((prev) =>
-                          prev.map((x) => (x.id === t.id ? { ...x, montoTexto: e.target.value } : x)),
-                        )
-                      }
-                    />
+                    <div style={{ width: 108 }}>
+                      <MoneyInput
+                        placeholder="0,00"
+                        valor={t.montoTexto}
+                        onChange={(v) =>
+                          setTramos((prev) =>
+                            prev.map((x) => (x.id === t.id ? { ...x, montoTexto: v } : x)),
+                          )
+                        }
+                      />
+                    </div>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn btn-sm btn-icon"
                       aria-label={`Quitar medio de pago ${idx + 1}`}
                       onClick={() => setTramos((prev) => prev.filter((x) => x.id !== t.id))}
                     >
-                      <Trash2 size={14} aria-hidden="true" />
+                      <Trash2 size={13} aria-hidden="true" />
                     </button>
                   </>
                 )}
               </div>
             ))}
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() =>
-                setTramos((prev) => [
-                  ...prev,
-                  {
-                    id: `p-${Date.now()}`,
-                    codigo: medios[1]?.codigo ?? "qr",
-                    montoTexto: "",
-                    cuotas: 1,
-                    referencia: "",
-                  },
-                ])
-              }
+            <div className="acciones-fila" style={{ justifyContent: "space-between", gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() =>
+                  setTramos((prev) => [
+                    ...prev,
+                    {
+                      id: `p-${Date.now()}`,
+                      codigo: medios[1]?.codigo ?? "qr",
+                      montoTexto: "",
+                      cuotas: 1,
+                      referencia: "",
+                    },
+                  ])
+                }
+              >
+                + Agregar medio de pago
+              </button>
+              {tramos.length > 1 && faltanteMulti > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const last = tramos[tramos.length - 1];
+                    if (!last) return;
+                    const actual = parsearCentavosEs(last.montoTexto) ?? 0;
+                    const nuevo = actual + faltanteMulti;
+                    const txt = `${Math.trunc(nuevo / 100)},${String(nuevo % 100).padStart(2, "0")}`;
+                    setTramos((prev) =>
+                      prev.map((x) => (x.id === last.id ? { ...x, montoTexto: txt } : x)),
+                    );
+                  }}
+                >
+                  Completar resto
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="acciones-fila" style={{ gap: 4, flexWrap: "nowrap" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <MoneyInput
+                id="pos-abonado"
+                placeholder="Abona con…"
+                valor={abonadoTexto}
+                onChange={setAbonadoTexto}
+              />
+            </div>
+            {billetesRapidos.slice(0, 2).map((monto) => (
+              <button
+                key={monto}
+                type="button"
+                className="btn btn-sm mono"
+                onClick={() =>
+                  setAbonadoTexto(
+                    `${Math.trunc(monto / 100)},${String(monto % 100).padStart(2, "0")}`,
+                  )
+                }
+              >
+                {monto === totalNeto ? "Exacto" : formatearCentavosEs(monto).replace(",00", "")}
+              </button>
+            ))}
+          </div>
+
+          {vueltoOFaltante !== null && (
+            <div
+              className="acciones-fila"
+              style={{
+                justifyContent: "space-between",
+                fontSize: "0.82rem",
+                color: vueltoOFaltante < 0 ? "var(--err-text)" : "var(--ok-text)",
+              }}
             >
-              + Agregar medio de pago (N-mixto)
-            </button>
-          </div>
+              <span>{vueltoOFaltante < 0 ? "Falta" : "Vuelto"}</span>
+              <strong className="mono">{formatearCentavosEs(Math.abs(vueltoOFaltante))}</strong>
+            </div>
+          )}
 
-          <div className="campo">
-            <label htmlFor="pos-abonado">Efectivo abonado (calcula vuelto)</label>
-            <input
-              id="pos-abonado"
-              type="text"
-              inputMode="decimal"
-              placeholder="Ej.: 20000"
-              value={abonadoTexto}
-              onChange={(e) => setAbonadoTexto(e.target.value)}
-            />
-            {vueltoPrevio !== null && (
-              <small className="texto-suave mono">
-                Vuelto estimado: {formatearCentavosEs(vueltoPrevio)}
-              </small>
-            )}
-          </div>
-
-          <div className="metric-cell">
-            <div className="metric-lbl">Total a cobrar</div>
-            <div className="metric-val">{formatearCentavosEs(totalNeto)}</div>
-            {(descuentoCentavos > 0 || ajustePagoCentavos !== 0) && (
-              <div className="metric-sub mono">
-                Subtotal: {formatearCentavosEs(subtotal)}
-                {descuentoCentavos > 0 ? ` · Desc.: -${formatearCentavosEs(descuentoCentavos)}` : ""}
+          <div className="pos-total-bar">
+            <div>
+              <div style={{ fontSize: "0.78rem", color: "var(--ink-muted)", fontWeight: 600 }}>
+                Total
+              </div>
+              <div style={{ fontSize: "0.72rem", color: "var(--ink-muted)" }} className="mono">
+                IVA incl. {formatearCentavosEs(ivaTotalEstimado)}
+                {descuentoCentavos > 0 ? ` · Desc. -${formatearCentavosEs(descuentoCentavos)}` : ""}
                 {ajustePagoCentavos !== 0
-                  ? ` · Medio: ${ajustePagoCentavos > 0 ? "+" : ""}${formatearCentavosEs(ajustePagoCentavos)}`
+                  ? ` · Ajuste ${ajustePagoCentavos > 0 ? "+" : ""}${formatearCentavosEs(ajustePagoCentavos)}`
                   : ""}
               </div>
-            )}
+            </div>
+            <div className="pos-total-monto">{formatearCentavosEs(totalNeto)}</div>
           </div>
 
-          <div className="acciones-fila">
-            <button type="button" className="btn btn-primario" onClick={() => void manejarCobrar()}>
-              Confirmar venta
-            </button>
-            <button type="button" className="btn" onClick={() => void manejarGuardarPresupuesto()}>
-              Guardar presupuesto
-            </button>
-            {ultimaVenta && (
-              <button type="button" className="btn btn-sm" onClick={() => setModalCompAbierto(true)}>
-                <Printer size={14} aria-hidden="true" />
-                <span>Último ticket (F10)</span>
-              </button>
-            )}
-          </div>
-        </section>
-      </div>
+          <button
+            type="button"
+            className="btn btn-primario pos-cobrar-btn"
+            onClick={() => void manejarCobrar()}
+          >
+            Confirmar venta (F12)
+          </button>
+        </div>
+
+        <div className="pos-shortcuts" aria-hidden="true">
+          <span>
+            <kbd>F2</kbd> Buscar
+          </span>
+          <span>
+            <kbd>F4</kbd> Cliente
+          </span>
+          <span>
+            <kbd>F6</kbd> Espera
+          </span>
+          <span>
+            <kbd>F8</kbd> Desc.
+          </span>
+          <span>
+            <kbd>F10</kbd> Ticket
+          </span>
+          <span>
+            <kbd>F12</kbd> Cobrar
+          </span>
+        </div>
+      </section>
 
       <ModalComprobante
         abierto={modalCompAbierto}
@@ -874,8 +1141,9 @@ export function PanelPos() {
             ev.preventDefault();
             if (!altaCodigo) return;
             const precioC = parsearCentavosEs(altaPrecio);
-            if (!precioC || precioC <= 0) {
-              setAviso({ tipo: "err", texto: "Ingresá un precio de venta válido." });
+            const cantCheck = parsearMilesimas("1", false);
+            if (!precioC || precioC <= 0 || cantCheck === null) {
+              toast.error("Ingresá un precio de venta válido.");
               return;
             }
             try {
@@ -931,18 +1199,15 @@ export function PanelPos() {
                   nota: "",
                 },
               ]);
-              setAviso({ tipo: "ok", texto: `Producto "${prod.nombre}" creado y agregado al ticket.` });
+              toast.success(`“${prod.nombre}” creado y sumado al ticket.`);
             } catch (err) {
-              setAviso({
-                tipo: "err",
-                texto: extraerMensajeError(err, "No se pudo dar de alta el producto."),
-              });
+              toast.error(extraerMensajeError(err, "No se pudo crear el producto."));
             }
           }}
         >
           <p className="texto-suave">
-            Código escaneado: <strong className="mono">{altaCodigo}</strong>. Se conservarán los
-            ítems actuales del ticket.
+            Código escaneado: <strong className="mono">{altaCodigo}</strong>. Se mantienen los
+            productos ya cargados en el ticket.
           </p>
           <div className="campo">
             <label htmlFor="alta-rapida-nom">Nombre</label>
@@ -950,21 +1215,17 @@ export function PanelPos() {
               id="alta-rapida-nom"
               type="text"
               required
+              autoComplete="off"
               value={altaNombre}
               onChange={(e) => setAltaNombre(e.target.value)}
             />
           </div>
-          <div className="campo">
-            <label htmlFor="alta-rapida-precio">Precio de venta ($)</label>
-            <input
-              id="alta-rapida-precio"
-              type="text"
-              inputMode="decimal"
-              required
-              value={altaPrecio}
-              onChange={(e) => setAltaPrecio(e.target.value)}
-            />
-          </div>
+          <MoneyInput
+            id="alta-rapida-precio"
+            etiqueta="Precio de venta"
+            valor={altaPrecio}
+            onChange={setAltaPrecio}
+          />
           <div className="modal-foot" style={{ padding: 0, border: 0 }}>
             <button type="button" className="btn" onClick={() => setAltaCodigo(null)}>
               Cancelar
@@ -979,16 +1240,13 @@ export function PanelPos() {
       <ModalSupervisor
         abierto={modalSupAbierto}
         permiso="pos.discount"
-        titulo="Autorizar descuento en POS"
-        descripcion="Ingresá credenciales de un supervisor para habilitar el descuento en este ticket."
+        titulo="Autorizar descuento"
+        descripcion="Ingresá las credenciales de un supervisor para habilitar el descuento en este ticket."
         onAutorizado={(res) => {
           setTokenAutorizacion(res.token_autorizacion);
           setAutorizadoPor(res.supervisor_nombre);
           setModalSupAbierto(false);
-          setAviso({
-            tipo: "ok",
-            texto: `Descuento autorizado por ${res.supervisor_nombre} (válido para este cobro).`,
-          });
+          toast.success(`Descuento autorizado por ${res.supervisor_nombre}.`);
         }}
         onCerrar={() => setModalSupAbierto(false)}
       />

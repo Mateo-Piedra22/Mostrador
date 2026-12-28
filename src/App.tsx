@@ -1,25 +1,23 @@
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   BarChart3,
-  Database,
+  ChevronLeft,
+  ChevronRight,
   FileText,
-  HardDriveDownload,
   Landmark,
-  LogOut,
-  Moon,
+  Menu,
   Printer,
   Receipt,
-  RefreshCw,
+  Search,
   Settings,
-  ShieldCheck,
   ShoppingCart,
-  Sun,
   Tag,
   Truck,
-  Upload,
   Users,
   Wallet,
 } from "lucide-react";
+import { Toaster, toast } from "sonner";
 import { BannerActualizacion } from "./componentes/BannerActualizacion";
 import { LogoMostrador } from "./componentes/LogoMostrador";
 import { PanelArcaCobros } from "./componentes/PanelArcaCobros";
@@ -32,106 +30,45 @@ import { PanelImpresionEtiquetas } from "./componentes/PanelImpresionEtiquetas";
 import { PanelPos } from "./componentes/PanelPos";
 import { PanelPresupuestos } from "./componentes/PanelPresupuestos";
 import { PanelReportes } from "./componentes/PanelReportes";
-import { PanelSeguridad } from "./componentes/PanelSeguridad";
 import { PanelVentas } from "./componentes/PanelVentas";
 import { PantallaLogin } from "./componentes/PantallaLogin";
+import { AsistenteInicial } from "./componentes/ui/AsistenteInicial";
+import { Drawer } from "./componentes/ui/Drawer";
+import { MenuUsuario } from "./componentes/ui/MenuUsuario";
+import { ModalAtajos } from "./componentes/ui/ModalAtajos";
 import { ModalReautenticacion } from "./componentes/ui/ModalReautenticacion";
-import "./estilos/impresion.css";
+import { PaletaComandos, type ItemNavPaleta } from "./componentes/ui/PaletaComandos";
 import { ProveedorPerfil, usePerfil } from "./lib/ContextoPerfil";
 import { ProveedorSesion } from "./lib/ContextoSesion";
-import { formatearCentavosEs, formatearEnteroEs } from "./lib/dinero";
-import { extraerMensajeError, registrarManejadorSesionInvalida } from "./lib/ipc";
+import { enEntornoTauri, extraerMensajeError, registrarManejadorSesionInvalida } from "./lib/ipc";
+import {
+  escribirVistaEnHash,
+  leerVistaDesdeHash,
+  TITULOS_VISTA,
+  type VistaApp,
+} from "./lib/navegacion";
 import {
   cerrarSesion,
   obtenerSesionActual,
-  tienePermiso,
   type ContextoSesion,
 } from "./lib/seguridad";
+import { obtenerAlertasOperativas, type AlertasOperativas } from "./lib/soporte";
 import {
-  actualizarModulosRubro,
-  crearRespaldoManual,
-  enEntornoTauri,
   instalarActualizacion,
-  migrarDesdeLegacyJson,
   obtenerEstadoSistema,
-  obtenerPresetRubro,
   verificarActualizacion,
   type EstadoActualizacion,
-  type EstadoSistema,
-  type ModulosRubro,
 } from "./lib/tauri";
 
-type VistaPrincipal =
-  | "pos"
-  | "ventas"
-  | "caja"
-  | "clientes"
-  | "presupuestos"
-  | "catalogo"
-  | "compras"
-  | "reportes"
-  | "impresion"
-  | "arca"
-  | "config"
-  | "seguridad"
-  | "fundacion";
+const CLAVE_SIDEBAR_COLAPSADA = "mostrador_sidebar_colapsada";
 
-const PERFILES_RUBRO = [
-  { id: "general", etiqueta: "General" },
-  { id: "kiosco", etiqueta: "Kiosco" },
-  { id: "almacen_fiambreria", etiqueta: "Almacén / Fiambrería" },
-  { id: "indumentaria", etiqueta: "Indumentaria" },
-  { id: "ferreteria", etiqueta: "Ferretería" },
-  { id: "dietetica_farmacia", etiqueta: "Dietética / Farmacia" },
-  { id: "electronica", etiqueta: "Electrónica" },
-] as const;
-
-const DEFINICION_MODULOS: Array<{
-  clave: keyof Omit<ModulosRubro, "rubro_activo">;
-  titulo: string;
-  detalle: string;
-}> = [
-  {
-    clave: "mod_variantes",
-    titulo: "Variantes y atributos",
-    detalle: "Talles, colores, medidas o atributos personalizados por artículo.",
-  },
-  {
-    clave: "mod_balanzas_ean13",
-    titulo: "Balanzas EAN-13 (20–29)",
-    detalle: "Lectura automática de etiquetas con peso o precio embebido.",
-  },
-  {
-    clave: "mod_lotes_vencimientos",
-    titulo: "Lotes y vencimientos",
-    detalle: "Control de fechas de vencimiento para alimentos y farmacia.",
-  },
-  {
-    clave: "mod_series_garantia",
-    titulo: "Series y garantías",
-    detalle: "Trazabilidad por número de serie e IMEI para electrónica.",
-  },
-  {
-    clave: "mod_listas_precios",
-    titulo: "Listas de precios",
-    detalle: "Minorista, mayorista y listas diferenciadas por cliente.",
-  },
-  {
-    clave: "mod_combos_promos",
-    titulo: "Combos y promociones",
-    detalle: "Packs que descuentan componentes y ofertas 2×1 / por volumen.",
-  },
-  {
-    clave: "mod_cuentas_corrientes",
-    titulo: "Cuentas corrientes",
-    detalle: "Fiado bidireccional, límites y señas para clientes y proveedores.",
-  },
-  {
-    clave: "mod_arca_fiscal",
-    titulo: "Facturación ARCA (Fase 10)",
-    detalle: "Hoy solo simulación local de homologación; emisión real en Fase 10.",
-  },
-];
+function leerSidebarColapsada(): boolean {
+  try {
+    return window.localStorage.getItem(CLAVE_SIDEBAR_COLAPSADA) === "1";
+  } catch {
+    return false;
+  }
+}
 
 export function App() {
   return (
@@ -141,31 +78,56 @@ export function App() {
   );
 }
 
+interface ItemNav {
+  vista: VistaApp;
+  etiqueta: string;
+  grupo: "Operar" | "Negocio" | "Gestión";
+  icono: typeof ShoppingCart;
+}
+
 function AppInterna() {
   const {
     perfil,
     temaEfectivo,
-    cambiarTema,
-    modulos: modulosCtx,
+    moduloActivo,
+    enVistaPrevia,
+    cargando: cargandoPerfil,
     actualizarModulosLocal,
     recargarPerfil,
   } = usePerfil();
-  const [vista, setVista] = useState<VistaPrincipal>("fundacion");
+
+  const [vista, setVista] = useState<VistaApp>(() => leerVistaDesdeHash());
+  const [sidebarColapsada, setSidebarColapsada] = useState<boolean>(() => leerSidebarColapsada());
+  const [drawerMovil, setDrawerMovil] = useState(false);
   const [sesion, setSesion] = useState<ContextoSesion | null>(null);
   const [requiereLogin, setRequiereLogin] = useState(false);
   const [reauthMotivo, setReauthMotivo] = useState<string | null>(null);
-  const [sistema, setSistema] = useState<EstadoSistema | null>(null);
-  const [modulos, setModulos] = useState<ModulosRubro | null>(null);
+  const [paletaAbierta, setPaletaAbierta] = useState(false);
+  const [atajosAbierto, setAtajosAbierto] = useState(false);
   const [actualizacion, setActualizacion] = useState<EstadoActualizacion | null>(null);
-  const [verificandoUpd, setVerificandoUpd] = useState(false);
   const [instalandoUpd, setInstalandoUpd] = useState(false);
-  const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(
-    null,
-  );
+  const [alertas, setAlertas] = useState<AlertasOperativas | null>(null);
+  const [onboardingOmitido, setOnboardingOmitido] = useState(false);
+
+  const irAVista = useCallback((next: VistaApp) => {
+    setVista(next);
+    escribirVistaEnHash(next);
+    setDrawerMovil(false);
+  }, []);
 
   useEffect(() => {
-    setModulos(modulosCtx);
-  }, [modulosCtx]);
+    const onHash = () => setVista(leerVistaDesdeHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CLAVE_SIDEBAR_COLAPSADA, sidebarColapsada ? "1" : "0");
+    } catch {
+      // Sin persistencia si el navegador restringe almacenamiento.
+    }
+  }, [sidebarColapsada]);
 
   useEffect(() => {
     registrarManejadorSesionInvalida((_codigo, msg) => {
@@ -176,6 +138,15 @@ function AppInterna() {
     };
   }, []);
 
+  const cargarAlertas = useCallback(async () => {
+    try {
+      const res = await obtenerAlertasOperativas();
+      setAlertas(res);
+    } catch {
+      setAlertas(null);
+    }
+  }, []);
+
   useEffect(() => {
     let activo = true;
     void obtenerSesionActual()
@@ -183,6 +154,7 @@ function AppInterna() {
         if (!activo) return;
         setSesion(ctx);
         setRequiereLogin(false);
+        void cargarAlertas();
       })
       .catch(() => {
         if (!activo) return;
@@ -193,42 +165,89 @@ function AppInterna() {
     void obtenerEstadoSistema()
       .then((estado) => {
         if (!activo) return;
-        setSistema(estado);
-        setModulos(estado.modulos);
+        actualizarModulosLocal(estado.modulos);
       })
-      .catch((err) => {
-        if (!activo) return;
-        setMensaje({
-          tipo: "err",
-          texto: extraerMensajeError(err, "No se pudo leer el estado de la base de datos SQLite."),
-        });
+      .catch(() => {
+        // El proveedor de perfil ya mantiene valores seguros.
       });
 
     return () => {
       activo = false;
     };
-  }, []);
+  }, [actualizarModulosLocal, cargarAlertas]);
 
-  async function refrescarEstado() {
-    try {
-      const estado = await obtenerEstadoSistema();
-      setSistema(estado);
-      setModulos(estado.modulos);
-      actualizarModulosLocal(estado.modulos);
-      await recargarPerfil();
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo actualizar el estado del sistema."),
+  // Atajos globales: Ctrl+K (paleta), Ctrl+L (bloquear), ? (ayuda)
+  useEffect(() => {
+    function onKeyDown(ev: KeyboardEvent) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        setPaletaAbierta((v) => !v);
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "l" && sesion?.seguridad_activa) {
+        ev.preventDefault();
+        setReauthMotivo("Pantalla bloqueada por el usuario.");
+        return;
+      }
+      const target = ev.target;
+      const esInput =
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (!esInput && ev.key === "?") {
+        ev.preventDefault();
+        setAtajosAbierto(true);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sesion?.seguridad_activa]);
+
+  const itemsNav = useMemo<ItemNav[]>(() => {
+    const lista: ItemNav[] = [
+      { vista: "pos", etiqueta: "Vender", grupo: "Operar", icono: ShoppingCart },
+      { vista: "ventas", etiqueta: "Ventas", grupo: "Operar", icono: Receipt },
+      { vista: "caja", etiqueta: "Caja", grupo: "Operar", icono: Wallet },
+    ];
+    if (moduloActivo("mod_cuentas_corrientes")) {
+      lista.push({ vista: "clientes", etiqueta: "Clientes", grupo: "Operar", icono: Users });
+    }
+    lista.push(
+      { vista: "presupuestos", etiqueta: "Presupuestos", grupo: "Operar", icono: FileText },
+      { vista: "productos", etiqueta: "Productos", grupo: "Negocio", icono: Tag },
+      { vista: "compras", etiqueta: "Compras", grupo: "Negocio", icono: Truck },
+      { vista: "reportes", etiqueta: "Reportes", grupo: "Negocio", icono: BarChart3 },
+      { vista: "etiquetas", etiqueta: "Etiquetas", grupo: "Gestión", icono: Printer },
+    );
+    if (moduloActivo("mod_arca_fiscal")) {
+      lista.push({
+        vista: "facturacion",
+        etiqueta: "Facturación",
+        grupo: "Gestión",
+        icono: Landmark,
       });
     }
-  }
+    lista.push({
+      vista: "configuracion",
+      etiqueta: "Configuración",
+      grupo: "Gestión",
+      icono: Settings,
+    });
+    return lista;
+  }, [moduloActivo]);
+
+  const rutasPaleta = useMemo<ItemNavPaleta[]>(
+    () => itemsNav.map((it) => ({ vista: it.vista, titulo: it.etiqueta, grupo: it.grupo })),
+    [itemsNav],
+  );
 
   async function manejarSalir() {
     try {
       await cerrarSesion();
     } catch {
-      // El token local ya fue eliminado en cerrarSesion().
+      // El token local ya se limpió.
     }
     setSesion(null);
     setReauthMotivo(null);
@@ -236,22 +255,16 @@ function AppInterna() {
   }
 
   async function manejarBuscarActualizacion() {
-    setVerificandoUpd(true);
-    setMensaje(null);
     try {
       const res = await verificarActualizacion();
       setActualizacion(res);
-      setMensaje({
-        tipo: res.disponible ? "info" : "ok",
-        texto: res.mensaje,
-      });
+      if (res.disponible) {
+        toast.info(res.mensaje || "Hay una actualización disponible.");
+      } else {
+        toast.success(res.mensaje || "Estás usando la versión más reciente.");
+      }
     } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "Error al verificar actualizaciones."),
-      });
-    } finally {
-      setVerificandoUpd(false);
+      toast.error(extraerMensajeError(err, "No se pudo verificar actualizaciones."));
     }
   }
 
@@ -260,331 +273,208 @@ function AppInterna() {
     try {
       await instalarActualizacion();
     } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo completar la instalación de la actualización."),
-      });
+      toast.error(extraerMensajeError(err, "No se pudo instalar la actualización."));
       setInstalandoUpd(false);
-    }
-  }
-
-  async function manejarPresetRubro(rubroId: string) {
-    try {
-      const preset = await obtenerPresetRubro(rubroId);
-      const guardado = await actualizarModulosRubro(preset);
-      setModulos(guardado);
-      actualizarModulosLocal(guardado);
-      setMensaje({
-        tipo: "ok",
-        texto: `Perfil multirubro aplicado: ${PERFILES_RUBRO.find((r) => r.id === rubroId)?.etiqueta ?? rubroId}.`,
-      });
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo aplicar el perfil de rubro."),
-      });
-    }
-  }
-
-  async function manejarToggleModulo(clave: keyof Omit<ModulosRubro, "rubro_activo">) {
-    if (!modulos) return;
-    const actualizado: ModulosRubro = { ...modulos, [clave]: !modulos[clave] };
-    try {
-      const guardado = await actualizarModulosRubro(actualizado);
-      setModulos(guardado);
-      actualizarModulosLocal(guardado);
-      setMensaje({ tipo: "ok", texto: "Configuración de módulos actualizada." });
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo guardar el cambio de módulo."),
-      });
-    }
-  }
-
-  async function manejarRespaldo() {
-    if (!enEntornoTauri()) {
-      setMensaje({
-        tipo: "info",
-        texto: "El respaldo SQLite en caliente se ejecuta desde la aplicación de escritorio.",
-      });
-      return;
-    }
-    try {
-      const ruta = await crearRespaldoManual();
-      setMensaje({ tipo: "ok", texto: `Respaldo SQLite creado en: ${ruta}` });
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo crear el respaldo manual."),
-      });
-    }
-  }
-
-  async function manejarImportarLegacy(ev: ChangeEvent<HTMLInputElement>) {
-    const archivo = ev.target.files?.[0];
-    ev.target.value = "";
-    if (!archivo) return;
-    if (!enEntornoTauri()) {
-      setMensaje({
-        tipo: "info",
-        texto: "La migración desde mostrador.json se ejecuta en la app de escritorio.",
-      });
-      return;
-    }
-    try {
-      const texto = await archivo.text();
-      const resumen = await migrarDesdeLegacyJson(texto);
-      await refrescarEstado();
-      setMensaje({
-        tipo: "ok",
-        texto: `Migración completada (v${resumen.schema_origen}): ${formatearEnteroEs(resumen.productos)} productos, ${formatearEnteroEs(resumen.clientes)} clientes, ${formatearEnteroEs(resumen.ventas)} ventas. Saldo total clientes: ${formatearCentavosEs(resumen.saldo_total_clientes_centavos)}.`,
-      });
-    } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(
-          err,
-          "Error al importar mostrador.json. Verificá que sea un respaldo válido (v1–v7).",
-        ),
-      });
     }
   }
 
   if (requiereLogin) {
     return (
-      <PantallaLogin
-        onExito={(ctx) => {
-          setSesion(ctx);
-          setRequiereLogin(false);
-          setReauthMotivo(null);
-          void refrescarEstado();
-        }}
-      />
+      <>
+        <Toaster position="bottom-right" richColors closeButton theme={temaEfectivo === "obsidiana" ? "dark" : "light"} />
+        <PantallaLogin
+          onExito={(ctx) => {
+            setSesion(ctx);
+            setRequiereLogin(false);
+            setReauthMotivo(null);
+            void recargarPerfil();
+            void cargarAlertas();
+          }}
+        />
+      </>
     );
   }
 
-  const enVistaPrevia = Boolean(sistema?.en_vista_previa);
-  const puedeConfig = !sesion || tienePermiso(sesion, "config.manage");
-  const puedeBackup = !sesion || tienePermiso(sesion, "backup.manage");
+  if (
+    enEntornoTauri() &&
+    !cargandoPerfil &&
+    !onboardingOmitido &&
+    !perfil.publico &&
+    !perfil.onboarding_completado
+  ) {
+    return (
+      <ProveedorSesion sesion={sesion}>
+        <Toaster position="bottom-right" richColors closeButton theme={temaEfectivo === "obsidiana" ? "dark" : "light"} />
+        <AsistenteInicial onTerminar={() => setOnboardingOmitido(true)} />
+      </ProveedorSesion>
+    );
+  }
+
+  const grupos: Array<"Operar" | "Negocio" | "Gestión"> = ["Operar", "Negocio", "Gestión"];
+
+  const renderMenuNav = (enDrawer: boolean) => (
+    <nav aria-label={enDrawer ? "Navegación móvil" : "Secciones de Mostrador"}>
+      {grupos.map((grupo) => {
+        const sub = itemsNav.filter((it) => it.grupo === grupo);
+        if (sub.length === 0) return null;
+        return (
+          <div key={grupo} className="sb-grupo">
+            <div className="sb-grupo-titulo">{grupo}</div>
+            {sub.map((it) => {
+              const Icono = it.icono;
+              const activo = vista === it.vista;
+              return (
+                <button
+                  key={it.vista}
+                  type="button"
+                  className={`sb-item ${activo ? "activo" : ""}`}
+                  aria-current={activo ? "page" : undefined}
+                  title={sidebarColapsada && !enDrawer ? it.etiqueta : undefined}
+                  onClick={() => irAVista(it.vista)}
+                >
+                  <Icono size={18} aria-hidden="true" />
+                  <span>{it.etiqueta}</span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })}
+    </nav>
+  );
+
+  // Alerta contextual real (solo si existe condición operativa real)
+  const franjaAlerta = enVistaPrevia
+    ? {
+        texto: "Vista previa sin base local. Los cambios no se guardan en esta sesión web.",
+        accion: null,
+      }
+    : alertas?.turno_dia_anterior
+      ? {
+          texto: `Tenés un turno de caja abierto desde ${alertas.turno_abierto_desde ?? "ayer"}.`,
+          accion: () => irAVista("caja"),
+          etiquetaAccion: "Ir a Caja",
+        }
+      : alertas && alertas.lotes_vencidos > 0
+        ? {
+            texto: `Hay ${alertas.lotes_vencidos} ${alertas.lotes_vencidos === 1 ? "lote vencido" : "lotes vencidos"} para revisar.`,
+            accion: () => irAVista("reportes"),
+            etiquetaAccion: "Revisar",
+          }
+        : alertas && alertas.comprobantes_arca_error > 0
+          ? {
+              texto: `Hay ${alertas.comprobantes_arca_error} ${alertas.comprobantes_arca_error === 1 ? "comprobante pendiente" : "comprobantes pendientes"} con error.`,
+              accion: () => irAVista("facturacion"),
+              etiquetaAccion: "Ver",
+            }
+          : null;
 
   return (
     <ProveedorSesion sesion={sesion}>
-      <div className="app-shell">
+      <Toaster
+        position="bottom-right"
+        richColors
+        closeButton
+        theme={temaEfectivo === "obsidiana" ? "dark" : "light"}
+      />
+
+      <div className={`app-shell ${sidebarColapsada ? "sidebar-colapsada" : ""}`}>
         <a href="#main-area" className="skip-link">
           Saltar al contenido principal
         </a>
 
-        <aside className="sidebar" aria-label="Navegación principal">
+        <aside className="sidebar sidebar-desktop" aria-label="Navegación principal">
           <div className="sb-brand">
-            <LogoMostrador size={36} />
+            <LogoMostrador size={34} />
             <div className="sb-brand-texto">
               <strong>{perfil.nombre_comercio || "Mostrador"}</strong>
-              <span>{perfil.subtitulo || "ArgenPOS Lite Local"}</span>
+              <span>{perfil.subtitulo || "Punto de venta"}</span>
             </div>
+            <button
+              type="button"
+              className="sb-colapsar-btn"
+              aria-label={sidebarColapsada ? "Expandir barra lateral" : "Contraer barra lateral"}
+              title={sidebarColapsada ? "Expandir menú" : "Contraer menú"}
+              onClick={() => setSidebarColapsada((v) => !v)}
+            >
+              {sidebarColapsada ? (
+                <ChevronRight size={16} aria-hidden="true" />
+              ) : (
+                <ChevronLeft size={16} aria-hidden="true" />
+              )}
+            </button>
           </div>
 
-          <nav aria-label="Secciones del sistema">
-            <div className="sb-grupo">
-              <div className="sb-grupo-titulo">Operar</div>
-              <button
-                type="button"
-                className={`sb-item ${vista === "pos" ? "activo" : ""}`}
-                aria-current={vista === "pos" ? "page" : undefined}
-                onClick={() => setVista("pos")}
-              >
-                <ShoppingCart size={18} aria-hidden="true" />
-                <span>Vender (POS)</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "ventas" ? "activo" : ""}`}
-                aria-current={vista === "ventas" ? "page" : undefined}
-                onClick={() => setVista("ventas")}
-              >
-                <Receipt size={18} aria-hidden="true" />
-                <span>Ventas y Devol.</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "caja" ? "activo" : ""}`}
-                aria-current={vista === "caja" ? "page" : undefined}
-                onClick={() => setVista("caja")}
-              >
-                <Wallet size={18} aria-hidden="true" />
-                <span>Caja y Arqueo</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "clientes" ? "activo" : ""}`}
-                aria-current={vista === "clientes" ? "page" : undefined}
-                onClick={() => setVista("clientes")}
-              >
-                <Users size={18} aria-hidden="true" />
-                <span>Clientes</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "presupuestos" ? "activo" : ""}`}
-                aria-current={vista === "presupuestos" ? "page" : undefined}
-                onClick={() => setVista("presupuestos")}
-              >
-                <FileText size={18} aria-hidden="true" />
-                <span>Presupuestos</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "catalogo" ? "activo" : ""}`}
-                aria-current={vista === "catalogo" ? "page" : undefined}
-                onClick={() => setVista("catalogo")}
-              >
-                <Tag size={18} aria-hidden="true" />
-                <span>Catálogo y Precios</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "compras" ? "activo" : ""}`}
-                aria-current={vista === "compras" ? "page" : undefined}
-                onClick={() => setVista("compras")}
-              >
-                <Truck size={18} aria-hidden="true" />
-                <span>Compras y Prov.</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "reportes" ? "activo" : ""}`}
-                aria-current={vista === "reportes" ? "page" : undefined}
-                onClick={() => setVista("reportes")}
-              >
-                <BarChart3 size={18} aria-hidden="true" />
-                <span>Reportes P&amp;L</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "impresion" ? "activo" : ""}`}
-                aria-current={vista === "impresion" ? "page" : undefined}
-                onClick={() => setVista("impresion")}
-              >
-                <Printer size={18} aria-hidden="true" />
-                <span>Impresión y Etiq.</span>
-              </button>
-            </div>
-
-            <div className="sb-grupo">
-              <div className="sb-grupo-titulo">Sistema</div>
-              <button
-                type="button"
-                className={`sb-item ${vista === "config" ? "activo" : ""}`}
-                aria-current={vista === "config" ? "page" : undefined}
-                onClick={() => setVista("config")}
-              >
-                <Settings size={18} aria-hidden="true" />
-                <span>Configuración</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "seguridad" ? "activo" : ""}`}
-                aria-current={vista === "seguridad" ? "page" : undefined}
-                onClick={() => setVista("seguridad")}
-              >
-                <ShieldCheck size={18} aria-hidden="true" />
-                <span>Seguridad y Roles</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "fundacion" ? "activo" : ""}`}
-                aria-current={vista === "fundacion" ? "page" : undefined}
-                onClick={() => setVista("fundacion")}
-              >
-                <Database size={18} aria-hidden="true" />
-                <span>Fundación</span>
-              </button>
-              {Boolean(modulos?.mod_arca_fiscal) && (
-                <button
-                  type="button"
-                  className={`sb-item ${vista === "arca" ? "activo" : ""}`}
-                  aria-current={vista === "arca" ? "page" : undefined}
-                  onClick={() => setVista("arca")}
-                >
-                  <Landmark size={18} aria-hidden="true" />
-                  <span>ARCA y Cobros</span>
-                </button>
-              )}
-            </div>
-          </nav>
+          {renderMenuNav(false)}
 
           <div className="sb-footer">
-            <div>Versión v{sistema?.version_app ?? "0.4.0"}</div>
-            <div>{enVistaPrevia ? "Vista previa web" : "Local-first · SQLite WAL"}</div>
+            <MenuUsuario
+              nombre={sesion?.usuario_nombre ?? "Mostrador"}
+              rol={sesion?.rol_nombre ?? "Operador"}
+              hayActualizacion={Boolean(actualizacion?.disponible)}
+              seguridadActiva={Boolean(sesion?.seguridad_activa)}
+              onBuscarActualizaciones={() => void manejarBuscarActualizacion()}
+              onAbrirAtajos={() => setAtajosAbierto(true)}
+              onBloquear={() => setReauthMotivo("Pantalla bloqueada por el usuario.")}
+              onSalir={() => void manejarSalir()}
+            />
           </div>
         </aside>
 
         <div className="workspace">
-          <header className="topbar">
-            <div className="topbar-chips">
-              {enVistaPrevia ? (
-                <span className="chip warn">Modo vista previa (sin base local)</span>
-              ) : (
-                <>
-                  <span className="chip ok">
-                    SQLite {sistema ? sistema.modo_journal.toUpperCase() : "…"}
-                  </span>
-                  {sistema?.integridad_ok !== null && sistema?.integridad_ok !== undefined && (
-                    <span className={`chip ${sistema.integridad_ok ? "ok" : "err"}`}>
-                      Integridad: {sistema.integridad_ok ? "OK" : "Revisar"}
-                    </span>
-                  )}
-                  {sistema && sistema.version_esquema > 0 && (
-                    <span className="chip info">Esquema v{sistema.version_esquema}</span>
-                  )}
-                </>
-              )}
-              {sesion && (
-                <span className="chip">
-                  {sesion.usuario_nombre} · {sesion.rol_nombre}
-                </span>
-              )}
-            </div>
-            <div className="topbar-acciones">
-              {sesion?.seguridad_activa && (
-                <button type="button" className="btn btn-sm" onClick={() => void manejarSalir()}>
-                  <LogOut size={15} aria-hidden="true" />
-                  <span>Salir</span>
-                </button>
-              )}
+          <header className="vista-header no-print">
+            <div className="vista-header-izq">
               <button
                 type="button"
-                className="btn btn-sm"
-                onClick={() => void manejarBuscarActualizacion()}
-                disabled={verificandoUpd}
+                className="btn btn-ghost btn-icon btn-hamburguesa"
+                aria-label="Abrir menú de navegación"
+                onClick={() => setDrawerMovil(true)}
               >
-                <RefreshCw size={15} aria-hidden="true" />
-                <span>{verificandoUpd ? "Buscando…" : "Buscar actualizaciones"}</span>
+                <Menu size={20} aria-hidden="true" />
               </button>
+              <span className="vista-header-titulo">{TITULOS_VISTA[vista]}</span>
+            </div>
+            <div className="vista-header-der">
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => cambiarTema(temaEfectivo === "papel" ? "obsidiana" : "papel")}
-                aria-label={`Cambiar a tema ${temaEfectivo === "papel" ? "Obsidiana" : "Papel"}`}
+                title="Buscar o ir a una sección (Ctrl+K)"
+                style={{ whiteSpace: "nowrap" }}
+                onClick={() => setPaletaAbierta(true)}
               >
-                {temaEfectivo === "papel" ? (
-                  <Moon size={15} aria-hidden="true" />
-                ) : (
-                  <Sun size={15} aria-hidden="true" />
-                )}
-                <span>{temaEfectivo === "papel" ? "Obsidiana" : "Papel"}</span>
+                <Search size={14} aria-hidden="true" />
+                <span>Buscar…</span>
+                <kbd>Ctrl+K</kbd>
               </button>
             </div>
           </header>
 
-          <main id="main-area" className="contenido" tabIndex={-1}>
-            <BannerActualizacion
-              estado={actualizacion}
-              instalando={instalandoUpd}
-              onInstalar={() => void manejarInstalarActualizacion()}
-              onDescartar={() => setActualizacion(null)}
-            />
+          {franjaAlerta && (
+            <div className="franja-alerta no-print" role="status">
+              <span className="acciones-fila" style={{ gap: 6 }}>
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>{franjaAlerta.texto}</span>
+              </span>
+              {franjaAlerta.accion && (
+                <button type="button" className="btn btn-sm" onClick={franjaAlerta.accion}>
+                  {franjaAlerta.etiquetaAccion}
+                </button>
+              )}
+            </div>
+          )}
 
+          <BannerActualizacion
+            estado={actualizacion}
+            instalando={instalandoUpd}
+            onInstalar={() => void manejarInstalarActualizacion()}
+            onDescartar={() => setActualizacion(null)}
+          />
+
+          <main
+            id="main-area"
+            className={`contenido ${vista === "pos" ? "contenido-pos" : ""}`}
+            tabIndex={-1}
+          >
             {vista === "pos" ? (
               <PanelPos />
             ) : vista === "ventas" ? (
@@ -594,166 +484,68 @@ function AppInterna() {
             ) : vista === "clientes" ? (
               <PanelClientes />
             ) : vista === "presupuestos" ? (
-              <PanelPresupuestos onCargadoEnPos={() => setVista("pos")} />
-            ) : vista === "catalogo" ? (
+              <PanelPresupuestos onCargadoEnPos={() => irAVista("pos")} />
+            ) : vista === "productos" ? (
               <PanelCatalogo />
             ) : vista === "compras" ? (
               <PanelCompras />
             ) : vista === "reportes" ? (
               <PanelReportes />
-            ) : vista === "impresion" ? (
+            ) : vista === "etiquetas" ? (
               <PanelImpresionEtiquetas />
-            ) : vista === "arca" ? (
+            ) : vista === "facturacion" ? (
               <PanelArcaCobros />
-            ) : vista === "config" ? (
-              <PanelConfiguracionComercio />
-            ) : vista === "seguridad" ? (
-              <PanelSeguridad />
             ) : (
-              <>
-                <div className="encabezado-pagina">
-                  <h1>Fundación de Mostrador · Fase 0</h1>
-                  <p>
-                    Núcleo local-first en Tauri v2 (Rust) + SQLite WAL, motor monetario y fiscal
-                    exacto (incluyendo IVA 10,5%), migrador legacy y actualizaciones firmadas.
-                  </p>
-                </div>
-
-                {mensaje && (
-                  <div
-                    className={`alerta ${mensaje.tipo}`}
-                    role={mensaje.tipo === "err" ? "alert" : "status"}
-                  >
-                    <span>{mensaje.texto}</span>
-                  </div>
-                )}
-
-                <section className="metric-grid" aria-label="Indicadores de la base de datos">
-                  <div className="metric-cell">
-                    <div className="metric-lbl">Productos activos</div>
-                    <div className="metric-val">
-                      {sistema?.total_productos !== null && sistema?.total_productos !== undefined
-                        ? formatearEnteroEs(sistema.total_productos)
-                        : "—"}
-                    </div>
-                    <div className="metric-sub">Búsqueda indexada FTS5</div>
-                  </div>
-                  <div className="metric-cell">
-                    <div className="metric-lbl">Categorías / Clientes</div>
-                    <div className="metric-val">
-                      {sistema?.total_categorias !== null && sistema?.total_categorias !== undefined
-                        ? formatearEnteroEs(sistema.total_categorias)
-                        : "—"}{" "}
-                      /{" "}
-                      {sistema?.total_clientes !== null && sistema?.total_clientes !== undefined
-                        ? formatearEnteroEs(sistema.total_clientes)
-                        : "—"}
-                    </div>
-                    <div className="metric-sub">Integridad referencial activa</div>
-                  </div>
-                  <div className="metric-cell">
-                    <div className="metric-lbl">Medios de pago</div>
-                    <div className="metric-val">
-                      {sistema?.total_medios_pago !== null &&
-                      sistema?.total_medios_pago !== undefined
-                        ? formatearEnteroEs(sistema.total_medios_pago)
-                        : "—"}
-                    </div>
-                    <div className="metric-sub">Configuración dinámica</div>
-                  </div>
-                  <div className="metric-cell">
-                    <div className="metric-lbl">Alícuotas IVA (ARCA)</div>
-                    <div className="metric-val">
-                      {sistema?.total_alicuotas_iva !== null &&
-                      sistema?.total_alicuotas_iva !== undefined
-                        ? formatearEnteroEs(sistema.total_alicuotas_iva)
-                        : "—"}
-                    </div>
-                    <div className="metric-sub">Incluye 0%, 10,5%, 21%, 27%</div>
-                  </div>
-                </section>
-
-                <section className="card" aria-labelledby="titulo-rubros">
-                  <div className="card-head">
-                    <h2 id="titulo-rubros">Perfil multirubro adaptable</h2>
-                    <span className="chip info">
-                      Activo:{" "}
-                      {PERFILES_RUBRO.find((r) => r.id === modulos?.rubro_activo)?.etiqueta ??
-                        "General"}
-                    </span>
-                  </div>
-
-                  <div className="rubros-bar" role="group" aria-label="Seleccionar perfil de rubro">
-                    {PERFILES_RUBRO.map((rubro) => (
-                      <button
-                        key={rubro.id}
-                        type="button"
-                        className={`btn btn-sm ${modulos?.rubro_activo === rubro.id ? "btn-primario" : ""}`}
-                        disabled={!puedeConfig}
-                        onClick={() => void manejarPresetRubro(rubro.id)}
-                      >
-                        {rubro.etiqueta}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="modulos-grid">
-                    {DEFINICION_MODULOS.map((m) => (
-                      <label key={m.clave} className="modulo-check">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(modulos?.[m.clave])}
-                          disabled={!puedeConfig}
-                          onChange={() => void manejarToggleModulo(m.clave)}
-                        />
-                        <div>
-                          <strong>{m.titulo}</strong>
-                          <span>{m.detalle}</span>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                </section>
-
-                <section className="card" aria-labelledby="titulo-mantenimiento">
-                  <div className="card-head">
-                    <h2 id="titulo-mantenimiento">Datos locales, migración y respaldos</h2>
-                  </div>
-                  <p className="texto-suave">
-                    Ubicación de base de datos:{" "}
-                    <span className="mono">
-                      {enVistaPrevia
-                        ? "Vista previa web (sin base local)"
-                        : (sistema?.ruta_bd ?? "Disponible solo para administradores")}
-                    </span>
-                  </p>
-                  {puedeBackup && (
-                    <div className="acciones-fila">
-                      <button
-                        type="button"
-                        className="btn btn-primario"
-                        onClick={() => void manejarRespaldo()}
-                      >
-                        <HardDriveDownload size={16} aria-hidden="true" />
-                        <span>Crear respaldo SQLite en caliente</span>
-                      </button>
-                      <label className="btn" style={{ cursor: "pointer" }}>
-                        <Upload size={16} aria-hidden="true" />
-                        <span>Migrar desde mostrador.json (Blood v1–v7)</span>
-                        <input
-                          type="file"
-                          accept="application/json,.json"
-                          className="sr-only"
-                          onChange={(ev) => void manejarImportarLegacy(ev)}
-                        />
-                      </label>
-                    </div>
-                  )}
-                </section>
-              </>
+              <PanelConfiguracionComercio />
             )}
           </main>
         </div>
+
+        <Drawer abierto={drawerMovil} titulo="Menú" onCerrar={() => setDrawerMovil(false)}>
+          <div
+            style={{
+              background: "var(--sidebar-bg)",
+              color: "var(--sidebar-ink)",
+              borderRadius: "var(--radius-md)",
+              padding: 10,
+            }}
+          >
+            {renderMenuNav(true)}
+            <div className="sb-footer" style={{ marginTop: 12 }}>
+              <MenuUsuario
+                nombre={sesion?.usuario_nombre ?? "Mostrador"}
+                rol={sesion?.rol_nombre ?? "Operador"}
+                hayActualizacion={Boolean(actualizacion?.disponible)}
+                seguridadActiva={Boolean(sesion?.seguridad_activa)}
+                onBuscarActualizaciones={() => {
+                  setDrawerMovil(false);
+                  void manejarBuscarActualizacion();
+                }}
+                onAbrirAtajos={() => {
+                  setDrawerMovil(false);
+                  setAtajosAbierto(true);
+                }}
+                onBloquear={() => {
+                  setDrawerMovil(false);
+                  setReauthMotivo("Pantalla bloqueada por el usuario.");
+                }}
+                onSalir={() => {
+                  setDrawerMovil(false);
+                  void manejarSalir();
+                }}
+              />
+            </div>
+          </div>
+        </Drawer>
+
+        <PaletaComandos
+          abierta={paletaAbierta}
+          rutas={rutasPaleta}
+          onIrAVista={irAVista}
+          onCerrar={() => setPaletaAbierta(false)}
+        />
+
+        <ModalAtajos abierto={atajosAbierto} onCerrar={() => setAtajosAbierto(false)} />
 
         <ModalReautenticacion
           abierto={Boolean(reauthMotivo && sesion)}
@@ -762,7 +554,8 @@ function AppInterna() {
           onReautenticado={(ctx) => {
             setSesion(ctx);
             setReauthMotivo(null);
-            void refrescarEstado();
+            void recargarPerfil();
+            void cargarAlertas();
           }}
           onIrALogin={() => void manejarSalir()}
         />

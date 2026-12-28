@@ -142,11 +142,20 @@ export function resolverTemaEfectivo(tema: TemaPreferencia): "papel" | "obsidian
   return "papel";
 }
 
-/** Aplica el tema efectivo sobre `document.documentElement.dataset.theme`. */
+/** Aplica el tema efectivo sobre `document.documentElement.dataset.theme` y `<meta name="theme-color">`. */
 export function aplicarTemaAlDom(tema: TemaPreferencia): "papel" | "obsidiana" {
   const efectivo = resolverTemaEfectivo(tema);
   if (typeof document !== "undefined") {
     document.documentElement.dataset.theme = efectivo;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      const tokenColor = getComputedStyle(document.documentElement)
+        .getPropertyValue("--bg")
+        .trim();
+      if (tokenColor) {
+        meta.setAttribute("content", tokenColor);
+      }
+    }
   }
   return efectivo;
 }

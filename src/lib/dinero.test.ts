@@ -51,6 +51,11 @@ describe("dinero (paridad exacta con Rust)", () => {
     for (const v of vectores.dinero.aplicar_bps_half_up) {
       expect(aplicarBpsHalfUp(v.monto, v.bps), `${v.monto}@${v.bps}`).toBe(v.esperado);
     }
+    // Regresión Fase 9: descuento negativo (`bps < 0`) con redondeo half-up exacto.
+    expect(aplicarBpsHalfUp(450_000, -500)).toBe(-22_500);
+    expect(aplicarBpsHalfUp(1, -5_000)).toBe(-1);
+    expect(aplicarBpsHalfUp(-1, -5_000)).toBe(1);
+    expect(aplicarBpsHalfUp(333, -500)).toBe(-17);
     for (const v of vectores.dinero.calcular_iva_incluido) {
       expect(calcularIvaIncluido(v.total, v.tasa_bps), `${v.total}@${v.tasa_bps}`).toBe(v.esperado);
     }

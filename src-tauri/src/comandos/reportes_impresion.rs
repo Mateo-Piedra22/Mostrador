@@ -1,6 +1,6 @@
 //! Comandos IPC de Tauri para impresión ESC/POS, etiquetas, reportes P&L y respaldos (Fase 4).
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::catalogo::importacion_csv::{self, ArchivoCsvExportado};
 use crate::db::perfil;
@@ -9,6 +9,9 @@ use crate::error::ErrorMostrador;
 use crate::impresion::comprobante::{self, ComprobanteVenta};
 use crate::impresion::escpos::{self, ConfigImpresora, DatosTicket, InfoImpresora, LineaTicket};
 use crate::impresion::etiquetas::{self, GeometriaEtiqueta};
+use crate::reportes::operacion::{
+    self, AlertasOperativas, ArchivoDiagnosticoExportado, ResultadosBusquedaGlobal,
+};
 use crate::reportes::pnl::{self, ReportePnl};
 use crate::reportes::respaldos::{self, ArchivoRespaldo, ConfigRespaldo, ResultadoRestauracion};
 use crate::seguridad::{self, exigir_permiso};
@@ -324,6 +327,53 @@ pub fn crear_respaldo_comprimido(
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "backup.manage"))?;
     let dir = bd.dir_datos().to_path_buf();
     bd.con_conexion(|conn| respaldos::crear_respaldo_comprimido(conn, &dir))
+}
+
+/// Devuelve alertas operativas reales del negocio (turno abierto de día anterior, stock, lotes, respaldos, ARCA).
+#[tauri::command]
+pub fn obtener_alertas_operativas(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+) -> Result<AlertasOperativas, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("pos.sell")
+            && !actor.tiene_permiso("cash.open")
+            && !actor.tiene_permiso("reports.view")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar alertas operativas.".to_string(),
+            ));
+        }
+        operacion::obtener_alertas_operativas(conn)
+    })
+}
+
+/// Búsqueda rápida unificada para la paleta de comandos `Ctrl+K` (filtrada estrictamente por RBAC).
+#[tauri::command]
+pub fn buscar_rapido_global(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    q: String,
+    limite: Option<i64>,
+) -> Result<ResultadosBusquedaGlobal, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
+        operacion::buscar_rapido_global(conn, &actor, &q, limite)
+    })
+}
+
+/// Exporta diagnóstico técnico limpio en JSON sin secretos, claves privadas, tokens ni hashes de PIN (`config.manage`).
+#[tauri::command]
+pub fn exportar_diagnostico_soporte(
+    app: AppHandle,
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+) -> Result<ArchivoDiagnosticoExportado, ErrorMostrador> {
+    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
+    let version = app.package_info().version.to_string();
+    operacion::exportar_diagnostico_soporte(&bd, &version)
 }
 
 /// Lista los respaldos guardados en disco (`BE-33`).
