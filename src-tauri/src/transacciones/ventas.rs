@@ -44,6 +44,10 @@ pub struct ProductoPos {
     pub alicuota_iva_bps: u32,
     /// Destacado en favoritos.
     pub favorito: bool,
+    /// Hash SHA-256 de imagen WebP asociada (vacío si no tiene).
+    pub imagen_hash: String,
+    /// Texto alternativo de accesibilidad de la imagen.
+    pub imagen_alt: String,
 }
 
 /// Ítem enviado desde el POS para confirmar una venta.
@@ -259,6 +263,9 @@ pub struct VentaDetalle {
     pub items: Vec<VentaItemDetalle>,
     /// Pagos N-mixtos de la venta.
     pub pagos: Vec<VentaPagoDetalle>,
+    /// Advertencia no bloqueante si falló la impresión térmica automática.
+    #[serde(default)]
+    pub advertencia_impresion: Option<String>,
 }
 
 /// Filtros combinables para el historial de ventas.
@@ -331,7 +338,7 @@ pub fn listar_productos_pos(
                     COALESCE(u.permite_decimales, 0),
                     COALESCE(u.paso_milli, 1000),
                     p.precio_centavos, p.costo_centavos, p.stock_milli, p.controla_stock,
-                    COALESCE(a.tasa_bps, 2100), p.favorito
+                    COALESCE(a.tasa_bps, 2100), p.favorito, p.imagen_hash, p.imagen_alt
              FROM productos p
              LEFT JOIN unidades_medida u ON u.id = p.unidad_id
              LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
@@ -356,6 +363,8 @@ pub fn listar_productos_pos(
                 controla_stock: r.get::<_, i64>(11)? != 0,
                 alicuota_iva_bps: u32::try_from(r.get::<_, i64>(12)?).unwrap_or(2100),
                 favorito: r.get::<_, i64>(13)? != 0,
+                imagen_hash: r.get(14)?,
+                imagen_alt: r.get(15)?,
             })
         })?;
         for f in filas {
@@ -370,7 +379,7 @@ pub fn listar_productos_pos(
                     COALESCE(u.permite_decimales, 0),
                     COALESCE(u.paso_milli, 1000),
                     p.precio_centavos, p.costo_centavos, p.stock_milli, p.controla_stock,
-                    COALESCE(a.tasa_bps, 2100), p.favorito
+                    COALESCE(a.tasa_bps, 2100), p.favorito, p.imagen_hash, p.imagen_alt
              FROM productos p
              LEFT JOIN unidades_medida u ON u.id = p.unidad_id
              LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
@@ -394,6 +403,8 @@ pub fn listar_productos_pos(
                 controla_stock: r.get::<_, i64>(11)? != 0,
                 alicuota_iva_bps: u32::try_from(r.get::<_, i64>(12)?).unwrap_or(2100),
                 favorito: r.get::<_, i64>(13)? != 0,
+                imagen_hash: r.get(14)?,
+                imagen_alt: r.get(15)?,
             })
         })?;
         for f in filas {
@@ -873,7 +884,22 @@ pub fn confirmar_venta(
         (0, 0)
     };
 
-    // 4. Validar cliente y límite de crédito si hay cuenta corriente
+    // 4. Validar módulo de cuentas corrientes, cliente y límite de crédito si hay cuenta corriente
+    if monto_fiado > 0 {
+        let mod_cc: i64 = tx
+            .query_row(
+                "SELECT mod_cuentas_corrientes FROM perfil_comercio WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(1);
+        if mod_cc == 0 {
+            return Err(ErrorMostrador::Validacion(
+                "El módulo de Cuentas Corrientes está desactivado en Configuración.".to_string(),
+            ));
+        }
+    }
     let cliente_nombre = if let Some(cid) = entrada.cliente_id {
         let cli = clientes::obtener_cliente(&tx, cid)?;
         if monto_fiado > 0 && cli.limite_centavos > 0 {
@@ -1341,6 +1367,7 @@ pub fn obtener_venta_detalle(
         anulada_en,
         items,
         pagos,
+        advertencia_impresion: None,
     })
 }
 

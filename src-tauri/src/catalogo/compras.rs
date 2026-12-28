@@ -3,7 +3,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::core::fecha::ahora_local_iso;
+use crate::core::fecha::{ahora_local_iso, parsear_fecha_prefijo};
 use crate::core::validacion::{validar_cuit_argentino, validar_email, validar_telefono};
 use crate::error::ErrorMostrador;
 use crate::seguridad::{registrar_auditoria, ContextoSesion};
@@ -31,6 +31,40 @@ pub struct Proveedor {
     pub activo: bool,
 }
 
+/// Alerta generada cuando una compra incrementa el costo por encima del umbral configurado.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertaSubaCosto {
+    /// ID del producto.
+    pub producto_id: i64,
+    /// SKU del producto.
+    pub sku: String,
+    /// Nombre del producto.
+    pub nombre: String,
+    /// Costo anterior en centavos.
+    pub costo_anterior_centavos: i64,
+    /// Costo nuevo en centavos.
+    pub costo_nuevo_centavos: i64,
+    /// Incremento en basis points (`1500 = 15%`).
+    pub suba_bps: i64,
+    /// Incremento legible (`"+20,0%"`).
+    pub suba_pct_texto: String,
+}
+
+/// Información del último costo registrado para un producto.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UltimoCostoProducto {
+    /// ID del producto.
+    pub producto_id: i64,
+    /// Costo actual en catálogo en centavos.
+    pub costo_actual_centavos: i64,
+    /// Último costo de compra registrado en `compra_items` (si existió).
+    pub ultimo_costo_compra_centavos: Option<i64>,
+    /// Fecha de la última compra (si existió).
+    pub fecha_ultima_compra: Option<String>,
+    /// Precio actual de venta en centavos.
+    pub precio_venta_centavos: i64,
+}
+
 /// Ítem de una compra a proveedor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompraItemEntrada {
@@ -44,6 +78,15 @@ pub struct CompraItemEntrada {
     pub cantidad_milli: i64,
     /// Costo unitario en centavos.
     pub costo_unit_centavos: i64,
+    /// Lote opcional (para `mod_lotes_vencimientos`).
+    #[serde(default)]
+    pub lote: String,
+    /// Fecha de vencimiento opcional `YYYY-MM-DD`.
+    #[serde(default)]
+    pub vence_el: String,
+    /// Nuevo precio de venta opcional (si `actualizar_precio_venta == true`).
+    #[serde(default)]
+    pub nuevo_precio_venta_centavos: Option<i64>,
 }
 
 /// Entrada para registrar una compra multi-ítem.
@@ -59,6 +102,9 @@ pub struct RegistrarCompraEntrada {
     pub pagado_de_caja: bool,
     /// Si `true`, actualiza `costo_centavos` de cada producto y deja historial.
     pub actualizar_costo: bool,
+    /// Si `true`, actualiza también `precio_centavos` cuando el ítem incluye `nuevo_precio_venta_centavos`.
+    #[serde(default)]
+    pub actualizar_precio_venta: bool,
     /// Notas.
     pub nota: String,
     /// Renglones comprados.
@@ -84,6 +130,9 @@ pub struct CompraResumen {
     pub pagado_de_caja: bool,
     /// Nota.
     pub nota: String,
+    /// Alertas de suba de costo que superaron `alerta_suba_costo_bps`.
+    #[serde(default)]
+    pub alertas_suba_costo: Vec<AlertaSubaCosto>,
 }
 
 /// Movimiento de cuenta corriente de proveedor.
@@ -250,10 +299,29 @@ pub fn registrar_compra(
     )?;
     let compra_id = tx.last_insert_rowid();
 
+    let umbral_bps: i64 = tx
+        .query_row(
+            "SELECT alerta_suba_costo_bps FROM perfil_comercio WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(1500);
+    let mut alertas_suba_costo = Vec::new();
+
     for (it, total_linea) in entrada.items.iter().zip(totales_linea.iter()) {
+        let lote_limpio = it.lote.trim();
+        let vence_limpio = it.vence_el.trim();
+        if !vence_limpio.is_empty() && parsear_fecha_prefijo(vence_limpio).is_none() {
+            return Err(ErrorMostrador::Validacion(format!(
+                "Fecha de vencimiento inválida en '{}' (use YYYY-MM-DD).",
+                it.nombre
+            )));
+        }
         tx.execute(
-            "INSERT INTO compra_items (compra_id, producto_id, sku, nombre, cantidad_milli, costo_unit_centavos, total_centavos)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO compra_items
+                (compra_id, producto_id, sku, nombre, cantidad_milli, costo_unit_centavos, total_centavos, lote, vence_el)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 compra_id,
                 it.producto_id,
@@ -262,28 +330,68 @@ pub fn registrar_compra(
                 it.cantidad_milli,
                 it.costo_unit_centavos,
                 total_linea,
+                lote_limpio,
+                vence_limpio,
             ],
         )?;
 
         if let Some(pid) = it.producto_id {
-            let fila: Option<(String, String, i64, i64)> = tx
+            let fila: Option<(String, String, i64, i64, i64)> = tx
                 .query_row(
-                    "SELECT sku, nombre, stock_milli, costo_centavos FROM productos WHERE id = ?1",
+                    "SELECT sku, nombre, stock_milli, costo_centavos, precio_centavos FROM productos WHERE id = ?1",
                     [pid],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            if let Some((sku, nombre, stock_ant, costo_ant)) = fila {
+            if let Some((sku, nombre, stock_ant, costo_ant, precio_ant)) = fila {
                 let stock_nuevo = stock_ant + it.cantidad_milli;
                 let nuevo_costo = if entrada.actualizar_costo {
                     it.costo_unit_centavos
                 } else {
                     costo_ant
                 };
+                let nuevo_precio = if entrada.actualizar_precio_venta {
+                    if let Some(p_nv) = it.nuevo_precio_venta_centavos {
+                        if p_nv < 0 {
+                            return Err(ErrorMostrador::Validacion(format!(
+                                "El nuevo precio de venta de '{nombre}' no puede ser negativo."
+                            )));
+                        }
+                        p_nv
+                    } else {
+                        precio_ant
+                    }
+                } else {
+                    precio_ant
+                };
+
                 tx.execute(
-                    "UPDATE productos SET stock_milli = ?1, costo_centavos = ?2, actualizado_en = ?3 WHERE id = ?4",
-                    params![stock_nuevo, nuevo_costo, ahora, pid],
+                    "UPDATE productos SET stock_milli = ?1, costo_centavos = ?2, precio_centavos = ?3, actualizado_en = ?4 WHERE id = ?5",
+                    params![stock_nuevo, nuevo_costo, nuevo_precio, ahora, pid],
                 )?;
+
+                if !lote_limpio.is_empty() {
+                    let lote_ex: Option<i64> = tx
+                        .query_row(
+                            "SELECT id FROM producto_lotes WHERE producto_id = ?1 AND lote = ?2 AND vence_el = ?3 LIMIT 1",
+                            params![pid, lote_limpio, vence_limpio],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(lid) = lote_ex {
+                        tx.execute(
+                            "UPDATE producto_lotes SET cantidad_milli = cantidad_milli + ?1 WHERE id = ?2",
+                            params![it.cantidad_milli, lid],
+                        )?;
+                    } else {
+                        tx.execute(
+                            "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli)
+                             VALUES (?1, ?2, ?3, ?4)",
+                            params![pid, lote_limpio, vence_limpio, it.cantidad_milli],
+                        )?;
+                    }
+                }
+
                 tx.execute(
                     "INSERT INTO movimientos_stock
                         (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
@@ -301,6 +409,26 @@ pub fn registrar_compra(
                         actor.usuario_id,
                     ],
                 )?;
+
+                if costo_ant > 0 && it.costo_unit_centavos > costo_ant {
+                    let delta = i128::from(it.costo_unit_centavos - costo_ant) * 10_000;
+                    let den = i128::from(costo_ant);
+                    let suba_bps = i64::try_from((delta + den / 2) / den).unwrap_or(0);
+                    if suba_bps >= umbral_bps && umbral_bps > 0 {
+                        let pct_ent = suba_bps / 100;
+                        let pct_dec = (suba_bps % 100) / 10;
+                        alertas_suba_costo.push(AlertaSubaCosto {
+                            producto_id: pid,
+                            sku: sku.clone(),
+                            nombre: nombre.clone(),
+                            costo_anterior_centavos: costo_ant,
+                            costo_nuevo_centavos: it.costo_unit_centavos,
+                            suba_bps,
+                            suba_pct_texto: format!("+{pct_ent},{pct_dec}%"),
+                        });
+                    }
+                }
+
                 if entrada.actualizar_costo && costo_ant != it.costo_unit_centavos {
                     tx.execute(
                         "INSERT INTO historial_precios
@@ -314,6 +442,25 @@ pub fn registrar_compra(
                             nombre,
                             costo_ant,
                             it.costo_unit_centavos,
+                            format!("Compra #{compra_id}"),
+                            actor.usuario_id,
+                            actor.usuario_nombre,
+                        ],
+                    )?;
+                }
+                if entrada.actualizar_precio_venta && precio_ant != nuevo_precio {
+                    tx.execute(
+                        "INSERT INTO historial_precios
+                            (fecha, producto_id, sku, producto_nombre, campo, valor_anterior_centavos,
+                             valor_nuevo_centavos, origen, motivo, usuario_id, usuario_nombre)
+                         VALUES (?1, ?2, ?3, ?4, 'precio', ?5, ?6, 'compra', ?7, ?8, ?9)",
+                        params![
+                            ahora,
+                            pid,
+                            sku,
+                            nombre,
+                            precio_ant,
+                            nuevo_precio,
                             format!("Compra #{compra_id}"),
                             actor.usuario_id,
                             actor.usuario_nombre,
@@ -392,6 +539,48 @@ pub fn registrar_compra(
         total_centavos,
         pagado_de_caja: entrada.pagado_de_caja,
         nota: entrada.nota.trim().to_string(),
+        alertas_suba_costo,
+    })
+}
+
+/// Devuelve el costo actual y el último costo registrado en compras para un producto.
+pub fn obtener_ultimo_costo_producto(
+    conn: &Connection,
+    producto_id: i64,
+) -> Result<UltimoCostoProducto, ErrorMostrador> {
+    let prod: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT costo_centavos, precio_centavos FROM productos WHERE id = ?1",
+            [producto_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((costo_actual_centavos, precio_venta_centavos)) = prod else {
+        return Err(ErrorMostrador::NoEncontrado(format!(
+            "Producto #{producto_id}"
+        )));
+    };
+    let ult: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT ci.costo_unit_centavos, c.fecha
+             FROM compra_items ci
+             JOIN compras c ON c.id = ci.compra_id
+             WHERE ci.producto_id = ?1
+             ORDER BY ci.id DESC LIMIT 1",
+            [producto_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (ultimo_costo_compra_centavos, fecha_ultima_compra) = match ult {
+        Some((c, f)) => (Some(c), Some(f)),
+        None => (None, None),
+    };
+    Ok(UltimoCostoProducto {
+        producto_id,
+        costo_actual_centavos,
+        ultimo_costo_compra_centavos,
+        fecha_ultima_compra,
+        precio_venta_centavos,
     })
 }
 
@@ -415,6 +604,7 @@ pub fn listar_compras(
             total_centavos: r.get(5)?,
             pagado_de_caja: r.get::<_, i64>(6)? != 0,
             nota: r.get(7)?,
+            alertas_suba_costo: Vec::new(),
         })
     })?;
     let mut out = Vec::new();

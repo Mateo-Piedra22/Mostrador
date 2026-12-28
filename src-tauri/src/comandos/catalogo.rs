@@ -6,7 +6,10 @@ use crate::catalogo::auxiliares::{self, AlicuotaIva, Categoria, ListaPrecio, Uni
 use crate::catalogo::balanza::{self, ConfigBalanza, LecturaBalanza};
 use crate::catalogo::compras::{
     self, CompraResumen, Proveedor, ProveedorMovimiento, RegistrarCompraEntrada,
+    UltimoCostoProducto,
 };
+use crate::catalogo::imagenes::{self, ImagenGuardada};
+use crate::catalogo::importacion_csv::{self, ResumenImportacionCsv, VistaPreviaImportacionCsv};
 use crate::catalogo::precios::{
     self, FiltroAumentoMasivo, HistorialPrecioItem, Promocion, VistaPreviaAumento,
 };
@@ -14,6 +17,8 @@ use crate::catalogo::productos::{
     self, GuardarProductoEntrada, MovimientoStockItem, PaginaProductosCatalogo, ProductoDetalle,
     ResolucionCodigoPos,
 };
+use crate::catalogo::series::{self, EntradaSerieProducto, SerieProducto};
+use crate::catalogo::sku::{self, ContextoSku};
 use crate::db::BaseDatos;
 use crate::error::ErrorMostrador;
 use crate::seguridad::exigir_permiso;
@@ -379,4 +384,213 @@ pub fn listar_movimientos_proveedor(
         }
         compras::listar_movimientos_proveedor(conn, proveedor_id)
     })
+}
+
+/// Obtiene el costo actual y el último costo de compra de un producto.
+#[tauri::command]
+pub fn obtener_ultimo_costo_producto(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    producto_id: i64,
+) -> Result<UltimoCostoProducto, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = crate::seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("purchases.manage")
+            && !actor.tiene_permiso("catalog.see_cost")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar costos de productos.".to_string(),
+            ));
+        }
+        compras::obtener_ultimo_costo_producto(conn, producto_id)
+    })
+}
+
+/// Guarda y optimiza una imagen de producto a WebP (`thumb` 160px y `full` 800px, sin EXIF).
+#[tauri::command]
+pub fn guardar_imagen_producto(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    producto_id: i64,
+    bytes_base64: String,
+    alt: Option<String>,
+) -> Result<ImagenGuardada, ErrorMostrador> {
+    let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    let dir = bd.dir_datos().to_path_buf();
+    bd.con_conexion(|conn| {
+        imagenes::guardar_imagen_producto(
+            conn,
+            &actor,
+            &dir,
+            producto_id,
+            &bytes_base64,
+            alt.as_deref(),
+        )
+    })
+}
+
+/// Guarda y optimiza una imagen de variante a WebP (`thumb` 160px y `full` 800px, sin EXIF).
+#[tauri::command]
+pub fn guardar_imagen_variante(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    variante_id: i64,
+    bytes_base64: String,
+    alt: Option<String>,
+) -> Result<ImagenGuardada, ErrorMostrador> {
+    let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    let dir = bd.dir_datos().to_path_buf();
+    bd.con_conexion(|conn| {
+        imagenes::guardar_imagen_variante(
+            conn,
+            &actor,
+            &dir,
+            variante_id,
+            &bytes_base64,
+            alt.as_deref(),
+        )
+    })
+}
+
+/// Quita la referencia de imagen de un producto.
+#[tauri::command]
+pub fn eliminar_imagen_producto(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    producto_id: i64,
+) -> Result<(), ErrorMostrador> {
+    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    bd.con_conexion(|conn| imagenes::eliminar_imagen_producto(conn, producto_id))
+}
+
+/// Quita la referencia de imagen de una variante.
+#[tauri::command]
+pub fn eliminar_imagen_variante(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    variante_id: i64,
+) -> Result<(), ErrorMostrador> {
+    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    bd.con_conexion(|conn| imagenes::eliminar_imagen_variante(conn, variante_id))
+}
+
+/// Devuelve una imagen WebP almacenada como `data:image/webp;base64,...` (sin ampliar CSP).
+#[tauri::command]
+pub fn obtener_imagen_data_url(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    hash: String,
+    variante: String,
+) -> Result<String, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let _actor = crate::seguridad::resolver_sesion(conn, token.as_deref())?;
+        Ok(())
+    })?;
+    imagenes::obtener_imagen_data_url(bd.dir_datos(), &hash, &variante)
+}
+
+/// Elimina archivos WebP huérfanos no referenciados por ningún producto ni variante.
+#[tauri::command]
+pub fn limpiar_imagenes_huerfanas(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+) -> Result<usize, ErrorMostrador> {
+    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
+    let dir = bd.dir_datos().to_path_buf();
+    bd.con_conexion(|conn| imagenes::limpiar_imagenes_huerfanas(conn, &dir))
+}
+
+/// Previsualiza el próximo SKU según el modo configurado en `perfil_comercio`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn previsualizar_proximo_sku(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    categoria_id: Option<i64>,
+    nombre: Option<String>,
+    marca: Option<String>,
+    talle: Option<String>,
+    color: Option<String>,
+    codigo_barras: Option<String>,
+) -> Result<String, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = crate::seguridad::resolver_sesion(conn, token.as_deref())?;
+        if actor.seguridad_activa
+            && !actor.tiene_permiso("catalog.view")
+            && !actor.tiene_permiso("catalog.edit")
+        {
+            return Err(ErrorMostrador::PermisoDenegado(
+                "No tenés permiso para consultar SKUs.".to_string(),
+            ));
+        }
+        sku::previsualizar_proximo_sku(
+            conn,
+            &ContextoSku {
+                categoria_id,
+                nombre,
+                marca,
+                talle,
+                color,
+                codigo_barras,
+            },
+        )
+    })
+}
+
+/// Asigna SKU automático a todos los productos sin SKU o con prefijo temporal `TMP-*`.
+#[tauri::command]
+pub fn generar_skus_faltantes(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+) -> Result<usize, ErrorMostrador> {
+    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    bd.con_conexion(sku::generar_skus_faltantes)
+}
+
+/// Previsualiza una importación masiva CSV antes de persistir cambios.
+#[tauri::command]
+pub fn previsualizar_importacion_csv(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    contenido_csv: String,
+) -> Result<VistaPreviaImportacionCsv, ErrorMostrador> {
+    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    bd.con_conexion(|conn| importacion_csv::previsualizar_importacion_csv(conn, &contenido_csv))
+}
+
+/// Importa productos desde CSV de forma transaccional.
+#[tauri::command]
+pub fn importar_productos_csv(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    contenido_csv: String,
+    actualizar_existentes: bool,
+) -> Result<ResumenImportacionCsv, ErrorMostrador> {
+    let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    bd.con_conexion(|conn| {
+        importacion_csv::importar_productos_csv(conn, &actor, &contenido_csv, actualizar_existentes)
+    })
+}
+
+/// Lista los números de serie/garantía asociados a un producto.
+#[tauri::command]
+pub fn listar_series_producto(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    producto_id: i64,
+) -> Result<Vec<SerieProducto>, ErrorMostrador> {
+    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
+    bd.con_conexion(|conn| series::listar_series_producto(conn, producto_id))
+}
+
+/// Crea o actualiza un número de serie/garantía de producto.
+#[tauri::command]
+pub fn guardar_serie_producto(
+    bd: State<'_, BaseDatos>,
+    token: Option<String>,
+    entrada: EntradaSerieProducto,
+) -> Result<SerieProducto, ErrorMostrador> {
+    let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    bd.con_conexion(|conn| series::guardar_serie_producto(conn, &actor, &entrada))
 }

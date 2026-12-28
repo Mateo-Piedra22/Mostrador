@@ -3,8 +3,12 @@
 pub mod auxiliares;
 pub mod balanza;
 pub mod compras;
+pub mod imagenes;
+pub mod importacion_csv;
 pub mod precios;
 pub mod productos;
+pub mod series;
+pub mod sku;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -150,6 +154,7 @@ mod tests {
                         nro_comprobante: "FC-A-0001".to_string(),
                         pagado_de_caja: false,
                         actualizar_costo: true,
+                        actualizar_precio_venta: false,
                         nota: "Reposición".to_string(),
                         items: vec![CompraItemEntrada {
                             producto_id: Some(prod.producto.id),
@@ -157,6 +162,9 @@ mod tests {
                             nombre: prod.producto.nombre.clone(),
                             cantidad_milli: 5_000,
                             costo_unit_centavos: 320_000,
+                            lote: String::new(),
+                            vence_el: String::new(),
+                            nuevo_precio_venta_centavos: None,
                         }],
                     },
                 )
@@ -349,6 +357,8 @@ mod tests {
                         stock_milli: 5_000,
                         precio_extra_centavos: 0,
                         activa: true,
+                        imagen_hash: String::new(),
+                        imagen_alt: String::new(),
                     }],
                     lotes: vec![LoteProducto {
                         id: 0,

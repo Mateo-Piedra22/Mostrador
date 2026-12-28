@@ -56,6 +56,12 @@ pub struct VarianteProducto {
     pub precio_extra_centavos: i64,
     /// Activa.
     pub activa: bool,
+    /// Hash SHA-256 de imagen WebP asociada a la variante.
+    #[serde(default)]
+    pub imagen_hash: String,
+    /// Texto alternativo de accesibilidad.
+    #[serde(default)]
+    pub imagen_alt: String,
 }
 
 /// Lote con fecha de vencimiento (dietética/farmacia/alimentos).
@@ -133,6 +139,12 @@ pub struct ProductoCatalogo {
     pub activo: bool,
     /// Código de barras principal.
     pub codigo_principal: String,
+    /// Hash SHA-256 de imagen WebP asociada (vacío si no tiene).
+    #[serde(default)]
+    pub imagen_hash: String,
+    /// Texto alternativo de accesibilidad.
+    #[serde(default)]
+    pub imagen_alt: String,
 }
 
 /// Entrada para crear o actualizar un producto junto con sus satélites.
@@ -306,7 +318,8 @@ pub fn listar_productos(
                     SELECT cb.codigo FROM producto_codigos_barras cb
                     WHERE cb.producto_id = p.id
                     ORDER BY cb.es_principal DESC, cb.id ASC LIMIT 1
-                ), '')
+                ), ''),
+                p.imagen_hash, p.imagen_alt
          FROM productos p
          LEFT JOIN categorias c ON c.id = p.categoria_id
          LEFT JOIN proveedores pr ON pr.id = p.proveedor_id
@@ -356,6 +369,8 @@ pub fn listar_productos(
                 favorito: r.get::<_, i64>(22)? != 0,
                 activo: r.get::<_, i64>(23)? != 0,
                 codigo_principal: r.get(24)?,
+                imagen_hash: r.get(25)?,
+                imagen_alt: r.get(26)?,
             })
         },
     )?;
@@ -393,7 +408,8 @@ pub fn obtener_producto_detalle(
                         SELECT cb.codigo FROM producto_codigos_barras cb
                         WHERE cb.producto_id = p.id
                         ORDER BY cb.es_principal DESC, cb.id ASC LIMIT 1
-                    ), '')
+                    ), ''),
+                    p.imagen_hash, p.imagen_alt
              FROM productos p
              LEFT JOIN categorias c ON c.id = p.categoria_id
              LEFT JOIN proveedores pr ON pr.id = p.proveedor_id
@@ -429,6 +445,8 @@ pub fn obtener_producto_detalle(
                     favorito: r.get::<_, i64>(22)? != 0,
                     activo: r.get::<_, i64>(23)? != 0,
                     codigo_principal: r.get(24)?,
+                    imagen_hash: r.get(25)?,
+                    imagen_alt: r.get(26)?,
                 })
             },
         )
@@ -454,7 +472,7 @@ pub fn obtener_producto_detalle(
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut stmt_var = conn.prepare(
-        "SELECT id, atributos_json, sku_variante, stock_milli, precio_extra_centavos, activa
+        "SELECT id, atributos_json, sku_variante, stock_milli, precio_extra_centavos, activa, imagen_hash, imagen_alt
          FROM producto_variantes WHERE producto_id = ?1 ORDER BY id ASC",
     )?;
     let variantes = stmt_var
@@ -466,6 +484,8 @@ pub fn obtener_producto_detalle(
                 stock_milli: r.get(3)?,
                 precio_extra_centavos: r.get(4)?,
                 activa: r.get::<_, i64>(5)? != 0,
+                imagen_hash: r.get(6)?,
+                imagen_alt: r.get(7)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

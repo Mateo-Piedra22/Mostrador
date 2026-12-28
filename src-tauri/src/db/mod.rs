@@ -2,19 +2,19 @@
 
 pub mod migracion_legacy;
 pub mod migraciones;
+pub mod perfil;
 pub mod semilla;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 
-use rusqlite::backup::Backup;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::core::fecha::ahora_local_iso;
 use crate::db::semilla::ModulosRubro;
 use crate::error::ErrorMostrador;
+use crate::reportes::respaldos::{self, ResultadoRestauracion};
 
 /// Estado de salud e inventario básico de la base de datos.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,21 +131,150 @@ impl BaseDatos {
         f(&mut guard)
     }
 
-    /// Crea un respaldo consistente en caliente usando la API `Backup` de SQLite.
+    /// Crea un respaldo consistente en caliente unificado en `<dir_datos>/respaldos/`.
     pub fn crear_respaldo_en_caliente(&self) -> Result<PathBuf, ErrorMostrador> {
-        let dir_backups = self.dir_datos.join("backups");
-        std::fs::create_dir_all(&dir_backups)?;
-        let sello = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let destino = dir_backups.join(format!("mostrador-{sello}.db"));
-
-        let guard = self
+        let mut guard = self
             .conn
             .lock()
             .map_err(|_| ErrorMostrador::BaseDatos("Bloqueo interno de conexión.".to_string()))?;
-        let mut dst = Connection::open(&destino)?;
-        let respaldo = Backup::new(&guard, &mut dst)?;
-        respaldo.run_to_completion(50, Duration::from_millis(5), None)?;
-        Ok(destino)
+        let arch = respaldos::crear_respaldo_comprimido(&mut guard, &self.dir_datos)?;
+        Ok(PathBuf::from(arch.ruta))
+    }
+
+    /// Restaura atómicamente un respaldo validado con `PRAGMA integrity_check` (`BE-15`).
+    ///
+    /// Crea antes un respaldo automático `pre_restore_*`, reemplaza `mostrador.db`
+    /// cerrando/reabriendo la conexión dentro del `Mutex` sin `panic!` y revoca sesiones.
+    pub fn restaurar_respaldo(
+        &self,
+        nombre_archivo: &str,
+    ) -> Result<ResultadoRestauracion, ErrorMostrador> {
+        if self.ruta == Path::new(":memory:") {
+            return Err(ErrorMostrador::Validacion(
+                "No se puede restaurar sobre una base en memoria.".to_string(),
+            ));
+        }
+
+        let ruta_temp = respaldos::preparar_archivo_restauracion(&self.dir_datos, nombre_archivo)?;
+
+        let mut guard = self
+            .conn
+            .lock()
+            .map_err(|_| ErrorMostrador::BaseDatos("Bloqueo interno de conexión.".to_string()))?;
+
+        let respaldo_previo = match respaldos::crear_respaldo_con_prefijo(
+            &mut guard,
+            &self.dir_datos,
+            "pre_restore",
+            false,
+            false,
+        ) {
+            Ok(arch) => arch.nombre,
+            Err(err) => {
+                if let Err(rm_err) = std::fs::remove_file(&ruta_temp) {
+                    eprintln!("No se pudo limpiar temporal de restauración: {rm_err}");
+                }
+                return Err(err);
+            }
+        };
+
+        if let Err(err) = guard.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+            eprintln!("Advertencia al ejecutar checkpoint WAL previo a restauración: {err}");
+        }
+
+        // Liberar conexión activa reemplazándola temporalmente por una en memoria (cero unsafe)
+        let placeholder = Connection::open_in_memory()?;
+        let conexion_anterior = std::mem::replace(&mut *guard, placeholder);
+        drop(conexion_anterior);
+
+        let wal_path = PathBuf::from(format!("{}-wal", self.ruta.display()));
+        let shm_path = PathBuf::from(format!("{}-shm", self.ruta.display()));
+        let rollback_path = self
+            .dir_datos
+            .join("respaldos")
+            .join("rollback_actual.sqlite");
+
+        if self.ruta.exists() {
+            std::fs::copy(&self.ruta, &rollback_path).map_err(|e| {
+                ErrorMostrador::Io(format!(
+                    "No se pudo resguardar base actual antes de restaurar: {e}"
+                ))
+            })?;
+        }
+        if wal_path.exists() {
+            if let Err(err) = std::fs::remove_file(&wal_path) {
+                eprintln!("Advertencia eliminando WAL anterior: {err}");
+            }
+        }
+        if shm_path.exists() {
+            if let Err(err) = std::fs::remove_file(&shm_path) {
+                eprintln!("Advertencia eliminando SHM anterior: {err}");
+            }
+        }
+
+        // Intentar rename atómico; si cruza volumen, copiar y eliminar temporal
+        let swap_res = std::fs::rename(&ruta_temp, &self.ruta).or_else(|_| {
+            std::fs::copy(&ruta_temp, &self.ruta).map(|_| ())?;
+            if let Err(rm_err) = std::fs::remove_file(&ruta_temp) {
+                eprintln!("No se pudo eliminar temporal tras copia: {rm_err}");
+            }
+            Ok::<(), std::io::Error>(())
+        });
+        if let Err(err) = swap_res {
+            if rollback_path.exists() {
+                if let Err(rb_err) = std::fs::copy(&rollback_path, &self.ruta) {
+                    eprintln!("Error crítico revirtiendo base: {rb_err}");
+                }
+            }
+            if let Ok(mut restaurada) = Connection::open(&self.ruta) {
+                if let Ok(()) = Self::configurar_y_preparar(&mut restaurada) {
+                    *guard = restaurada;
+                }
+            }
+            return Err(ErrorMostrador::Io(format!(
+                "No se pudo reemplazar la base de datos: {err}"
+            )));
+        }
+
+        let nueva_conn = match Connection::open(&self.ruta)
+            .map_err(ErrorMostrador::from)
+            .and_then(|mut c| {
+                Self::configurar_y_preparar(&mut c)?;
+                Ok(c)
+            }) {
+            Ok(c) => c,
+            Err(err) => {
+                // Revertir al archivo anterior si la base restaurada no abre correctamente
+                if rollback_path.exists() {
+                    if let Err(rb_err) = std::fs::copy(&rollback_path, &self.ruta) {
+                        eprintln!("Error revirtiendo base tras fallo de apertura: {rb_err}");
+                    }
+                }
+                if let Ok(mut anterior) = Connection::open(&self.ruta) {
+                    if let Ok(()) = Self::configurar_y_preparar(&mut anterior) {
+                        *guard = anterior;
+                    }
+                }
+                return Err(err);
+            }
+        };
+
+        if rollback_path.exists() {
+            if let Err(rm_err) = std::fs::remove_file(&rollback_path) {
+                eprintln!("No se pudo eliminar copia rollback temporal: {rm_err}");
+            }
+        }
+
+        crate::seguridad::revocar_todas_las_sesiones(&nueva_conn)?;
+        *guard = nueva_conn;
+
+        Ok(ResultadoRestauracion {
+            restaurado: true,
+            requiere_reinicio: true,
+            respaldo_previo,
+            mensaje: "Respaldo restaurado y verificado correctamente. Reiniciá Mostrador e iniciá sesión nuevamente."
+                .to_string(),
+        })
     }
 
     /// Ejecuta un checkpoint WAL truncado para liberar locks antes de cerrar o actualizar.
@@ -296,7 +425,7 @@ mod tests {
         let db = BaseDatos::en_memoria().unwrap();
         let estado = db.obtener_estado("0.4.0", true, true).unwrap();
         assert!(estado.integridad_ok);
-        assert_eq!(estado.version_esquema, 6);
+        assert_eq!(estado.version_esquema, 7);
         assert_eq!(estado.total_alicuotas_iva, Some(6));
         assert_eq!(estado.total_medios_pago, Some(6));
 

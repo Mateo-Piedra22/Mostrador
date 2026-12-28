@@ -146,16 +146,38 @@ pub fn descartar_espera(
 }
 
 /// Confirma una venta en una única transacción ACID (requiere `pos.sell`).
+/// Si `impresion_automatica` está activa y falla la impresora, NO revierte la venta e informa en `advertencia_impresion`.
 #[tauri::command]
 pub fn confirmar_venta(
     token: Option<String>,
     entrada: EntradaConfirmarVenta,
     bd: State<'_, BaseDatos>,
 ) -> Result<VentaDetalle, ErrorMostrador> {
-    bd.con_conexion(|conn| {
+    let (mut detalle, auto_print, cfg_imp) = bd.con_conexion(|conn| {
         let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
-        ventas::confirmar_venta(conn, &actor, &entrada)
-    })
+        let det = ventas::confirmar_venta(conn, &actor, &entrada)?;
+        let perf = crate::db::perfil::obtener_perfil_completo(conn)?;
+        let cfg = crate::impresion::escpos::obtener_config_impresora(conn)?;
+        Ok((det, perf.impresion_automatica, cfg))
+    })?;
+    if auto_print && cfg_imp.tipo_conexion != "navegador" {
+        let res_imp = bd
+            .con_conexion(|conn| {
+                crate::impresion::comprobante::obtener_comprobante_venta(conn, detalle.id)
+            })
+            .and_then(|cmp| {
+                let datos =
+                    crate::impresion::comprobante::datos_ticket_desde_comprobante(&cmp, false);
+                let bytes = crate::impresion::escpos::generar_bytes_ticket(&datos, &cfg_imp);
+                crate::impresion::escpos::enviar_por_config(&cfg_imp, &bytes)
+            });
+        if let Err(err) = res_imp {
+            detalle.advertencia_impresion = Some(format!(
+                "La venta quedó registrada, pero no se pudo imprimir automáticamente: {err}"
+            ));
+        }
+    }
+    Ok(detalle)
 }
 
 /// Lista ventas con filtros combinables (requiere `sales.view`).
@@ -276,15 +298,28 @@ pub fn anular_movimiento_caja(
 }
 
 /// Cierra el turno de caja activo con conteo por billetes o monto directo (requiere `cash.close`).
+/// Si `respaldar_al_cerrar_turno` está activo, dispara un respaldo silencioso no bloqueante.
 #[tauri::command]
 pub fn cerrar_turno(
     token: Option<String>,
     entrada: EntradaCerrarTurno,
     bd: State<'_, BaseDatos>,
 ) -> Result<TurnoCaja, ErrorMostrador> {
+    let dir = bd.dir_datos().to_path_buf();
     bd.con_conexion(|conn| {
         let actor = seguridad::exigir_permiso(conn, token.as_deref(), "cash.close")?;
-        caja::cerrar_turno(conn, &actor, &entrada)
+        let turno = caja::cerrar_turno(conn, &actor, &entrada)?;
+        if let Ok(cfg_bk) = crate::reportes::respaldos::obtener_config_respaldo(conn) {
+            if cfg_bk.respaldar_al_cerrar_turno {
+                if let Err(err) = crate::reportes::respaldos::crear_respaldo_comprimido(conn, &dir)
+                {
+                    eprintln!(
+                        "Advertencia al respaldar automáticamente tras cierre de turno: {err}"
+                    );
+                }
+            }
+        }
+        Ok(turno)
     })
 }
 

@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Pause, Plus, ShieldCheck, ShoppingCart, Trash2 } from "lucide-react";
+import { Pause, Printer, ShieldCheck, ShoppingCart, Trash2 } from "lucide-react";
+import { MiniaturaProducto } from "./catalogo/SelectorImagenProducto";
+import { type DatosComprobante } from "./comprobantes/ComprobanteImprimible";
+import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { ModalSupervisor } from "./ModalSupervisor";
-import { resolverCodigoBarrasPos, useEscanerHidGlobal } from "../lib/catalogo";
+import {
+  guardarProducto,
+  listarListasPrecios,
+  obtenerImagenDataUrl,
+  reproducirBeepEscaner,
+  resolverCodigoBarrasPos,
+  useEscanerHidGlobal,
+  type ListaPrecio,
+} from "../lib/catalogo";
+import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
   aplicarBpsHalfUp,
@@ -12,7 +24,9 @@ import {
   parsearBpsEs,
   parsearCentavosEs,
 } from "../lib/dinero";
+import { comprobanteDtoADatos, ventaAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
+import { imprimirVentaTicket, obtenerComprobanteVenta } from "../lib/reportes_impresion";
 import { enEntornoTauri } from "../lib/tauri";
 import {
   aparcarCarrito,
@@ -41,13 +55,18 @@ interface TramoPagoUi {
 
 /** Punto de Venta operativo con carrito persistido en SQLite, aritmética exacta y RBAC real. */
 export function PanelPos() {
+  const { perfil, moduloActivo } = usePerfil();
+  const listasActivas = moduloActivo("mod_listas_precios");
   const { puede } = useSesion();
   const puedeDescuento = puede("pos.discount");
+  const puedeAltaRapida = puede("catalog.edit");
 
   const [busqueda, setBusqueda] = useState("");
   const [productos, setProductos] = useState<ProductoPos[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
   const [clientes, setClientes] = useState<ClienteResumen[]>([]);
+  const [listasPrecios, setListasPrecios] = useState<ListaPrecio[]>([]);
+  const [listaPrecioId, setListaPrecioId] = useState<number | null>(null);
   const [lineas, setLineas] = useState<LineaCarrito[]>([]);
   const [esperas, setEsperas] = useState<CarritoEspera[]>([]);
   const [descuentoTexto, setDescuentoTexto] = useState("0");
@@ -61,6 +80,18 @@ export function PanelPos() {
   const [tokenAutorizacion, setTokenAutorizacion] = useState<string | null>(null);
   const [autorizadoPor, setAutorizadoPor] = useState<string | null>(null);
   const [modalSupAbierto, setModalSupAbierto] = useState(false);
+  const [ultimaVenta, setUltimaVenta] = useState<DatosComprobante | null>(null);
+  const [modalCompAbierto, setModalCompAbierto] = useState(false);
+  const [lineaFlashId, setLineaFlashId] = useState<string | null>(null);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const thumbsPedidosRef = useRef<Set<string>>(new Set());
+
+  // Alta rápida cuando un código escaneado no existe en catálogo
+  const [altaCodigo, setAltaCodigo] = useState<string | null>(null);
+  const [altaNombre, setAltaNombre] = useState("");
+  const [altaPrecio, setAltaPrecio] = useState("");
+  const altaDlgRef = useRef<HTMLDialogElement>(null);
+
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
   // Ref para serializar escaneos HID rápidos sin perder ítems por closures stale.
@@ -75,15 +106,28 @@ export function PanelPos() {
 
   const cargarInicial = useCallback(async () => {
     try {
-      const [prods, mps, clis, ce] = await Promise.all([
+      const [prods, mps, clis, ce, lsts] = await Promise.all([
         listarProductosPos(),
         listarMediosPago(true),
         listarClientes(),
         obtenerCarritoYEsperas("caja-1"),
+        listarListasPrecios().catch(() => []),
       ]);
       setProductos(prods);
       setMedios(mps);
       setClientes(clis);
+      setListasPrecios(lsts);
+      for (const p of prods) {
+        if (p.imagen_hash && !thumbsPedidosRef.current.has(p.imagen_hash)) {
+          const h = p.imagen_hash;
+          thumbsPedidosRef.current.add(h);
+          void obtenerImagenDataUrl(h, "thumb")
+            .then((url) => {
+              if (url) setThumbs((prev) => ({ ...prev, [h]: url }));
+            })
+            .catch(() => {});
+        }
+      }
       setLineas(ce.activo.lineas);
       lineasRef.current = ce.activo.lineas;
       setEsperas(ce.esperas);
@@ -211,11 +255,27 @@ export function PanelPos() {
       try {
         const res = await resolverCodigoBarrasPos(codigo);
         if (!res) {
-          setAviso({ tipo: "err", texto: `No se encontró un producto para el código "${codigo}".` });
+          reproducirBeepEscaner("error");
+          if (puedeAltaRapida) {
+            setAltaCodigo(codigo);
+            setAltaNombre("");
+            setAltaPrecio("");
+            setAviso({
+              tipo: "info",
+              texto: `Código "${codigo}" no encontrado. Podés darlo de alta rápido sin perder el carrito.`,
+            });
+          } else {
+            setAviso({
+              tipo: "err",
+              texto: `No se encontró un producto para el código "${codigo}".`,
+            });
+          }
           return;
         }
         const actuales = lineasRef.current;
         const existente = actuales.find((l) => l.producto_id === res.producto_id);
+        const nuevaLineaId =
+          existente?.linea_id ?? `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const nuevas: LineaCarrito[] = existente
           ? actuales.map((l) =>
               l.linea_id === existente.linea_id
@@ -225,7 +285,7 @@ export function PanelPos() {
           : [
               ...actuales,
               {
-                linea_id: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                linea_id: nuevaLineaId,
                 producto_id: res.producto_id,
                 sku: res.sku,
                 nombre: res.nombre,
@@ -240,19 +300,43 @@ export function PanelPos() {
               },
             ];
         await persistir(nuevas);
+        setLineaFlashId(nuevaLineaId);
+        reproducirBeepEscaner("ok");
+        window.setTimeout(() => setLineaFlashId(null), 900);
         setAviso({
           tipo: "ok",
           texto: `Escaneado (${res.origen}): ${res.nombre} (+${formatearMilesimasEs(res.cantidad_milli)} ${res.unidad}).`,
         });
       } catch (err) {
+        reproducirBeepEscaner("error");
         setAviso({
           tipo: "err",
           texto: extraerMensajeError(err, `Error al resolver el código "${codigo}".`),
         });
       }
     },
-    [persistir],
+    [persistir, puedeAltaRapida],
   );
+
+  // Atajo F10 para reimprimir último ticket
+  useEffect(() => {
+    function onKey(ev: KeyboardEvent) {
+      if (ev.key === "F10" && ultimaVenta) {
+        ev.preventDefault();
+        setModalCompAbierto(true);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ultimaVenta]);
+
+  // Control del diálogo de alta rápida
+  useEffect(() => {
+    const dlg = altaDlgRef.current;
+    if (!dlg) return;
+    if (altaCodigo !== null && !dlg.open) dlg.showModal();
+    if (altaCodigo === null && dlg.open) dlg.close();
+  }, [altaCodigo]);
 
   useEscanerHidGlobal((codigo) => {
     void manejarCodigoEscaneado(codigo);
@@ -324,6 +408,7 @@ export function PanelPos() {
         pagos,
         descuento_bps: descuentoBps,
         cliente_id: clienteId,
+        lista_precio_id: listasActivas ? listaPrecioId : null,
         abonado_centavos: abonado,
         nota,
         presupuesto_origen_id: presupuestoId,
@@ -332,14 +417,25 @@ export function PanelPos() {
       });
       setTokenAutorizacion(null);
       setAutorizadoPor(null);
+      if (enEntornoTauri()) {
+        try {
+          const dto = await obtenerComprobanteVenta(venta.id);
+          setUltimaVenta(comprobanteDtoADatos(dto, "venta"));
+        } catch {
+          setUltimaVenta(ventaAComprobante(venta, perfil, "venta"));
+        }
+      } else {
+        setUltimaVenta(ventaAComprobante(venta, perfil, "venta"));
+      }
       await cargarInicial();
       setAbonadoTexto("");
       setTramos([
         { id: "p-1", codigo: medios[0]?.codigo ?? "efectivo", montoTexto: "", cuotas: 1, referencia: "" },
       ]);
+      const adv = venta.advertencia_impresion ? ` · Aviso impresión: ${venta.advertencia_impresion}` : "";
       setAviso({
-        tipo: "ok",
-        texto: `Venta #${venta.id} confirmada por ${formatearCentavosEs(venta.total_centavos)}. Vuelto: ${formatearCentavosEs(venta.vuelto_centavos)}.`,
+        tipo: venta.advertencia_impresion ? "info" : "ok",
+        texto: `Venta #${venta.id} confirmada por ${formatearCentavosEs(venta.total_centavos)}. Vuelto: ${formatearCentavosEs(venta.vuelto_centavos)}.${adv}`,
       });
     } catch (err) {
       setAviso({
@@ -422,6 +518,7 @@ export function PanelPos() {
           <form onSubmit={(e) => void manejarBuscar(e)} className="acciones-fila">
             <input
               type="search"
+              data-scanner-ok="true"
               placeholder="Buscar por nombre, SKU o código de barras…"
               aria-label="Buscar producto"
               value={busqueda}
@@ -447,7 +544,12 @@ export function PanelPos() {
                   className="modulo-check"
                   onClick={() => void agregarProducto(p)}
                 >
-                  <Plus size={16} aria-hidden="true" style={{ flexShrink: 0 }} />
+                  <MiniaturaProducto
+                    src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
+                    alt={p.imagen_alt || p.nombre}
+                    nombre={p.nombre}
+                    tamano={40}
+                  />
                   <div style={{ textAlign: "left", minWidth: 0 }}>
                     <strong dir="auto">{p.nombre}</strong>
                     <span className="mono" style={{ overflowWrap: "anywhere" }}>
@@ -519,7 +621,10 @@ export function PanelPos() {
                   </tr>
                 ) : (
                   lineas.map((l) => (
-                    <tr key={l.linea_id}>
+                    <tr
+                      key={l.linea_id}
+                      className={lineaFlashId === l.linea_id ? "item-recien-agregado" : undefined}
+                    >
                       <td dir="auto">{l.nombre}</td>
                       <td className="mono">
                         {formatearMilesimasEs(l.cantidad_milli)} {l.unidad}
@@ -568,6 +673,25 @@ export function PanelPos() {
                 ))}
               </select>
             </div>
+            {listasActivas && listasPrecios.length > 0 && (
+              <div className="campo">
+                <label htmlFor="pos-lista">Lista de precios</label>
+                <select
+                  id="pos-lista"
+                  value={listaPrecioId ?? ""}
+                  onChange={(e) =>
+                    setListaPrecioId(e.target.value ? Number(e.target.value) : null)
+                  }
+                >
+                  <option value="">Precio base</option>
+                  {listasPrecios.map((lp) => (
+                    <option key={lp.id} value={lp.id}>
+                      {lp.nombre} ({formatearBpsEs(lp.ajuste_bps, 1)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="campo">
               <label htmlFor="pos-desc">Descuento (%)</label>
               <div className="input-con-boton">
@@ -709,9 +833,148 @@ export function PanelPos() {
             <button type="button" className="btn" onClick={() => void manejarGuardarPresupuesto()}>
               Guardar presupuesto
             </button>
+            {ultimaVenta && (
+              <button type="button" className="btn btn-sm" onClick={() => setModalCompAbierto(true)}>
+                <Printer size={14} aria-hidden="true" />
+                <span>Último ticket (F10)</span>
+              </button>
+            )}
           </div>
         </section>
       </div>
+
+      <ModalComprobante
+        abierto={modalCompAbierto}
+        datos={ultimaVenta}
+        anchoInicial={perfil.ancho_ticket}
+        titulo={ultimaVenta ? `Comprobante #${ultimaVenta.id}` : "Comprobante"}
+        onCerrar={() => setModalCompAbierto(false)}
+        onImprimirDirecto={
+          enEntornoTauri() && ultimaVenta
+            ? (ancho, esCambio) => imprimirVentaTicket(ultimaVenta.id, ancho, esCambio)
+            : undefined
+        }
+      />
+
+      <dialog
+        ref={altaDlgRef}
+        className="modal"
+        aria-labelledby="titulo-alta-rapida"
+        onCancel={(e) => {
+          e.preventDefault();
+          setAltaCodigo(null);
+        }}
+      >
+        <div className="modal-head">
+          <h2 id="titulo-alta-rapida">Alta rápida de producto</h2>
+        </div>
+        <form
+          className="modal-body form-stack"
+          onSubmit={async (ev) => {
+            ev.preventDefault();
+            if (!altaCodigo) return;
+            const precioC = parsearCentavosEs(altaPrecio);
+            if (!precioC || precioC <= 0) {
+              setAviso({ tipo: "err", texto: "Ingresá un precio de venta válido." });
+              return;
+            }
+            try {
+              const guardado = await guardarProducto({
+                id: null,
+                sku: altaCodigo,
+                nombre: altaNombre.trim(),
+                variante: "",
+                marca: "",
+                ubicacion: "",
+                categoria_id: null,
+                proveedor_id: null,
+                unidad_id: null,
+                alicuota_iva_id: null,
+                costo_centavos: null,
+                precio_centavos: precioC,
+                stock_milli: 0,
+                stock_min_milli: 0,
+                stock_obj_milli: 0,
+                controla_stock: true,
+                es_pesable: false,
+                es_combo: false,
+                favorito: false,
+                activo: true,
+                codigos: [
+                  {
+                    id: 0,
+                    codigo: altaCodigo,
+                    es_principal: true,
+                    cantidad_bulto_milli: 1000,
+                  },
+                ],
+                variantes: [],
+                lotes: [],
+                combo_componentes: [],
+              });
+              setAltaCodigo(null);
+              const prod = guardado.producto;
+              await persistir([
+                ...lineasRef.current,
+                {
+                  linea_id: `ln-${Date.now()}`,
+                  producto_id: prod.id,
+                  sku: prod.sku,
+                  nombre: prod.nombre,
+                  variante: "",
+                  unidad: prod.unidad_codigo || "un",
+                  cantidad_milli: 1000,
+                  precio_unit_centavos: prod.precio_centavos,
+                  precio_orig_centavos: prod.precio_centavos,
+                  costo_unit_centavos: prod.costo_centavos,
+                  alicuota_iva_bps: prod.alicuota_iva_bps,
+                  nota: "",
+                },
+              ]);
+              setAviso({ tipo: "ok", texto: `Producto "${prod.nombre}" creado y agregado al ticket.` });
+            } catch (err) {
+              setAviso({
+                tipo: "err",
+                texto: extraerMensajeError(err, "No se pudo dar de alta el producto."),
+              });
+            }
+          }}
+        >
+          <p className="texto-suave">
+            Código escaneado: <strong className="mono">{altaCodigo}</strong>. Se conservarán los
+            ítems actuales del ticket.
+          </p>
+          <div className="campo">
+            <label htmlFor="alta-rapida-nom">Nombre</label>
+            <input
+              id="alta-rapida-nom"
+              type="text"
+              required
+              value={altaNombre}
+              onChange={(e) => setAltaNombre(e.target.value)}
+            />
+          </div>
+          <div className="campo">
+            <label htmlFor="alta-rapida-precio">Precio de venta ($)</label>
+            <input
+              id="alta-rapida-precio"
+              type="text"
+              inputMode="decimal"
+              required
+              value={altaPrecio}
+              onChange={(e) => setAltaPrecio(e.target.value)}
+            />
+          </div>
+          <div className="modal-foot" style={{ padding: 0, border: 0 }}>
+            <button type="button" className="btn" onClick={() => setAltaCodigo(null)}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn btn-primario">
+              Crear y agregar
+            </button>
+          </div>
+        </form>
+      </dialog>
 
       <ModalSupervisor
         abierto={modalSupAbierto}

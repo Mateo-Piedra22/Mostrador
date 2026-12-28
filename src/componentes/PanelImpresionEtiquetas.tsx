@@ -1,16 +1,30 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Barcode, Printer } from "lucide-react";
-import { parsearEnteroNoNegativo } from "../lib/dinero";
+import { Barcode, Plus, Printer, Trash2 } from "lucide-react";
+import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
+import { listarProductosCatalogo, type ProductoCatalogo } from "../lib/catalogo";
+import { formatearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
 import {
   abrirCajonDinero,
   generarEtiquetaGeometria,
   guardarConfigImpresora,
   imprimirTicketPrueba,
+  listarImpresorasSistema,
   obtenerConfigImpresora,
   type ConfigImpresora,
   type GeometriaEtiqueta,
+  type InfoImpresora,
 } from "../lib/reportes_impresion";
+
+interface EtiquetaEnLote {
+  id: string;
+  titulo: string;
+  precioTexto: string;
+  codigo: string;
+  formato: "ean13" | "code128";
+  copias: number;
+  geometria: GeometriaEtiqueta;
+}
 
 export function PanelImpresionEtiquetas() {
   const [cfg, setCfg] = useState<ConfigImpresora>({
@@ -22,19 +36,30 @@ export function PanelImpresionEtiquetas() {
     abrir_cajon_efectivo: false,
     cortar_papel: true,
     copias: 1,
+    codepage_escpos: 19,
   });
+  const [impresoras, setImpresoras] = useState<InfoImpresora[]>([]);
+  const [catalogo, setCatalogo] = useState<ProductoCatalogo[]>([]);
+  const [busquedaProd, setBusquedaProd] = useState("");
+  const [lote, setLote] = useState<EtiquetaEnLote[]>([]);
+
+  // Alta manual opcional
   const [formato, setFormato] = useState<"ean13" | "code128">("ean13");
-  const [codigo, setCodigo] = useState("779000112233");
-  const [tituloEtiq, setTituloEtiq] = useState("Producto de ejemplo");
-  const [precioEtiq, setPrecioEtiq] = useState("$ 1.500,00");
-  const [copiasEtiq, setCopiasEtiq] = useState(4);
-  const [geometria, setGeometria] = useState<GeometriaEtiqueta | null>(null);
+  const [codigo, setCodigo] = useState("");
+  const [tituloEtiq, setTituloEtiq] = useState("");
+  const [precioEtiq, setPrecioEtiq] = useState("");
+  const [copiasEtiq, setCopiasEtiq] = useState(2);
+
   const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
     try {
-      const actual = await obtenerConfigImpresora();
+      const [actual, imps] = await Promise.all([
+        obtenerConfigImpresora(),
+        listarImpresorasSistema().catch(() => []),
+      ]);
       setCfg(actual);
+      setImpresoras(imps);
     } catch (err) {
       setMensaje({
         tipo: "err",
@@ -46,6 +71,23 @@ export function PanelImpresionEtiquetas() {
   useEffect(() => {
     void cargar();
   }, [cargar]);
+
+  useEffect(() => {
+    let activo = true;
+    const timer = window.setTimeout(() => {
+      void listarProductosCatalogo(busquedaProd, null, true, false, 12, 0)
+        .then((pag) => {
+          if (activo) setCatalogo(pag.items);
+        })
+        .catch(() => {
+          if (activo) setCatalogo([]);
+        });
+    }, 180);
+    return () => {
+      activo = false;
+      window.clearTimeout(timer);
+    };
+  }, [busquedaProd]);
 
   async function manejarGuardar(ev: FormEvent) {
     ev.preventDefault();
@@ -88,14 +130,57 @@ export function PanelImpresionEtiquetas() {
     }
   }
 
-  async function manejarGenerarEtiqueta(ev: FormEvent) {
+  async function agregarProductoAlLote(p: ProductoCatalogo) {
+    setMensaje(null);
+    const cod = (p.codigo_principal || p.sku).trim();
+    if (!cod) {
+      setMensaje({ tipo: "err", texto: `El producto ${p.nombre} no tiene código ni SKU.` });
+      return;
+    }
+    const fmt: "ean13" | "code128" = /^\d{12,13}$/.test(cod) ? "ean13" : "code128";
+    try {
+      const geo = await generarEtiquetaGeometria(fmt, cod);
+      setLote((prev) => [
+        ...prev,
+        {
+          id: `${p.id}-${Date.now()}`,
+          titulo: p.nombre,
+          precioTexto: formatearCentavosEs(p.precio_centavos),
+          codigo: cod,
+          formato: fmt,
+          copias: 2,
+          geometria: geo,
+        },
+      ]);
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, `No se pudo generar código para ${p.nombre}.`),
+      });
+    }
+  }
+
+  async function manejarAgregarManual(ev: FormEvent) {
     ev.preventDefault();
     setMensaje(null);
     try {
       const geo = await generarEtiquetaGeometria(formato, codigo);
-      setGeometria(geo);
+      setLote((prev) => [
+        ...prev,
+        {
+          id: `manual-${Date.now()}`,
+          titulo: tituloEtiq || codigo,
+          precioTexto: precioEtiq,
+          codigo,
+          formato,
+          copias: copiasEtiq,
+          geometria: geo,
+        },
+      ]);
+      setCodigo("");
+      setTituloEtiq("");
+      setPrecioEtiq("");
     } catch (err) {
-      setGeometria(null);
       setMensaje({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo generar el código de barras."),
@@ -104,12 +189,12 @@ export function PanelImpresionEtiquetas() {
   }
 
   return (
-    <>
+    <div className="form-stack">
       <div className="encabezado-pagina">
         <h1>Impresión Térmica y Etiquetas</h1>
         <p>
-          Motor ESC/POS con codificación PC858 (58mm/80mm), TCP 9100, Windows Print Spooler, cajón
-          monedero y etiquetas EAN-13 / Code 128.
+          Impresoras instaladas en Windows RAW/USB, TCP 9100, cajón monedero y planchas de
+          etiquetas desde productos reales del catálogo (SVG declarativo).
         </p>
       </div>
 
@@ -142,7 +227,7 @@ export function PanelImpresionEtiquetas() {
           >
             <option value="navegador">Navegador / Sistema</option>
             <option value="tcp">Red TCP RAW (9100)</option>
-            <option value="spooler">Windows Print Spooler</option>
+            <option value="spooler">Windows RAW (USB / local)</option>
           </select>
           <select
             aria-label="Ancho de papel"
@@ -179,15 +264,45 @@ export function PanelImpresionEtiquetas() {
               />
             </>
           )}
-          {cfg.tipo_conexion === "spooler" && (
-            <input
-              type="text"
-              placeholder="Nombre en Windows"
-              aria-label="Nombre de impresora en Windows"
-              value={cfg.nombre_spooler}
-              onChange={(e) => setCfg({ ...cfg, nombre_spooler: e.target.value })}
-            />
-          )}
+          {cfg.tipo_conexion === "spooler" &&
+            (impresoras.length > 0 ? (
+              <select
+                aria-label="Impresora de Windows"
+                value={cfg.nombre_spooler}
+                onChange={(e) => setCfg({ ...cfg, nombre_spooler: e.target.value })}
+              >
+                <option value="">Seleccionar impresora…</option>
+                {impresoras.map((im) => (
+                  <option key={im.nombre} value={im.nombre}>
+                    {im.nombre}
+                    {im.predeterminada ? " (Predeterminada)" : ""}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                placeholder="Nombre en Windows"
+                aria-label="Nombre de impresora en Windows"
+                value={cfg.nombre_spooler}
+                onChange={(e) => setCfg({ ...cfg, nombre_spooler: e.target.value })}
+              />
+            ))}
+          <input
+            type="number"
+            min={0}
+            max={255}
+            aria-label="Codepage ESC/POS (19 = CP858)"
+            title="Codepage ESC/POS (19 = CP858)"
+            value={cfg.codepage_escpos ?? 19}
+            style={{ width: 84 }}
+            onChange={(e) =>
+              setCfg({
+                ...cfg,
+                codepage_escpos: parsearEnteroNoNegativo(e.target.value, 255) ?? 19,
+              })
+            }
+          />
           <label className="chip">
             <input
               type="checkbox"
@@ -210,19 +325,82 @@ export function PanelImpresionEtiquetas() {
         </form>
       </section>
 
-      <section className="card">
+      <section className="card no-print form-stack">
+        <h2>Seleccionar productos del catálogo</h2>
+        <input
+          type="search"
+          aria-label="Buscar producto para etiquetar"
+          placeholder="Buscar por nombre, SKU o código de barras…"
+          value={busquedaProd}
+          onChange={(e) => setBusquedaProd(e.target.value)}
+        />
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Productos para etiquetar">
+          <table className="data">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Producto</th>
+                <th>Código</th>
+                <th>Precio vigente</th>
+                <th>Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              {catalogo.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="texto-suave">
+                    Sin productos coincidentes. Podés cargar una etiqueta manual abajo.
+                  </td>
+                </tr>
+              ) : (
+                catalogo.map((p) => (
+                  <tr key={p.id}>
+                    <td className="mono">{p.sku}</td>
+                    <td dir="auto">{p.nombre}</td>
+                    <td className="mono">{p.codigo_principal || "—"}</td>
+                    <td className="mono">{formatearCentavosEs(p.precio_centavos)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void agregarProductoAlLote(p)}
+                      >
+                        <Plus size={14} aria-hidden="true" /> Agregar
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="card form-stack">
         <div className="card-head no-print">
           <h2>
-            <Barcode size={18} aria-hidden="true" /> Generador de etiquetas selectivas
+            <Barcode size={18} aria-hidden="true" /> Generador de etiquetas selectivas ({lote.reduce((a, b) => a + b.copias, 0)})
           </h2>
-          <button type="button" className="btn btn-sm" onClick={() => window.print()}>
-            <Printer size={14} aria-hidden="true" /> Imprimir plancha
-          </button>
+          <div className="acciones-fila">
+            {lote.length > 0 && (
+              <button type="button" className="btn btn-sm" onClick={() => setLote([])}>
+                Vaciar lote
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primario btn-sm"
+              disabled={lote.length === 0}
+              onClick={() => imprimirConModo("etiquetas-a4")}
+            >
+              <Printer size={14} aria-hidden="true" /> Imprimir plancha A4
+            </button>
+          </div>
         </div>
 
-        <form className="acciones-fila no-print" onSubmit={(e) => void manejarGenerarEtiqueta(e)}>
+        <form className="acciones-fila no-print" onSubmit={(e) => void manejarAgregarManual(e)}>
           <select
-            aria-label="Formato de código de barras"
+            aria-label="Formato de código de barras manual"
             value={formato}
             onChange={(e) => setFormato(e.target.value as "ean13" | "code128")}
           >
@@ -231,7 +409,7 @@ export function PanelImpresionEtiquetas() {
           </select>
           <input
             type="text"
-            placeholder="Código"
+            placeholder="Código manual"
             aria-label="Código a codificar"
             spellCheck={false}
             value={codigo}
@@ -247,7 +425,7 @@ export function PanelImpresionEtiquetas() {
           />
           <input
             type="text"
-            placeholder="Precio visible"
+            placeholder="Precio visible (opcional)"
             aria-label="Precio visible en la etiqueta"
             value={precioEtiq}
             onChange={(e) => setPrecioEtiq(e.target.value)}
@@ -262,53 +440,110 @@ export function PanelImpresionEtiquetas() {
               setCopiasEtiq(Math.max(1, parsearEnteroNoNegativo(e.target.value, 40) ?? 1))
             }
           />
-          <button type="submit" className="btn btn-primario">
-            Generar vista previa
+          <button type="submit" className="btn btn-sm">
+            Agregar manual
           </button>
         </form>
 
-        {geometria && (
-          <div className="etiquetas-grid" style={{ marginTop: 16 }}>
-            {Array.from({ length: Math.max(1, Math.min(40, copiasEtiq)) }).map((_, idx) => (
-              <div key={idx} className="etiqueta-card">
-                <strong dir="auto">{tituloEtiq}</strong>
-                <span>{precioEtiq}</span>
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox={`0 0 ${geometria.width} ${geometria.height}`}
-                  width={geometria.width}
-                  height={geometria.height}
-                  role="img"
-                  aria-label={geometria.aria_label}
-                >
-                  <rect width={geometria.width} height={geometria.height} fill="#ffffff" />
-                  <g fill="#000000">
-                    {geometria.bars.map((barra, bIdx) => (
-                      <rect
-                        key={bIdx}
-                        x={barra.x}
-                        y={barra.y}
-                        width={barra.width}
-                        height={barra.height}
+        {lote.length > 0 && (
+          <div className="table-wrap no-print" tabIndex={0} role="region" aria-label="Lote de etiquetas">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Título</th>
+                  <th>Código</th>
+                  <th>Precio</th>
+                  <th>Copias</th>
+                  <th>Quitar</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lote.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.titulo}</td>
+                    <td className="mono">{item.codigo}</td>
+                    <td className="mono">{item.precioTexto || "—"}</td>
+                    <td>
+                      <input
+                        type="number"
+                        min={1}
+                        max={40}
+                        aria-label={`Copias para ${item.titulo}`}
+                        value={item.copias}
+                        style={{ width: 72 }}
+                        onChange={(e) => {
+                          const n = Math.max(1, parsearEnteroNoNegativo(e.target.value, 40) ?? 1);
+                          setLote((prev) =>
+                            prev.map((x) => (x.id === item.id ? { ...x, copias: n } : x)),
+                          );
+                        }}
                       />
-                    ))}
-                  </g>
-                  <text
-                    x={geometria.text_x}
-                    y={geometria.text_y}
-                    fontFamily="monospace"
-                    fontSize={geometria.font_size}
-                    textAnchor="middle"
-                    fill="#000000"
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`Quitar ${item.titulo}`}
+                        onClick={() => setLote((prev) => prev.filter((x) => x.id !== item.id))}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {lote.length > 0 && (
+          <div className="etiquetas-grid" style={{ marginTop: 12 }}>
+            {lote.flatMap((item) =>
+              Array.from({ length: Math.max(1, Math.min(40, item.copias)) }).map((_, idx) => (
+                <div key={`${item.id}-${idx}`} className="etiqueta-card">
+                  <strong dir="auto">{item.titulo}</strong>
+                  {item.precioTexto && <span>{item.precioTexto}</span>}
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox={`0 0 ${item.geometria.width} ${item.geometria.height}`}
+                    width={item.geometria.width}
+                    height={item.geometria.height}
+                    role="img"
+                    aria-label={item.geometria.aria_label}
                   >
-                    {geometria.text}
-                  </text>
-                </svg>
-              </div>
-            ))}
+                    <rect
+                      width={item.geometria.width}
+                      height={item.geometria.height}
+                      fill="#ffffff"
+                    />
+                    <g fill="#000000">
+                      {item.geometria.bars.map((barra, bIdx) => (
+                        <rect
+                          key={bIdx}
+                          x={barra.x}
+                          y={barra.y}
+                          width={barra.width}
+                          height={barra.height}
+                        />
+                      ))}
+                    </g>
+                    <text
+                      x={item.geometria.text_x}
+                      y={item.geometria.text_y}
+                      fontFamily="monospace"
+                      fontSize={item.geometria.font_size}
+                      textAnchor="middle"
+                      fill="#000000"
+                    >
+                      {item.geometria.text}
+                    </text>
+                  </svg>
+                </div>
+              )),
+            )}
           </div>
         )}
       </section>
-    </>
+    </div>
   );
 }

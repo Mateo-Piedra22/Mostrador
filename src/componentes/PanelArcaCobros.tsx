@@ -13,6 +13,7 @@ import {
   type ConfigCobroDigital,
   type ItemColaArca,
 } from "../lib/arca";
+import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import { parsearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
@@ -39,6 +40,8 @@ function nombreComprobante(tipo: number): string {
 }
 
 export function PanelArcaCobros() {
+  const { moduloActivo, perfil } = usePerfil();
+  const arcaActiva = moduloActivo("mod_arca_fiscal");
   const { puede } = useSesion();
   const puedeConfig = puede("config.manage");
 
@@ -60,7 +63,7 @@ export function PanelArcaCobros() {
     qr_habilitado: false,
     proveedor: "transferencia_3_0",
     alias_cbu: "",
-    nombre_comercio_qr: "Mostrador",
+    nombre_comercio_qr: perfil.nombre_comercio || "Comercio",
     ciudad_qr: "Buenos Aires",
     mp_habilitado: false,
     mp_pos_external_id: "",
@@ -195,6 +198,15 @@ export function PanelArcaCobros() {
           10) y configuración preliminar de QR interoperable / Mercado Pago.
         </p>
       </div>
+
+      {!arcaActiva && (
+        <div className="alerta info" role="status">
+          <span>
+            El módulo ARCA fiscal está desactivado en Configuración. Podés dejar listos tus datos
+            de homologación; la emisión fiscal real WSFEv1 se habilitará en la Fase 10.
+          </span>
+        </div>
+      )}
 
       {mensaje && (
         <div className={`alerta ${mensaje.tipo}`} role={mensaje.tipo === "err" ? "alert" : "status"}>

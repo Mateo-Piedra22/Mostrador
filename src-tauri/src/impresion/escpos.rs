@@ -1,4 +1,13 @@
-//! Motor ESC/POS con codificación CP850/PC858 para tickets de 58mm y 80mm.
+//! Motor ESC/POS con codepage configurable, enumeración real de impresoras y spooler RAW Windows Unicode.
+//!
+//! Nota de ingeniería sobre dependencias Windows (`BE-14`):
+//! - `printers 2.3.0` fue descartado tras inspeccionar su fuente: `dealloc_s` libera `size_of::<T>()` en lugar de
+//!   `bytes_needed` (UB de tamaño en heap), `get_is_default` compara solo el primer `wchar_t` y filtra memoria.
+//! - `raw-printer 0.1.6` fue descartado porque usa `OpenPrinterA` (ANSI, falla con acentos) y no enumera impresoras.
+//! - Por lo tanto, manteniendo `unsafe_code = "forbid"` en `Cargo.toml`, usamos un helper PowerShell oculto
+//!   (`CREATE_NO_WINDOW = 0x08000000`) que invoca `winspool.drv` Unicode (`OpenPrinterW`/`StartDocPrinterW` `"RAW"`)
+//!   en tiempo de ejecución, pasando **nombre de impresora y ruta temporal exclusivamente por variables de entorno**
+//!   (cero interpolación / cero inyección de comandos) y archivo temporal aleatorio CSPRNG.
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -9,6 +18,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::fecha::ahora_local_iso;
 use crate::error::ErrorMostrador;
+
+fn codepage_defecto() -> i64 {
+    19
+}
+
+/// Información de una impresora instalada en el sistema operativo.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InfoImpresora {
+    /// Nombre exacto en el spooler del sistema.
+    pub nombre: String,
+    /// Puerto asignado (ej. `USB001`, `LPT1:`, `WSD-...`).
+    pub puerto: String,
+    /// Controlador instalado.
+    pub driver: String,
+    /// Indica si es la impresora predeterminada del sistema.
+    pub predeterminada: bool,
+    /// Indica si está compartida en red.
+    pub compartida: bool,
+    /// Estado legible (`lista`, `pausada`, `sin_conexion`, `error`, `ocupada`).
+    pub estado: String,
+}
 
 /// Configuración persistente de la impresora térmica.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +59,9 @@ pub struct ConfigImpresora {
     pub cortar_papel: bool,
     /// Cantidad de copias por comprobante (`1..=5`).
     pub copias: i64,
+    /// Codepage ESC/POS (`19` = PC858 con `€`/acentos, `2` = CP850, `0` = PC437).
+    #[serde(default = "codepage_defecto")]
+    pub codepage_escpos: i64,
 }
 
 impl Default for ConfigImpresora {
@@ -42,6 +75,7 @@ impl Default for ConfigImpresora {
             abrir_cajon_efectivo: false,
             cortar_papel: true,
             copias: 1,
+            codepage_escpos: 19,
         }
     }
 }
@@ -53,7 +87,7 @@ pub struct LineaTicket {
     pub nombre: String,
     /// Cantidad formateada (ej. `"2 u."`, `"1,250 kg"`).
     pub cantidad_texto: String,
-    /// Subtotal formateado en pesos ARS (ej. `"$ 4.500,00"`).
+    /// Subtotal formateado en pesos ARS (vacío en ticket de cambio).
     pub total_texto: String,
 }
 
@@ -62,7 +96,7 @@ pub struct LineaTicket {
 pub struct DatosTicket {
     /// Nombre comercial del encabezado.
     pub comercio: String,
-    /// Subtítulo o leyenda fiscal.
+    /// Subtítulo o leyenda fiscal/emisor.
     pub subtitulo: String,
     /// Número o identificador del ticket.
     pub numero: String,
@@ -72,13 +106,13 @@ pub struct DatosTicket {
     pub cliente: String,
     /// Renglones del comprobante.
     pub items: Vec<LineaTicket>,
-    /// Total final formateado.
+    /// Total final formateado (vacío en ticket de cambio sin precios).
     pub total_texto: String,
     /// Detalle de medios de pago (`(etiqueta, monto)`).
     pub pagos: Vec<(String, String)>,
     /// Vuelto formateado (opcional).
     pub vuelto_texto: Option<String>,
-    /// Texto opcional para QR nativo ESC/POS (ej. URL ARCA).
+    /// Texto opcional para QR nativo ESC/POS (solo con CAE real de ARCA).
     pub qr_contenido: Option<String>,
     /// Mensaje de pie de ticket.
     pub pie: String,
@@ -129,6 +163,9 @@ pub fn columnas_por_ancho(ancho_mm: i64) -> usize {
 }
 
 fn linea_dos_columnas(izq: &str, der: &str, cols: usize) -> String {
+    if der.is_empty() {
+        return izq.chars().take(cols).collect();
+    }
     let li = izq.chars().count();
     let ld = der.chars().count();
     if li + ld < cols {
@@ -141,11 +178,17 @@ fn linea_dos_columnas(izq: &str, der: &str, cols: usize) -> String {
     }
 }
 
-/// Genera los bytes del comando QR nativo ESC/POS (`GS ( k`).
-#[must_use]
-pub fn comando_qr_escpos(contenido: &str) -> Vec<u8> {
+/// Genera los bytes del comando QR nativo ESC/POS (`GS ( k`), validando longitud máxima (`<= 65532` bytes de datos).
+pub fn comando_qr_escpos(contenido: &str) -> Result<Vec<u8>, ErrorMostrador> {
     let datos = contenido.as_bytes();
-    let len = datos.len() + 3;
+    let len = datos.len().checked_add(3).ok_or_else(|| {
+        ErrorMostrador::Validacion("El contenido del QR supera el límite soportado.".to_string())
+    })?;
+    if len > 65_535 {
+        return Err(ErrorMostrador::Validacion(
+            "El contenido del QR ESC/POS supera los 65535 bytes permitidos.".to_string(),
+        ));
+    }
     let p_l = u8::try_from(len & 0xFF).unwrap_or(0);
     let p_h = u8::try_from((len >> 8) & 0xFF).unwrap_or(0);
     let mut out = Vec::with_capacity(datos.len() + 32);
@@ -160,7 +203,7 @@ pub fn comando_qr_escpos(contenido: &str) -> Vec<u8> {
     out.extend_from_slice(datos);
     // Imprimir QR
     out.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]);
-    out
+    Ok(out)
 }
 
 /// Genera el comando ESC/POS estándar para abrir el cajón de dinero (`ESC p 0 25 250`).
@@ -169,15 +212,16 @@ pub fn comando_abrir_cajon() -> Vec<u8> {
     vec![0x1B, 0x70, 0x00, 25, 250]
 }
 
-/// Genera el flujo completo de bytes ESC/POS para un ticket de venta o prueba.
+/// Genera el flujo completo de bytes ESC/POS para un ticket de venta, cambio, Reporte Z o prueba.
 #[must_use]
 pub fn generar_bytes_ticket(datos: &DatosTicket, cfg: &ConfigImpresora) -> Vec<u8> {
     let cols = columnas_por_ancho(cfg.ancho_mm);
     let sep = "-".repeat(cols);
+    let cp = u8::try_from(cfg.codepage_escpos.clamp(0, 255)).unwrap_or(19);
     let mut bytes = Vec::with_capacity(512);
 
-    // Inicializar y seleccionar tabla PC858 (código 19)
-    bytes.extend_from_slice(&[0x1B, 0x40, 0x1B, 0x74, 19]);
+    // Inicializar y seleccionar tabla configurada (PC858 = 19 por defecto)
+    bytes.extend_from_slice(&[0x1B, 0x40, 0x1B, 0x74, cp]);
     // Centrar encabezado en negrita
     bytes.extend_from_slice(&[0x1B, 0x61, 0x01, 0x1B, 0x45, 0x01]);
     bytes.extend_from_slice(&texto_a_pc858(&format!("{}\n", datos.comercio)));
@@ -189,26 +233,32 @@ pub fn generar_bytes_ticket(datos: &DatosTicket, cfg: &ConfigImpresora) -> Vec<u
     bytes.extend_from_slice(&texto_a_pc858(&format!("{sep}\n")));
     bytes.extend_from_slice(&texto_a_pc858(&format!(
         "{}\n",
-        linea_dos_columnas(&format!("Ticket {}", datos.numero), &datos.fecha, cols)
+        linea_dos_columnas(&datos.numero, &datos.fecha, cols)
     )));
-    bytes.extend_from_slice(&texto_a_pc858(&format!("Cliente: {}\n", datos.cliente)));
+    if !datos.cliente.trim().is_empty() {
+        bytes.extend_from_slice(&texto_a_pc858(&format!("Cliente: {}\n", datos.cliente)));
+    }
     bytes.extend_from_slice(&texto_a_pc858(&format!("{sep}\n")));
 
     for it in &datos.items {
         bytes.extend_from_slice(&texto_a_pc858(&format!("{}\n", it.nombre)));
-        bytes.extend_from_slice(&texto_a_pc858(&format!(
-            "{}\n",
-            linea_dos_columnas(&format!("  {}", it.cantidad_texto), &it.total_texto, cols)
-        )));
+        if !it.cantidad_texto.is_empty() || !it.total_texto.is_empty() {
+            bytes.extend_from_slice(&texto_a_pc858(&format!(
+                "{}\n",
+                linea_dos_columnas(&format!("  {}", it.cantidad_texto), &it.total_texto, cols)
+            )));
+        }
     }
 
-    bytes.extend_from_slice(&texto_a_pc858(&format!("{sep}\n")));
-    bytes.extend_from_slice(&[0x1B, 0x45, 0x01]);
-    bytes.extend_from_slice(&texto_a_pc858(&format!(
-        "{}\n",
-        linea_dos_columnas("TOTAL", &datos.total_texto, cols)
-    )));
-    bytes.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    if !datos.total_texto.is_empty() {
+        bytes.extend_from_slice(&texto_a_pc858(&format!("{sep}\n")));
+        bytes.extend_from_slice(&[0x1B, 0x45, 0x01]);
+        bytes.extend_from_slice(&texto_a_pc858(&format!(
+            "{}\n",
+            linea_dos_columnas("TOTAL", &datos.total_texto, cols)
+        )));
+        bytes.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    }
 
     for (medio, monto) in &datos.pagos {
         bytes.extend_from_slice(&texto_a_pc858(&format!(
@@ -224,12 +274,15 @@ pub fn generar_bytes_ticket(datos: &DatosTicket, cfg: &ConfigImpresora) -> Vec<u
     }
 
     if let Some(ref qr) = datos.qr_contenido {
-        if !qr.trim().is_empty() {
-            bytes.extend_from_slice(&[0x1B, 0x61, 0x01]);
-            bytes.extend_from_slice(&texto_a_pc858("\n"));
-            bytes.extend_from_slice(&comando_qr_escpos(qr.trim()));
-            bytes.extend_from_slice(&texto_a_pc858("\n"));
-            bytes.extend_from_slice(&[0x1B, 0x61, 0x00]);
+        let limpio = qr.trim();
+        if !limpio.is_empty() {
+            if let Ok(qr_bytes) = comando_qr_escpos(limpio) {
+                bytes.extend_from_slice(&[0x1B, 0x61, 0x01]);
+                bytes.extend_from_slice(&texto_a_pc858("\n"));
+                bytes.extend_from_slice(&qr_bytes);
+                bytes.extend_from_slice(&texto_a_pc858("\n"));
+                bytes.extend_from_slice(&[0x1B, 0x61, 0x00]);
+            }
         }
     }
 
@@ -275,7 +328,46 @@ pub fn enviar_tcp_9100(host: &str, puerto: u16, bytes: &[u8]) -> Result<(), Erro
     Ok(())
 }
 
-/// Envía bytes RAW al Print Spooler de Windows mediante archivo temporal `.bin` (sin `unsafe`).
+/// Despacha un buffer RAW según la configuración activa (`tcp` o `spooler`) respetando copias.
+pub fn enviar_por_config(cfg: &ConfigImpresora, bytes: &[u8]) -> Result<String, ErrorMostrador> {
+    let copias = usize::try_from(cfg.copias.clamp(1, 5)).unwrap_or(1);
+    let mut payload = Vec::with_capacity(bytes.len().saturating_mul(copias));
+    for _ in 0..copias {
+        payload.extend_from_slice(bytes);
+    }
+    match cfg.tipo_conexion.as_str() {
+        "tcp" => {
+            enviar_tcp_9100(&cfg.host_tcp, cfg.puerto_tcp, &payload)?;
+            Ok(format!(
+                "Impresión enviada por TCP a {}:{} ({copias} copia(s)).",
+                cfg.host_tcp, cfg.puerto_tcp
+            ))
+        }
+        "spooler" => {
+            enviar_spooler_windows(&cfg.nombre_spooler, &payload)?;
+            Ok(format!(
+                "Impresión RAW enviada al spooler '{}' ({copias} copia(s)).",
+                cfg.nombre_spooler
+            ))
+        }
+        _ => Ok(format!(
+            "Ticket ESC/POS generado ({} bytes, {} cols).",
+            payload.len(),
+            columnas_por_ancho(cfg.ancho_mm)
+        )),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn generar_nombre_tmp_raw() -> std::path::PathBuf {
+    use rand::RngCore;
+    let mut rnd = [0_u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut rnd);
+    std::env::temp_dir().join(format!("mostrador_raw_{}.bin", hex::encode(rnd)))
+}
+
+/// Envía bytes RAW al Print Spooler de Windows (soporta impresoras USB locales **no compartidas**)
+/// invocando `winspool.drv` Unicode mediante `Add-Type` sin ventana y sin interpolar entradas.
 pub fn enviar_spooler_windows(nombre_impresora: &str, bytes: &[u8]) -> Result<(), ErrorMostrador> {
     let nombre = nombre_impresora.trim();
     if nombre.is_empty() {
@@ -283,52 +375,207 @@ pub fn enviar_spooler_windows(nombre_impresora: &str, bytes: &[u8]) -> Result<()
             "Indicá el nombre exacto de la impresora en Windows.".to_string(),
         ));
     }
-    let ruta_tmp =
-        std::env::temp_dir().join(format!("mostrador_escpos_{}.bin", std::process::id()));
-    std::fs::write(&ruta_tmp, bytes)
-        .map_err(|e| ErrorMostrador::Io(format!("No se pudo escribir archivo temporal: {e}")))?;
 
     #[cfg(target_os = "windows")]
-    let res = {
-        let ruta_str = ruta_tmp.to_string_lossy().replace('\'', "''");
-        let nombre_esc = nombre.replace('\'', "''");
-        let script = format!(
-            "Copy-Item -LiteralPath '{ruta_str}' -Destination ('\\\\localhost\\' + '{nombre_esc}') -Force"
-        );
-        let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .status()
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let ruta_tmp = generar_nombre_tmp_raw();
+        std::fs::write(&ruta_tmp, bytes).map_err(|e| {
+            ErrorMostrador::Io(format!("No se pudo escribir archivo temporal: {e}"))
+        })?;
+
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$printer = $env:MOSTRADOR_PRINTER
+$filePath = $env:MOSTRADOR_RAW_FILE
+if ([string]::IsNullOrWhiteSpace($printer)) { throw 'Nombre de impresora vacío' }
+if (-not (Test-Path -LiteralPath $filePath)) { throw 'Archivo temporal no encontrado' }
+$src = @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+public static class MostradorRawSpooler {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public class DOCINFOW {
+        [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
+    }
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool OpenPrinterW(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool ClosePrinter(IntPtr hPrinter);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool StartDocPrinterW(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOW di);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool EndDocPrinter(IntPtr hPrinter);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool StartPagePrinter(IntPtr hPrinter);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool EndPagePrinter(IntPtr hPrinter);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool WritePrinter(IntPtr hPrinter, byte[] pBytes, int dwCount, out int dwWritten);
+    public static void Send(string printerName, string path) {
+        byte[] data = File.ReadAllBytes(path);
+        IntPtr hPrinter;
+        if (!OpenPrinterW(printerName, out hPrinter, IntPtr.Zero)) {
+            throw new InvalidOperationException("OpenPrinterW falló (código " + Marshal.GetLastWin32Error() + ")");
+        }
+        try {
+            var di = new DOCINFOW { pDocName = "Mostrador RAW", pDataType = "RAW" };
+            if (!StartDocPrinterW(hPrinter, 1, di)) {
+                throw new InvalidOperationException("StartDocPrinterW falló (código " + Marshal.GetLastWin32Error() + ")");
+            }
+            try {
+                if (!StartPagePrinter(hPrinter)) {
+                    throw new InvalidOperationException("StartPagePrinter falló (código " + Marshal.GetLastWin32Error() + ")");
+                }
+                try {
+                    int written;
+                    if (!WritePrinter(hPrinter, data, data.Length, out written) || written != data.Length) {
+                        throw new InvalidOperationException("WritePrinter incompleto (código " + Marshal.GetLastWin32Error() + ")");
+                    }
+                } finally {
+                    EndPagePrinter(hPrinter);
+                }
+            } finally {
+                EndDocPrinter(hPrinter);
+            }
+        } finally {
+            ClosePrinter(hPrinter);
+        }
+    }
+}
+'@
+if (-not ('MostradorRawSpooler' -as [type])) {
+    Add-Type -TypeDefinition $src -Language CSharp | Out-Null
+}
+[MostradorRawSpooler]::Send($printer, $filePath)
+"#;
+
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("MOSTRADOR_PRINTER", nombre)
+            .env("MOSTRADOR_RAW_FILE", &ruta_tmp)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
             .map_err(|e| ErrorMostrador::Io(format!("No se pudo invocar Print Spooler: {e}")))?;
-        if status.success() {
+
+        if let Err(err) = std::fs::remove_file(&ruta_tmp) {
+            eprintln!("No se pudo eliminar archivo temporal ESC/POS: {err}");
+        }
+
+        if output.status.success() {
             Ok(())
         } else {
-            Err(ErrorMostrador::Io(
-                "El spooler de Windows no pudo imprimir. Verificá que la impresora esté compartida/activa."
-                    .to_string(),
-            ))
+            let detalle = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(ErrorMostrador::Io(if detalle.is_empty() {
+                "El spooler de Windows no pudo enviar el trabajo RAW.".to_string()
+            } else {
+                format!("Error del spooler de Windows: {detalle}")
+            }))
         }
-    };
+    }
 
     #[cfg(not(target_os = "windows"))]
-    let res = Err(ErrorMostrador::Validacion(
-        "El envío por Windows Print Spooler solo está disponible en Windows.".to_string(),
-    ));
-
-    if let Err(err) = std::fs::remove_file(&ruta_tmp) {
-        eprintln!("No se pudo eliminar archivo temporal ESC/POS: {err}");
+    {
+        if bytes.is_empty() {
+            return Err(ErrorMostrador::Validacion(
+                "No hay datos ESC/POS para enviar.".to_string(),
+            ));
+        }
+        Err(ErrorMostrador::Validacion(
+            "El envío por Windows Print Spooler solo está disponible en Windows.".to_string(),
+        ))
     }
-    res
 }
 
-type FilaConfigImpresora = (String, i64, String, i64, String, i64, i64, i64);
+/// Enumera las impresoras instaladas en el sistema operativo (sin crear ventanas ni compartir por SMB).
+pub fn listar_impresoras_sistema() -> Result<Vec<InfoImpresora>, ErrorMostrador> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Obtiene la configuración actual de impresora desde SQLite.
+        let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$items = @(Get-CimInstance -ClassName Win32_Printer | ForEach-Object {
+    $estado = switch ($_.PrinterStatus) {
+        1 { 'otra' }
+        2 { 'desconocida' }
+        3 { 'lista' }
+        4 { 'imprimiendo' }
+        5 { 'calentando' }
+        default { if ($_.WorkOffline) { 'sin_conexion' } else { 'lista' } }
+    }
+    if ($_.WorkOffline) { $estado = 'sin_conexion' }
+    [PSCustomObject]@{
+        nombre = [string]$_.Name
+        puerto = [string]$_.PortName
+        driver = [string]$_.DriverName
+        predeterminada = [bool]$_.Default
+        compartida = [bool]$_.Shared
+        estado = $estado
+    }
+})
+ConvertTo-Json -InputObject $items -Compress
+"#;
+
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| ErrorMostrador::Io(format!("No se pudo listar impresoras: {e}")))?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(ErrorMostrador::Io(format!(
+                "No se pudieron consultar impresoras de Windows: {err}"
+            )));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let limpio = stdout.trim();
+        if limpio.is_empty() || limpio == "null" {
+            return Ok(Vec::new());
+        }
+        let impresoras: Vec<InfoImpresora> = serde_json::from_str(limpio).map_err(|e| {
+            ErrorMostrador::Io(format!("Respuesta inesperada listando impresoras: {e}"))
+        })?;
+        Ok(impresoras)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+type FilaConfigImpresora = (String, i64, String, i64, String, i64, i64, i64, i64);
+
+/// Obtiene la configuración actual de impresora desde SQLite (incluyendo `codepage_escpos` del perfil).
 pub fn obtener_config_impresora(conn: &Connection) -> Result<ConfigImpresora, ErrorMostrador> {
     let row: Option<FilaConfigImpresora> = conn
         .query_row(
-            "SELECT tipo_conexion, ancho_mm, host_tcp, puerto_tcp, nombre_spooler,
-                    abrir_cajon_efectivo, cortar_papel, copias
-             FROM impresora_config WHERE id = 1",
+            "SELECT ic.tipo_conexion, ic.ancho_mm, ic.host_tcp, ic.puerto_tcp, ic.nombre_spooler,
+                    ic.abrir_cajon_efectivo, ic.cortar_papel, ic.copias,
+                    COALESCE((SELECT codepage_escpos FROM perfil_comercio WHERE id = 1), 19)
+             FROM impresora_config ic WHERE ic.id = 1",
             [],
             |r| {
                 Ok((
@@ -340,13 +587,14 @@ pub fn obtener_config_impresora(conn: &Connection) -> Result<ConfigImpresora, Er
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
                 ))
             },
         )
         .optional()?;
 
     Ok(match row {
-        Some((tipo, ancho, host, puerto, spooler, cajon, cortar, copias)) => ConfigImpresora {
+        Some((tipo, ancho, host, puerto, spooler, cajon, cortar, copias, cp)) => ConfigImpresora {
             tipo_conexion: tipo,
             ancho_mm: ancho,
             host_tcp: host,
@@ -355,8 +603,22 @@ pub fn obtener_config_impresora(conn: &Connection) -> Result<ConfigImpresora, Er
             abrir_cajon_efectivo: cajon != 0,
             cortar_papel: cortar != 0,
             copias,
+            codepage_escpos: cp,
         },
-        None => ConfigImpresora::default(),
+        None => {
+            let cp: i64 = conn
+                .query_row(
+                    "SELECT codepage_escpos FROM perfil_comercio WHERE id = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(19);
+            ConfigImpresora {
+                codepage_escpos: cp,
+                ..ConfigImpresora::default()
+            }
+        }
     })
 }
 
@@ -372,6 +634,8 @@ pub fn guardar_config_impresora(
     }
     let ancho = if cfg.ancho_mm <= 58 { 58 } else { 80 };
     let copias = cfg.copias.clamp(1, 5);
+    let cp = cfg.codepage_escpos.clamp(0, 255);
+    let ahora = ahora_local_iso();
     conn.execute(
         "INSERT INTO impresora_config
             (id, tipo_conexion, ancho_mm, host_tcp, puerto_tcp, nombre_spooler,
@@ -396,8 +660,12 @@ pub fn guardar_config_impresora(
             i64::from(cfg.abrir_cajon_efectivo),
             i64::from(cfg.cortar_papel),
             copias,
-            ahora_local_iso(),
+            ahora,
         ],
+    )?;
+    conn.execute(
+        "UPDATE perfil_comercio SET codepage_escpos = ?1, actualizado_en = ?2 WHERE id = 1",
+        params![cp, ahora],
     )?;
     obtener_config_impresora(conn)
 }

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
+import { Printer } from "lucide-react";
+import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
+import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearCentavosEs } from "../lib/dinero";
+import { presupuestoResumenAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
 import {
   eliminarPresupuesto,
@@ -15,11 +20,14 @@ interface Props {
   onCargadoEnPos: () => void;
 }
 
-/** Listado de presupuestos con vencimiento real, reapertura, confirmación y carga al POS. */
+/** Listado de presupuestos con vencimiento real, impresión X, confirmación al vencer y carga al POS. */
 export function PanelPresupuestos({ onCargadoEnPos }: Props) {
+  const { perfil } = usePerfil();
   const [lista, setLista] = useState<PresupuestoResumen[]>([]);
   const [filtro, setFiltro] = useState("");
   const [aBorrar, setABorrar] = useState<PresupuestoResumen | null>(null);
+  const [vencidoAConvertir, setVencidoAConvertir] = useState<PresupuestoResumen | null>(null);
+  const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
   const [procesando, setProcesando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
@@ -38,10 +46,11 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
     void cargar();
   }, [cargar]);
 
-  async function manejarConvertir(p: PresupuestoResumen) {
+  async function convertir(p: PresupuestoResumen, refrescarPrecios: boolean) {
     try {
-      const carrito = await prepararConversionPresupuesto(p.id, true, p.vencido);
+      const carrito = await prepararConversionPresupuesto(p.id, refrescarPrecios, p.vencido);
       await guardarCarritoActivo(carrito);
+      setVencidoAConvertir(null);
       onCargadoEnPos();
     } catch (err) {
       setAviso({
@@ -49,6 +58,14 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
         texto: extraerMensajeError(err, "No se pudo cargar el presupuesto."),
       });
     }
+  }
+
+  function manejarClickConvertir(p: PresupuestoResumen) {
+    if (p.vencido) {
+      setVencidoAConvertir(p);
+      return;
+    }
+    void convertir(p, true);
   }
 
   async function manejarReabrir(id: number) {
@@ -86,7 +103,7 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
     <div className="form-stack">
       <div className="encabezado-pagina">
         <h1>Presupuestos</h1>
-        <p>Vencimiento real por fecha local, reapertura y carga al POS con precios vigentes.</p>
+        <p>Vencimiento real por fecha local, impresión X no fiscal y carga al POS.</p>
       </div>
 
       {aviso && (
@@ -155,11 +172,20 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
                       </span>
                     </td>
                     <td className="acciones-fila">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`Imprimir presupuesto #${p.id}`}
+                        onClick={() => setComprobante(presupuestoResumenAComprobante(p, perfil))}
+                      >
+                        <Printer size={14} aria-hidden="true" />
+                        <span>Imprimir</span>
+                      </button>
                       {p.estado === "abierto" ? (
                         <button
                           type="button"
                           className="btn btn-sm btn-primario"
-                          onClick={() => void manejarConvertir(p)}
+                          onClick={() => manejarClickConvertir(p)}
                         >
                           Cargar en POS
                         </button>
@@ -188,6 +214,30 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
           </table>
         </div>
       </section>
+
+      <ModalComprobante
+        abierto={comprobante !== null}
+        datos={comprobante}
+        anchoInicial="a4"
+        titulo={comprobante ? `Presupuesto X #${comprobante.id}` : "Presupuesto X"}
+        onCerrar={() => setComprobante(null)}
+      />
+
+      <DialogoConfirmacion
+        abierto={vencidoAConvertir !== null}
+        titulo={
+          vencidoAConvertir
+            ? `Presupuesto #${vencidoAConvertir.id} vencido`
+            : "Presupuesto vencido"
+        }
+        descripcion="Este presupuesto superó su fecha de vigencia. ¿Querés actualizar los precios al valor vigente del catálogo antes de cargarlo al POS?"
+        etiquetaConfirmar="Sí, refrescar precios"
+        etiquetaCancelar="Cancelar"
+        onConfirmar={() => {
+          if (vencidoAConvertir) void convertir(vencidoAConvertir, true);
+        }}
+        onCancelar={() => setVencidoAConvertir(null)}
+      />
 
       <DialogoConfirmacion
         abierto={aBorrar !== null}

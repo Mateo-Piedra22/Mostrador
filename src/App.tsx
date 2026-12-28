@@ -10,6 +10,7 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  Settings,
   ShieldCheck,
   ShoppingCart,
   Sun,
@@ -26,6 +27,7 @@ import { PanelCaja } from "./componentes/PanelCaja";
 import { PanelCatalogo } from "./componentes/PanelCatalogo";
 import { PanelClientes } from "./componentes/PanelClientes";
 import { PanelCompras } from "./componentes/PanelCompras";
+import { PanelConfiguracionComercio } from "./componentes/PanelConfiguracionComercio";
 import { PanelImpresionEtiquetas } from "./componentes/PanelImpresionEtiquetas";
 import { PanelPos } from "./componentes/PanelPos";
 import { PanelPresupuestos } from "./componentes/PanelPresupuestos";
@@ -34,6 +36,8 @@ import { PanelSeguridad } from "./componentes/PanelSeguridad";
 import { PanelVentas } from "./componentes/PanelVentas";
 import { PantallaLogin } from "./componentes/PantallaLogin";
 import { ModalReautenticacion } from "./componentes/ui/ModalReautenticacion";
+import "./estilos/impresion.css";
+import { ProveedorPerfil, usePerfil } from "./lib/ContextoPerfil";
 import { ProveedorSesion } from "./lib/ContextoSesion";
 import { formatearCentavosEs, formatearEnteroEs } from "./lib/dinero";
 import { extraerMensajeError, registrarManejadorSesionInvalida } from "./lib/ipc";
@@ -68,6 +72,7 @@ type VistaPrincipal =
   | "reportes"
   | "impresion"
   | "arca"
+  | "config"
   | "seguridad"
   | "fundacion";
 
@@ -129,7 +134,22 @@ const DEFINICION_MODULOS: Array<{
 ];
 
 export function App() {
-  const [tema, setTema] = useState<"papel" | "obsidiana">("papel");
+  return (
+    <ProveedorPerfil>
+      <AppInterna />
+    </ProveedorPerfil>
+  );
+}
+
+function AppInterna() {
+  const {
+    perfil,
+    temaEfectivo,
+    cambiarTema,
+    modulos: modulosCtx,
+    actualizarModulosLocal,
+    recargarPerfil,
+  } = usePerfil();
   const [vista, setVista] = useState<VistaPrincipal>("fundacion");
   const [sesion, setSesion] = useState<ContextoSesion | null>(null);
   const [requiereLogin, setRequiereLogin] = useState(false);
@@ -144,8 +164,8 @@ export function App() {
   );
 
   useEffect(() => {
-    document.documentElement.dataset.theme = tema;
-  }, [tema]);
+    setModulos(modulosCtx);
+  }, [modulosCtx]);
 
   useEffect(() => {
     registrarManejadorSesionInvalida((_codigo, msg) => {
@@ -194,6 +214,8 @@ export function App() {
       const estado = await obtenerEstadoSistema();
       setSistema(estado);
       setModulos(estado.modulos);
+      actualizarModulosLocal(estado.modulos);
+      await recargarPerfil();
     } catch (err) {
       setMensaje({
         tipo: "err",
@@ -251,6 +273,7 @@ export function App() {
       const preset = await obtenerPresetRubro(rubroId);
       const guardado = await actualizarModulosRubro(preset);
       setModulos(guardado);
+      actualizarModulosLocal(guardado);
       setMensaje({
         tipo: "ok",
         texto: `Perfil multirubro aplicado: ${PERFILES_RUBRO.find((r) => r.id === rubroId)?.etiqueta ?? rubroId}.`,
@@ -269,6 +292,7 @@ export function App() {
     try {
       const guardado = await actualizarModulosRubro(actualizado);
       setModulos(guardado);
+      actualizarModulosLocal(guardado);
       setMensaje({ tipo: "ok", texto: "Configuración de módulos actualizada." });
     } catch (err) {
       setMensaje({
@@ -355,8 +379,8 @@ export function App() {
           <div className="sb-brand">
             <LogoMostrador size={36} />
             <div className="sb-brand-texto">
-              <strong>Mostrador</strong>
-              <span>ArgenPOS Lite Local</span>
+              <strong>{perfil.nombre_comercio || "Mostrador"}</strong>
+              <span>{perfil.subtitulo || "ArgenPOS Lite Local"}</span>
             </div>
           </div>
 
@@ -450,6 +474,15 @@ export function App() {
               <div className="sb-grupo-titulo">Sistema</div>
               <button
                 type="button"
+                className={`sb-item ${vista === "config" ? "activo" : ""}`}
+                aria-current={vista === "config" ? "page" : undefined}
+                onClick={() => setVista("config")}
+              >
+                <Settings size={18} aria-hidden="true" />
+                <span>Configuración</span>
+              </button>
+              <button
+                type="button"
                 className={`sb-item ${vista === "seguridad" ? "activo" : ""}`}
                 aria-current={vista === "seguridad" ? "page" : undefined}
                 onClick={() => setVista("seguridad")}
@@ -466,15 +499,17 @@ export function App() {
                 <Database size={18} aria-hidden="true" />
                 <span>Fundación</span>
               </button>
-              <button
-                type="button"
-                className={`sb-item ${vista === "arca" ? "activo" : ""}`}
-                aria-current={vista === "arca" ? "page" : undefined}
-                onClick={() => setVista("arca")}
-              >
-                <Landmark size={18} aria-hidden="true" />
-                <span>ARCA y Cobros</span>
-              </button>
+              {Boolean(modulos?.mod_arca_fiscal) && (
+                <button
+                  type="button"
+                  className={`sb-item ${vista === "arca" ? "activo" : ""}`}
+                  aria-current={vista === "arca" ? "page" : undefined}
+                  onClick={() => setVista("arca")}
+                >
+                  <Landmark size={18} aria-hidden="true" />
+                  <span>ARCA y Cobros</span>
+                </button>
+              )}
             </div>
           </nav>
 
@@ -529,15 +564,15 @@ export function App() {
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setTema(tema === "papel" ? "obsidiana" : "papel")}
-                aria-label={`Cambiar a tema ${tema === "papel" ? "Obsidiana" : "Papel"}`}
+                onClick={() => cambiarTema(temaEfectivo === "papel" ? "obsidiana" : "papel")}
+                aria-label={`Cambiar a tema ${temaEfectivo === "papel" ? "Obsidiana" : "Papel"}`}
               >
-                {tema === "papel" ? (
+                {temaEfectivo === "papel" ? (
                   <Moon size={15} aria-hidden="true" />
                 ) : (
                   <Sun size={15} aria-hidden="true" />
                 )}
-                <span>{tema === "papel" ? "Obsidiana" : "Papel"}</span>
+                <span>{temaEfectivo === "papel" ? "Obsidiana" : "Papel"}</span>
               </button>
             </div>
           </header>
@@ -570,6 +605,8 @@ export function App() {
               <PanelImpresionEtiquetas />
             ) : vista === "arca" ? (
               <PanelArcaCobros />
+            ) : vista === "config" ? (
+              <PanelConfiguracionComercio />
             ) : vista === "seguridad" ? (
               <PanelSeguridad />
             ) : (

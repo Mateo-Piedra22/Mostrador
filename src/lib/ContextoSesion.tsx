@@ -3,20 +3,23 @@
  *
  * La autorización real siempre se ejecuta en Rust; este contexto evita mostrar acciones
  * o datos restringidos (p. ej. costos, descuentos libres o arqueo esperado) a roles sin permiso.
+ * En runtime Tauri falla cerrado (`false`) si no hay sesión cargada; en vista previa web permite
+ * recorrer la interfaz demostrativa.
  */
 
 import { createContext, use, type ReactNode } from "react";
+import { enEntornoTauri } from "./ipc";
 import { tienePermiso, type ContextoSesion } from "./seguridad";
 
 interface ValorContextoSesion {
   sesion: ContextoSesion | null;
-  /** Devuelve `true` si la sesión activa posee el permiso o si la seguridad está desactivada. */
+  /** Devuelve `true` si la sesión activa posee el permiso o si está en vista previa web. */
   puede: (permiso: string) => boolean;
 }
 
 const ContextoSesionReact = createContext<ValorContextoSesion>({
   sesion: null,
-  puede: () => true,
+  puede: () => !enEntornoTauri(),
 });
 
 export function ProveedorSesion({
@@ -29,7 +32,7 @@ export function ProveedorSesion({
   const valor: ValorContextoSesion = {
     sesion,
     puede: (permiso: string) => {
-      if (!sesion) return true;
+      if (!sesion) return !enEntornoTauri();
       return tienePermiso(sesion, permiso);
     },
   };

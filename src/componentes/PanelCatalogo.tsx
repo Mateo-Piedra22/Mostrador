@@ -1,13 +1,37 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Pencil, Plus, RefreshCw, Scale, Search, Tag, Trash2, TrendingUp } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  Edit3,
+  FileSpreadsheet,
+  Pencil,
+  Plus,
+  Power,
+  RefreshCw,
+  Scale,
+  Search,
+  Sparkles,
+  Tag,
+  Trash2,
+  TrendingUp,
+} from "lucide-react";
+import {
+  MiniaturaProducto,
+  SelectorImagenProducto,
+} from "./catalogo/SelectorImagenProducto";
 import {
   ajustarStock,
   aplicarAumentoMasivo,
+  eliminarImagenProducto,
+  eliminarImagenVariante,
+  generarSkusFaltantes,
   guardarCategoria,
   guardarConfigBalanza,
+  guardarImagenProducto,
+  guardarImagenVariante,
   guardarListaPrecio,
   guardarProducto,
   guardarPromocion,
+  guardarSerieProducto,
+  importarProductosCsv,
   listarAlicuotasIva,
   listarCategorias,
   listarHistorialPrecios,
@@ -15,10 +39,14 @@ import {
   listarListasPrecios,
   listarProductosCatalogo,
   listarPromociones,
+  listarSeriesProducto,
   listarUnidades,
   obtenerConfigBalanza,
+  obtenerImagenDataUrl,
   obtenerProductoDetalle,
   previsualizarAumentoMasivo,
+  previsualizarImportacionCsv,
+  previsualizarProximoSku,
   type AlicuotaIva,
   type Categoria,
   type CodigoBarras,
@@ -27,13 +55,16 @@ import {
   type ListaPrecio,
   type LoteProducto,
   type MovimientoStockItem,
+  type PreviewImportacionCsv,
   type ProductoCatalogo,
   type ProductoDetalle,
   type Promocion,
+  type SerieProducto,
   type UnidadMedida,
   type VarianteProducto,
   type VistaPreviaAumento,
 } from "../lib/catalogo";
+import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
   formatearBpsEs,
@@ -49,11 +80,19 @@ import {
 } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
 
-type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas";
+type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas" | "csv";
 
 const LIMITE_PAGINA = 50;
 
 export function PanelCatalogo() {
+  const { moduloActivo } = usePerfil();
+  const variantesActivas = moduloActivo("mod_variantes");
+  const lotesActivos = moduloActivo("mod_lotes_vencimientos");
+  const seriesActivas = moduloActivo("mod_series_garantia");
+  const listasActivas = moduloActivo("mod_listas_precios");
+  const combosActivos = moduloActivo("mod_combos_promos");
+  const balanzasActivas = moduloActivo("mod_balanzas_ean13");
+
   const { puede } = useSesion();
   const puedeEditar = puede("catalog.edit");
   const puedeVerCosto = puede("catalog.see_cost");
@@ -97,14 +136,37 @@ export function PanelCatalogo() {
   const [nuevoCodigo, setNuevoCodigo] = useState("");
   const [nuevoBulto, setNuevoBulto] = useState("1");
   const [variantes, setVariantes] = useState<VarianteProducto[]>([]);
+  const [nuevaVarAttr, setNuevaVarAttr] = useState("");
+  const [nuevaVarSku, setNuevaVarSku] = useState("");
+  const [nuevaVarExtra, setNuevaVarExtra] = useState("0");
   const [lotes, setLotes] = useState<LoteProducto[]>([]);
+  const [nuevoLoteCod, setNuevoLoteCod] = useState("");
+  const [nuevoLoteVence, setNuevoLoteVence] = useState("");
+  const [nuevoLoteCant, setNuevoLoteCant] = useState("1");
+  const [series, setSeries] = useState<SerieProducto[]>([]);
+  const [nuevaSerie, setNuevaSerie] = useState("");
+  const [nuevaGarantiaDias, setNuevaGarantiaDias] = useState("180");
+
+  // Imágenes WebP (caché en memoria por hash)
+  const [imgDataUrl, setImgDataUrl] = useState<string | null>(null);
+  const [imgAlt, setImgAlt] = useState("");
+  const [subiendoImg, setSubiendoImg] = useState(false);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const thumbsPedidosRef = useRef<Set<string>>(new Set());
+
+  // Importación masiva CSV
+  const [csvTexto, setCsvTexto] = useState("");
+  const [csvPreview, setCsvPreview] = useState<PreviewImportacionCsv | null>(null);
+  const [csvActualizar, setCsvActualizar] = useState(true);
 
   // Ajuste rápido de stock
   const [ajusteDelta, setAjusteDelta] = useState("0");
   const [ajusteMotivo, setAjusteMotivo] = useState("");
 
-  // Auxiliares
+  // Auxiliares (soporta edición)
+  const [editCatId, setEditCatId] = useState<number | null>(null);
   const [nuevaCat, setNuevaCat] = useState("");
+  const [editListaId, setEditListaId] = useState(0);
   const [nuevaListaCod, setNuevaListaCod] = useState("");
   const [nuevaListaNom, setNuevaListaNom] = useState("");
   const [nuevaListaAjustePct, setNuevaListaAjustePct] = useState("0");
@@ -116,7 +178,8 @@ export function PanelCatalogo() {
   const [motivoAumento, setMotivoAumento] = useState("");
   const [previa, setPrevia] = useState<VistaPreviaAumento[]>([]);
 
-  // Promociones
+  // Promociones (soporta edición)
+  const [editPromoId, setEditPromoId] = useState(0);
   const [promoNombre, setPromoNombre] = useState("");
   const [promoTipo, setPromoTipo] = useState("nxm");
   const [promoRegla, setPromoRegla] = useState('{"lleva":2,"paga":1}');
@@ -125,10 +188,10 @@ export function PanelCatalogo() {
     null,
   );
 
-  const cargarTodo = useCallback(async () => {
+  // Carga estática separada de la búsqueda para evitar 9 IPCs por cada tecla.
+  const cargarEstaticos = useCallback(async () => {
     try {
-      const [pagina, cats, unis, ivas, lsts, hist, prms, bal, kdx] = await Promise.all([
-        listarProductosCatalogo(busqueda, null, false, soloBajoStock, LIMITE_PAGINA, offset),
+      const [cats, unis, ivas, lsts, hist, prms, bal] = await Promise.all([
         listarCategorias(),
         listarUnidades(),
         listarAlicuotasIva(),
@@ -136,10 +199,7 @@ export function PanelCatalogo() {
         listarHistorialPrecios(null, 50),
         listarPromociones(),
         obtenerConfigBalanza(),
-        listarKardex(editId, 30),
       ]);
-      setProductos(pagina.items);
-      setTotalProductos(pagina.total);
       setCategorias(cats);
       setUnidades(unis);
       setAlicuotas(ivas);
@@ -147,18 +207,56 @@ export function PanelCatalogo() {
       setHistorial(hist);
       setPromos(prms);
       setBalanza(bal);
-      setKardex(kdx);
     } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo cargar el catálogo."),
+        texto: extraerMensajeError(err, "No se pudieron cargar las tablas auxiliares del catálogo."),
+      });
+    }
+  }, []);
+
+  const cargarProductos = useCallback(async () => {
+    try {
+      const [pagina, kdx] = await Promise.all([
+        listarProductosCatalogo(busqueda, null, false, soloBajoStock, LIMITE_PAGINA, offset),
+        listarKardex(editId, 30),
+      ]);
+      setProductos(pagina.items);
+      setTotalProductos(pagina.total);
+      setKardex(kdx);
+      for (const p of pagina.items) {
+        const h = p.imagen_hash;
+        if (h && !thumbsPedidosRef.current.has(h)) {
+          thumbsPedidosRef.current.add(h);
+          void obtenerImagenDataUrl(h, "thumb")
+            .then((url) => {
+              if (url) setThumbs((prev) => ({ ...prev, [h]: url }));
+            })
+            .catch(() => {});
+        }
+      }
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cargar el listado de productos."),
       });
     }
   }, [busqueda, soloBajoStock, offset, editId]);
 
+  const cargarTodo = useCallback(async () => {
+    await Promise.all([cargarEstaticos(), cargarProductos()]);
+  }, [cargarEstaticos, cargarProductos]);
+
   useEffect(() => {
-    void cargarTodo();
-  }, [cargarTodo]);
+    void cargarEstaticos();
+  }, [cargarEstaticos]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void cargarProductos();
+    }, busqueda ? 160 : 0);
+    return () => window.clearTimeout(timer);
+  }, [cargarProductos, busqueda]);
 
   function limpiarFormulario() {
     setDetalleOriginal(null);
@@ -174,6 +272,9 @@ export function PanelCatalogo() {
     setCodigos([]);
     setVariantes([]);
     setLotes([]);
+    setSeries([]);
+    setImgDataUrl(null);
+    setImgAlt("");
     setAjusteDelta("0");
     setAjusteMotivo("");
   }
@@ -195,6 +296,28 @@ export function PanelCatalogo() {
       setCodigos(det.codigos);
       setVariantes(det.variantes);
       setLotes(det.lotes);
+      setImgAlt(p.imagen_alt ?? "");
+      if (p.imagen_hash) {
+        const url = await obtenerImagenDataUrl(p.imagen_hash, "full").catch(() => null);
+        setImgDataUrl(url);
+      } else {
+        setImgDataUrl(null);
+      }
+      if (seriesActivas) {
+        const sers = await listarSeriesProducto(p.id).catch(() => []);
+        setSeries(sers);
+      }
+      for (const v of det.variantes) {
+        if (v.imagen_hash && !thumbsPedidosRef.current.has(v.imagen_hash)) {
+          const vh = v.imagen_hash;
+          thumbsPedidosRef.current.add(vh);
+          void obtenerImagenDataUrl(vh, "thumb")
+            .then((url) => {
+              if (url) setThumbs((prev) => ({ ...prev, [vh]: url }));
+            })
+            .catch(() => {});
+        }
+      }
       const kdx = await listarKardex(p.id, 30);
       setKardex(kdx);
       setMensaje({ tipo: "info", texto: `Editando ${p.sku} — ${p.nombre}.` });
@@ -204,6 +327,73 @@ export function PanelCatalogo() {
         texto: extraerMensajeError(err, "No se pudo cargar el detalle del producto."),
       });
     }
+  }
+
+  async function manejarToggleActivo(p: ProductoCatalogo) {
+    try {
+      const det = await obtenerProductoDetalle(p.id);
+      const prod = det.producto;
+      await guardarProducto({
+        id: prod.id,
+        sku: prod.sku,
+        nombre: prod.nombre,
+        variante: prod.variante,
+        marca: prod.marca,
+        ubicacion: prod.ubicacion,
+        categoria_id: prod.categoria_id,
+        proveedor_id: prod.proveedor_id,
+        unidad_id: prod.unidad_id,
+        alicuota_iva_id: prod.alicuota_iva_id,
+        costo_centavos: prod.costo_centavos,
+        precio_centavos: prod.precio_centavos,
+        stock_milli: prod.stock_milli,
+        stock_min_milli: prod.stock_min_milli,
+        stock_obj_milli: prod.stock_obj_milli,
+        controla_stock: prod.controla_stock,
+        es_pesable: prod.es_pesable,
+        es_combo: prod.es_combo,
+        favorito: prod.favorito,
+        activo: !prod.activo,
+        codigos: det.codigos,
+        variantes: det.variantes,
+        lotes: det.lotes,
+        combo_componentes: det.combo_componentes,
+      });
+      setMensaje({
+        tipo: "ok",
+        texto: `${prod.nombre} ${prod.activo ? "desactivado" : "reactivado"}.`,
+      });
+      await cargarProductos();
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cambiar el estado del producto."),
+      });
+    }
+  }
+
+  async function manejarGenerarSkuSugerido() {
+    try {
+      const sugerido = await previsualizarProximoSku({
+        categoria_id: catId ? Number(catId) : null,
+        nombre: nombre || undefined,
+      });
+      setSku(sugerido);
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo sugerir el SKU."),
+      });
+    }
+  }
+
+  async function manejarCsvArchivo(ev: ChangeEvent<HTMLInputElement>) {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    setCsvTexto(text);
+    setCsvPreview(null);
   }
 
   function agregarCodigoLista() {
@@ -328,19 +518,20 @@ export function PanelCatalogo() {
     ev.preventDefault();
     try {
       await guardarCategoria({
-        id: null,
+        id: editCatId,
         nombre: nuevaCat,
         color: "#1D4ED8",
         orden: categorias.length,
         activa: true,
       });
+      setEditCatId(null);
       setNuevaCat("");
-      setMensaje({ tipo: "ok", texto: "Categoría creada." });
-      await cargarTodo();
+      setMensaje({ tipo: "ok", texto: editCatId ? "Categoría actualizada." : "Categoría creada." });
+      await cargarEstaticos();
     } catch (err) {
       setMensaje({
         tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo crear la categoría."),
+        texto: extraerMensajeError(err, "No se pudo guardar la categoría."),
       });
     }
   }
@@ -354,18 +545,19 @@ export function PanelCatalogo() {
     }
     try {
       await guardarListaPrecio({
-        id: 0,
+        id: editListaId,
         codigo: nuevaListaCod,
         nombre: nuevaListaNom,
         ajuste_bps: ajusteBps,
         predeterminada: false,
         activa: true,
       });
+      setEditListaId(0);
       setNuevaListaCod("");
       setNuevaListaNom("");
       setNuevaListaAjustePct("0");
       setMensaje({ tipo: "ok", texto: "Lista de precios guardada." });
-      await cargarTodo();
+      await cargarEstaticos();
     } catch (err) {
       setMensaje({
         tipo: "err",
@@ -453,7 +645,7 @@ export function PanelCatalogo() {
     ev.preventDefault();
     try {
       await guardarPromocion({
-        id: 0,
+        id: editPromoId,
         nombre: promoNombre,
         tipo: promoTipo,
         reglas_json: promoRegla,
@@ -461,9 +653,10 @@ export function PanelCatalogo() {
         hasta: "",
         activa: true,
       });
+      setEditPromoId(0);
       setPromoNombre("");
       setMensaje({ tipo: "ok", texto: "Promoción guardada." });
-      await cargarTodo();
+      await cargarEstaticos();
     } catch (err) {
       setMensaje({
         tipo: "err",
@@ -524,6 +717,15 @@ export function PanelCatalogo() {
           onClick={() => setPestana("balanzas")}
         >
           <Scale size={14} aria-hidden="true" /> Balanzas y Promos
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={pestana === "csv"}
+          className={`btn btn-sm ${pestana === "csv" ? "btn-primario" : ""}`}
+          onClick={() => setPestana("csv")}
+        >
+          <FileSpreadsheet size={14} aria-hidden="true" /> Importar CSV
         </button>
       </div>
 
@@ -616,7 +818,357 @@ export function PanelCatalogo() {
                 <button type="submit" className="btn btn-primario">
                   <Plus size={15} aria-hidden="true" /> {editId ? "Actualizar" : "Guardar"}
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void manejarGenerarSkuSugerido()}
+                >
+                  <Sparkles size={14} aria-hidden="true" /> Sugerir SKU
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    void generarSkusFaltantes()
+                      .then((n) => {
+                        setMensaje({
+                          tipo: "ok",
+                          texto: `Se generaron ${n} SKU${n === 1 ? "" : "s"} faltantes.`,
+                        });
+                        return cargarProductos();
+                      })
+                      .catch((err) =>
+                        setMensaje({
+                          tipo: "err",
+                          texto: extraerMensajeError(err, "No se pudieron generar los SKUs."),
+                        }),
+                      )
+                  }
+                >
+                  Completar SKUs
+                </button>
               </form>
+
+              {editId !== null && (
+                <div style={{ marginTop: 12 }}>
+                  <SelectorImagenProducto
+                    nombreReferencia={nombre || sku}
+                    dataUrl={imgDataUrl}
+                    alt={imgAlt}
+                    cargando={subiendoImg}
+                    onAltChange={setImgAlt}
+                    onSeleccionarArchivo={async (base64, _mime, altSug) => {
+                      setSubiendoImg(true);
+                      try {
+                        const res = await guardarImagenProducto(editId, base64, altSug);
+                        const dataUrl = await obtenerImagenDataUrl(res.hash, "full");
+                        setImgDataUrl(dataUrl);
+                        setImgAlt(res.alt);
+                        setMensaje({ tipo: "ok", texto: "Imagen WebP optimizada y guardada." });
+                        await cargarProductos();
+                      } catch (err) {
+                        setMensaje({
+                          tipo: "err",
+                          texto: extraerMensajeError(err, "No se pudo guardar la imagen."),
+                        });
+                      } finally {
+                        setSubiendoImg(false);
+                      }
+                    }}
+                    onQuitar={async () => {
+                      setSubiendoImg(true);
+                      try {
+                        await eliminarImagenProducto(editId);
+                        setImgDataUrl(null);
+                        setImgAlt("");
+                        setMensaje({ tipo: "ok", texto: "Imagen eliminada." });
+                        await cargarProductos();
+                      } catch (err) {
+                        setMensaje({
+                          tipo: "err",
+                          texto: extraerMensajeError(err, "No se pudo quitar la imagen."),
+                        });
+                      } finally {
+                        setSubiendoImg(false);
+                      }
+                    }}
+                  />
+                </div>
+              )}
+
+              {variantesActivas && (
+                <div className="form-stack" style={{ marginTop: 12 }}>
+                  <strong style={{ fontSize: "0.9rem" }}>Variantes (talles / colores / medidas)</strong>
+                  <div className="acciones-fila">
+                    <input
+                      type="text"
+                      placeholder='Atributos (ej. Talle M / Negro)'
+                      aria-label="Atributos de variante"
+                      value={nuevaVarAttr}
+                      onChange={(e) => setNuevaVarAttr(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      placeholder="SKU variante"
+                      aria-label="SKU de variante"
+                      value={nuevaVarSku}
+                      onChange={(e) => setNuevaVarSku(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Extra $"
+                      aria-label="Precio extra de variante"
+                      value={nuevaVarExtra}
+                      onChange={(e) => setNuevaVarExtra(e.target.value)}
+                      style={{ width: 100 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        if (!nuevaVarAttr.trim()) return;
+                        const extraC = parsearCentavosEs(nuevaVarExtra || "0") ?? 0;
+                        setVariantes((prev) => [
+                          ...prev,
+                          {
+                            id: 0,
+                            atributos_json: JSON.stringify({ etiqueta: nuevaVarAttr.trim() }),
+                            sku_variante: nuevaVarSku.trim(),
+                            stock_milli: 0,
+                            precio_extra_centavos: extraC,
+                            activa: true,
+                          },
+                        ]);
+                        setNuevaVarAttr("");
+                        setNuevaVarSku("");
+                        setNuevaVarExtra("0");
+                      }}
+                    >
+                      Agregar variante
+                    </button>
+                  </div>
+                  {variantes.map((v, idx) => (
+                    <div key={`${v.id}-${v.sku_variante}-${idx}`} className="acciones-fila">
+                      <MiniaturaProducto
+                        src={v.imagen_hash ? thumbs[v.imagen_hash] : undefined}
+                        alt={v.imagen_alt || v.sku_variante || "Variante"}
+                        nombre={v.sku_variante || "VAR"}
+                        tamano={36}
+                      />
+                      <span className="chip info mono">
+                        {v.atributos_json} · {v.sku_variante || "s/SKU"} · +
+                        {formatearCentavosEs(v.precio_extra_centavos)}
+                      </span>
+                      {v.id > 0 && (
+                        <>
+                          <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+                            Foto
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="sr-only"
+                              onChange={async (ev) => {
+                                const file = ev.target.files?.[0];
+                                ev.target.value = "";
+                                if (!file) return;
+                                const reader = new FileReader();
+                                const raw = await new Promise<string>((resolve) => {
+                                  reader.onload = () =>
+                                    resolve(typeof reader.result === "string" ? reader.result : "");
+                                  reader.readAsDataURL(file);
+                                });
+                                const b64 = raw.includes(",") ? (raw.split(",")[1] ?? "") : raw;
+                                try {
+                                  const res = await guardarImagenVariante(
+                                    v.id,
+                                    b64,
+                                    `${nombre} ${v.sku_variante}`.trim(),
+                                  );
+                                  const url = await obtenerImagenDataUrl(res.hash, "thumb");
+                                  if (url) setThumbs((prev) => ({ ...prev, [res.hash]: url }));
+                                  setVariantes((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx
+                                        ? { ...x, imagen_hash: res.hash, imagen_alt: res.alt }
+                                        : x,
+                                    ),
+                                  );
+                                  setMensaje({ tipo: "ok", texto: "Foto de variante guardada." });
+                                } catch (err) {
+                                  setMensaje({
+                                    tipo: "err",
+                                    texto: extraerMensajeError(
+                                      err,
+                                      "No se pudo guardar la foto de la variante.",
+                                    ),
+                                  });
+                                }
+                              }}
+                            />
+                          </label>
+                          {v.imagen_hash && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() =>
+                                void eliminarImagenVariante(v.id)
+                                  .then(() =>
+                                    setVariantes((prev) =>
+                                      prev.map((x, i) =>
+                                        i === idx ? { ...x, imagen_hash: "" } : x,
+                                      ),
+                                    ),
+                                  )
+                                  .catch((err) =>
+                                    setMensaje({
+                                      tipo: "err",
+                                      texto: extraerMensajeError(err, "No se pudo quitar la foto."),
+                                    }),
+                                  )
+                              }
+                            >
+                              Quitar foto
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`Quitar variante ${v.sku_variante || idx}`}
+                        onClick={() => setVariantes((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {lotesActivos && (
+                <div className="form-stack" style={{ marginTop: 12 }}>
+                  <strong style={{ fontSize: "0.9rem" }}>Lotes y vencimientos (FEFO)</strong>
+                  <div className="acciones-fila">
+                    <input
+                      type="text"
+                      placeholder="Código de lote"
+                      aria-label="Código de lote"
+                      value={nuevoLoteCod}
+                      onChange={(e) => setNuevoLoteCod(e.target.value)}
+                    />
+                    <input
+                      type="date"
+                      aria-label="Fecha de vencimiento"
+                      value={nuevoLoteVence}
+                      onChange={(e) => setNuevoLoteVence(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Cantidad"
+                      aria-label="Cantidad del lote"
+                      value={nuevoLoteCant}
+                      onChange={(e) => setNuevoLoteCant(e.target.value)}
+                      style={{ width: 100 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        const cant = parsearMilesimas(nuevoLoteCant, false);
+                        if (!nuevoLoteCod.trim() || !cant) return;
+                        setLotes((prev) => [
+                          ...prev,
+                          {
+                            id: 0,
+                            lote: nuevoLoteCod.trim(),
+                            vence_el: nuevoLoteVence,
+                            cantidad_milli: cant,
+                          },
+                        ]);
+                        setNuevoLoteCod("");
+                        setNuevoLoteVence("");
+                        setNuevoLoteCant("1");
+                      }}
+                    >
+                      Agregar lote
+                    </button>
+                  </div>
+                  <div className="acciones-fila">
+                    {lotes.map((lt, idx) => (
+                      <span key={`${lt.lote}-${idx}`} className="chip info mono">
+                        {lt.lote} ({lt.vence_el || "s/vto"}) · {formatearMilesimasEs(lt.cantidad_milli)}
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ minHeight: 24, minWidth: 24, padding: "0 4px", marginLeft: 4 }}
+                          aria-label={`Quitar lote ${lt.lote}`}
+                          onClick={() => setLotes((prev) => prev.filter((_, i) => i !== idx))}
+                        >
+                          <Trash2 size={12} aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {seriesActivas && editId !== null && (
+                <div className="form-stack" style={{ marginTop: 12 }}>
+                  <strong style={{ fontSize: "0.9rem" }}>Series y garantías</strong>
+                  <div className="acciones-fila">
+                    <input
+                      type="text"
+                      placeholder="N° de serie / IMEI"
+                      aria-label="Número de serie o IMEI"
+                      value={nuevaSerie}
+                      onChange={(e) => setNuevaSerie(e.target.value)}
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={3650}
+                      aria-label="Días de garantía"
+                      value={nuevaGarantiaDias}
+                      onChange={(e) => setNuevaGarantiaDias(e.target.value)}
+                      style={{ width: 100 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        if (!nuevaSerie.trim()) return;
+                        void guardarSerieProducto({
+                          producto_id: editId,
+                          serie: nuevaSerie.trim(),
+                          garantia_dias: parsearEnteroNoNegativo(nuevaGarantiaDias, 3650) ?? 180,
+                        })
+                          .then((s) => {
+                            setSeries((prev) => [s, ...prev]);
+                            setNuevaSerie("");
+                            setMensaje({ tipo: "ok", texto: `Serie ${s.serie} registrada.` });
+                          })
+                          .catch((err) =>
+                            setMensaje({
+                              tipo: "err",
+                              texto: extraerMensajeError(err, "No se pudo guardar la serie."),
+                            }),
+                          );
+                      }}
+                    >
+                      Agregar serie
+                    </button>
+                  </div>
+                  <div className="acciones-fila">
+                    {series.map((s) => (
+                      <span key={s.id} className="chip info mono">
+                        {s.serie} ({s.estado} · {s.garantia_dias}d)
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="acciones-fila" style={{ marginTop: 10 }}>
                 <input
@@ -735,7 +1287,18 @@ export function PanelCatalogo() {
                     <tr key={p.id}>
                       <td className="mono">{p.sku}</td>
                       <td dir="auto">
-                        {p.nombre} {p.es_pesable && <span className="chip info">kg</span>}
+                        <div className="acciones-fila" style={{ gap: 8, flexWrap: "nowrap" }}>
+                          <MiniaturaProducto
+                            src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
+                            alt={p.imagen_alt || p.nombre}
+                            nombre={p.nombre}
+                            tamano={32}
+                          />
+                          <span>
+                            {p.nombre} {p.es_pesable && <span className="chip info">kg</span>}{" "}
+                            {!p.activo && <span className="chip warn">Inactivo</span>}
+                          </span>
+                        </div>
                       </td>
                       <td>{p.categoria_nombre || "—"}</td>
                       <td className="mono">{formatearBpsEs(p.alicuota_iva_bps, 1)}</td>
@@ -751,13 +1314,22 @@ export function PanelCatalogo() {
                         {formatearMilesimasEs(p.stock_milli)} {p.unidad_codigo}
                       </td>
                       {puedeEditar && (
-                        <td>
+                        <td className="acciones-fila">
                           <button
                             type="button"
                             className="btn btn-sm"
                             onClick={() => void manejarEditarProducto(p.id)}
                           >
                             <Pencil size={13} aria-hidden="true" /> Editar
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            aria-label={`${p.activo ? "Desactivar" : "Reactivar"} ${p.nombre}`}
+                            onClick={() => void manejarToggleActivo(p)}
+                          >
+                            <Power size={13} aria-hidden="true" />
+                            <span>{p.activo ? "Pausar" : "Activar"}</span>
                           </button>
                         </td>
                       )}
@@ -863,13 +1435,30 @@ export function PanelCatalogo() {
             )}
             <ul>
               {categorias.map((c) => (
-                <li key={c.id}>{c.nombre}</li>
+                <li key={c.id} className="acciones-fila" style={{ marginBottom: 4 }}>
+                  <span>{c.nombre}</span>
+                  {puedeEditar && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setEditCatId(c.id);
+                        setNuevaCat(c.nombre);
+                      }}
+                    >
+                      <Edit3 size={12} aria-hidden="true" /> Editar
+                    </button>
+                  )}
+                </li>
               ))}
             </ul>
           </section>
 
           <section className="card">
-            <h2>Listas de precios ({listas.length})</h2>
+            <h2>
+              Listas de precios ({listas.length}){" "}
+              {!listasActivas && <span className="chip warn">Módulo desactivado</span>}
+            </h2>
             {puedeEditar && (
               <form className="acciones-fila" onSubmit={(e) => void manejarAltaLista(e)}>
                 <input
@@ -898,14 +1487,30 @@ export function PanelCatalogo() {
                   onChange={(e) => setNuevaListaAjustePct(e.target.value)}
                 />
                 <button type="submit" className="btn btn-primario btn-sm">
-                  Agregar
+                  {editListaId > 0 ? "Actualizar" : "Agregar"}
                 </button>
               </form>
             )}
             <ul>
               {listas.map((l) => (
-                <li key={l.id}>
-                  <strong>{l.nombre}</strong> ({formatearBpsEs(l.ajuste_bps, 1)})
+                <li key={l.id} className="acciones-fila" style={{ marginBottom: 4 }}>
+                  <span>
+                    <strong>{l.nombre}</strong> ({formatearBpsEs(l.ajuste_bps, 1)})
+                  </span>
+                  {puedeEditar && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setEditListaId(l.id);
+                        setNuevaListaCod(l.codigo);
+                        setNuevaListaNom(l.nombre);
+                        setNuevaListaAjustePct(String(l.ajuste_bps / 100).replace(".", ","));
+                      }}
+                    >
+                      <Edit3 size={12} aria-hidden="true" /> Editar
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -1057,7 +1662,10 @@ export function PanelCatalogo() {
       {pestana === "balanzas" && (
         <div className="modulos-grid">
           <section className="card">
-            <h2>Configuración de Balanzas EAN-13 (20–29)</h2>
+            <h2>
+              Configuración de Balanzas EAN-13 (20–29){" "}
+              {!balanzasActivas && <span className="chip warn">Desactivado</span>}
+            </h2>
             <form onSubmit={(e) => void manejarGuardarBalanza(e)} className="acciones-fila">
               <label className="chip">
                 <input
@@ -1127,7 +1735,10 @@ export function PanelCatalogo() {
           </section>
 
           <section className="card">
-            <h2>Promociones ({promos.length})</h2>
+            <h2>
+              Promociones ({promos.length}){" "}
+              {!combosActivos && <span className="chip warn">Desactivado</span>}
+            </h2>
             {puedeEditar && (
               <form onSubmit={(e) => void manejarGuardarPromo(e)} className="acciones-fila">
                 <input
@@ -1155,19 +1766,171 @@ export function PanelCatalogo() {
                   onChange={(e) => setPromoRegla(e.target.value)}
                 />
                 <button type="submit" className="btn btn-primario btn-sm">
-                  Guardar
+                  {editPromoId > 0 ? "Actualizar" : "Guardar"}
                 </button>
               </form>
             )}
             <ul>
               {promos.map((p) => (
-                <li key={p.id}>
-                  <strong>{p.nombre}</strong> · {p.tipo}
+                <li key={p.id} className="acciones-fila" style={{ marginBottom: 4 }}>
+                  <span>
+                    <strong>{p.nombre}</strong> · {p.tipo}
+                  </span>
+                  {puedeEditar && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setEditPromoId(p.id);
+                        setPromoNombre(p.nombre);
+                        setPromoTipo(p.tipo);
+                        setPromoRegla(p.reglas_json);
+                      }}
+                    >
+                      <Edit3 size={12} aria-hidden="true" /> Editar
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
           </section>
         </div>
+      )}
+
+      {pestana === "csv" && (
+        <section className="card form-stack">
+          <div className="card-head">
+            <h2>Importación masiva de productos (CSV / Excel)</h2>
+            <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+              Cargar archivo .csv
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="sr-only"
+                onChange={(e) => void manejarCsvArchivo(e)}
+              />
+            </label>
+          </div>
+          <p className="texto-suave">
+            Acepta UTF-8 (con o sin BOM) y delimitador <code>;</code> o <code>,</code>. Columnas
+            admitidas: <code>sku;nombre;precio;costo;stock;categoria;codigo_barras</code>.
+          </p>
+          <textarea
+            rows={5}
+            aria-label="Contenido CSV de productos"
+            className="mono"
+            placeholder="sku;nombre;precio;costo;stock;categoria&#10;ART-100;Gaseosa 2L;2800;1900;24;Bebidas"
+            value={csvTexto}
+            onChange={(e) => setCsvTexto(e.target.value)}
+          />
+          <div className="acciones-fila">
+            <label className="check-inline">
+              <input
+                type="checkbox"
+                checked={csvActualizar}
+                onChange={(e) => setCsvActualizar(e.target.checked)}
+              />
+              <span>Actualizar productos existentes si coincide el SKU</span>
+            </label>
+            <button
+              type="button"
+              className="btn"
+              disabled={!csvTexto.trim()}
+              onClick={() =>
+                void previsualizarImportacionCsv(csvTexto)
+                  .then((prev) => {
+                    setCsvPreview(prev);
+                    setMensaje({
+                      tipo: "info",
+                      texto: `Vista previa: ${prev.validas} válidas, ${prev.duplicadas} existentes, ${prev.errores.length} errores.`,
+                    });
+                  })
+                  .catch((err) =>
+                    setMensaje({
+                      tipo: "err",
+                      texto: extraerMensajeError(err, "No se pudo analizar el CSV."),
+                    }),
+                  )
+              }
+            >
+              Previsualizar CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-primario"
+              disabled={!puedeEditar || !csvPreview}
+              onClick={() =>
+                void importarProductosCsv(csvTexto, csvActualizar)
+                  .then((res) => {
+                    setCsvPreview(null);
+                    setCsvTexto("");
+                    setMensaje({
+                      tipo: "ok",
+                      texto: `Importación completada: ${res.creados} creados, ${res.actualizados} actualizados, ${res.omitidos} omitidos.`,
+                    });
+                    return cargarTodo();
+                  })
+                  .catch((err) =>
+                    setMensaje({
+                      tipo: "err",
+                      texto: extraerMensajeError(err, "Error al importar el CSV."),
+                    }),
+                  )
+              }
+            >
+              Confirmar importación
+            </button>
+          </div>
+          {csvPreview && (
+            <div className="form-stack">
+              <div className="acciones-fila">
+                <span className="chip ok">Válidas: {csvPreview.validas}</span>
+                <span className="chip info">Duplicadas: {csvPreview.duplicadas}</span>
+                <span className={`chip ${csvPreview.errores.length > 0 ? "err" : "ok"}`}>
+                  Errores: {csvPreview.errores.length}
+                </span>
+              </div>
+              {csvPreview.errores.length > 0 && (
+                <div className="alerta err" role="alert">
+                  <span>
+                    {csvPreview.errores
+                      .slice(0, 5)
+                      .map((er) => `Línea ${er.linea}: ${er.mensaje}`)
+                      .join(" · ")}
+                  </span>
+                </div>
+              )}
+              {csvPreview.muestra.length > 0 && (
+                <div className="table-wrap">
+                  <table className="data">
+                    <thead>
+                      <tr>
+                        <th>Línea</th>
+                        <th>SKU</th>
+                        <th>Nombre</th>
+                        <th>Precio</th>
+                        <th>Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {csvPreview.muestra.map((f) => (
+                        <tr key={`${f.linea}-${f.sku}`}>
+                          <td className="mono">{f.linea}</td>
+                          <td className="mono">{f.sku || "(auto)"}</td>
+                          <td>{f.nombre}</td>
+                          <td className="mono">
+                            {f.precio_centavos === null ? "—" : formatearCentavosEs(f.precio_centavos)}
+                          </td>
+                          <td>{f.estado}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       )}
     </>
   );

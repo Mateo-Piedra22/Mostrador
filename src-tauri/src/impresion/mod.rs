@@ -1,5 +1,6 @@
 //! Módulo de impresión térmica ESC/POS y generación de etiquetas vectoriales (Fase 4).
 
+pub mod comprobante;
 pub mod escpos;
 pub mod etiquetas;
 

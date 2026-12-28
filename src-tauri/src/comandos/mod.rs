@@ -9,10 +9,38 @@ pub mod transacciones;
 use tauri::{AppHandle, State};
 
 use crate::db::migracion_legacy::{self, ResumenMigracionLegacy};
+use crate::db::perfil::{self, PerfilComercio, PerfilComercioEntrada};
 use crate::db::semilla::ModulosRubro;
 use crate::db::{BaseDatos, EstadoSistema};
 use crate::error::ErrorMostrador;
 use crate::seguridad as svc_seg;
+
+/// Devuelve el perfil completo del comercio con sesión válida, o la versión pública mínima sin sesión.
+#[tauri::command]
+pub fn obtener_perfil_comercio(
+    token: Option<String>,
+    bd: State<'_, BaseDatos>,
+) -> Result<PerfilComercio, ErrorMostrador> {
+    bd.con_conexion(
+        |conn| match svc_seg::resolver_sesion(conn, token.as_deref()) {
+            Ok(_) => perfil::obtener_perfil_completo(conn),
+            Err(_) => perfil::obtener_perfil_publico(conn),
+        },
+    )
+}
+
+/// Valida y actualiza el perfil completo del comercio (requiere `config.manage`).
+#[tauri::command]
+pub fn guardar_perfil_comercio(
+    token: Option<String>,
+    perfil: PerfilComercioEntrada,
+    bd: State<'_, BaseDatos>,
+) -> Result<PerfilComercio, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = svc_seg::exigir_permiso(conn, token.as_deref(), "config.manage")?;
+        perfil::guardar_perfil_comercio(conn, &actor, &perfil)
+    })
+}
 
 /// Devuelve el estado operativo del sistema.
 /// Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` requiere `config.manage` (`BE-06`).
@@ -90,7 +118,7 @@ pub fn migrar_desde_legacy_json(
     })
 }
 
-/// Genera un respaldo SQLite consistente en caliente en la carpeta `backups/` (requiere `backup.manage`).
+/// Genera un respaldo SQLite consistente en caliente unificado en `<dir_datos>/respaldos/` (requiere `backup.manage`).
 #[tauri::command]
 pub fn crear_respaldo_manual(
     token: Option<String>,

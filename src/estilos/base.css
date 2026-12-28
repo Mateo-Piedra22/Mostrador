@@ -799,6 +799,20 @@ table.data thead th {
   }
 }
 
+/* Destello breve al agregar un artículo vía lector HID */
+@keyframes destello-item {
+  0% {
+    background-color: var(--ok-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+tr.item-recien-agregado {
+  animation: destello-item 900ms var(--ease);
+}
+
 @media (max-width: 640px) {
   .app-shell {
     grid-template-columns: 1fr;

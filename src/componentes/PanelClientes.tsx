@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Download, UserX } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Download, Edit3, FileSpreadsheet, UserX } from "lucide-react";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
-import { formatearCentavosEs, parsearCentavosEs } from "../lib/dinero";
-import { extraerMensajeError } from "../lib/ipc";
+import {
+  formatearCentavosEs,
+  formatearCentavosParaInput,
+  parsearCentavosEs,
+} from "../lib/dinero";
+import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
+import { descargarArchivoTexto, exportarCsvReporte } from "../lib/reportes_impresion";
 import {
   anonimizarCliente,
   anularPagoCliente,
@@ -17,26 +23,38 @@ import {
   type LibroCliente,
   type MedioPago,
 } from "../lib/transacciones";
+import { formatearCuitEnVivo } from "../lib/validacion";
 
-/** Panel de clientes con cuenta corriente bidireccional y derechos Ley 25.326. */
+/** Panel de clientes con edición completa, filtros, exportación CSV y derechos Ley 25.326. */
 export function PanelClientes() {
+  const { moduloActivo } = usePerfil();
+  const ctaCteActiva = moduloActivo("mod_cuentas_corrientes");
   const { puede } = useSesion();
   const puedeGestionar = puede("customers.manage");
 
   const [clientes, setClientes] = useState<ClienteResumen[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
   const [libro, setLibro] = useState<LibroCliente | null>(null);
+  const [busqueda, setBusqueda] = useState("");
+  const [soloConDeuda, setSoloConDeuda] = useState(false);
+
+  const [editId, setEditId] = useState<number | null>(null);
   const [nombre, setNombre] = useState("");
   const [documento, setDocumento] = useState("");
+  const [condicionIva, setCondicionIva] = useState("consumidor_final");
   const [telefono, setTelefono] = useState("");
+  const [email, setEmail] = useState("");
+  const [direccion, setDireccion] = useState("");
+  const [nota, setNota] = useState("");
   const [limiteTexto, setLimiteTexto] = useState("0");
+
   const [pagoMonto, setPagoMonto] = useState("");
   const [pagoTipo, setPagoTipo] = useState<"cobro" | "sena">("cobro");
   const [pagoMedio, setPagoMedio] = useState("efectivo");
   const [pagoAAnularId, setPagoAAnularId] = useState<number | null>(null);
   const [clienteAAnonimizar, setClienteAAnonimizar] = useState<ClienteResumen | null>(null);
   const [procesando, setProcesando] = useState(false);
-  const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
+  const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
     try {
@@ -55,7 +73,45 @@ export function PanelClientes() {
     void cargar();
   }, [cargar]);
 
-  async function manejarCrear(ev: FormEvent) {
+  const clientesFiltrados = useMemo(() => {
+    const q = busqueda.trim().toLowerCase();
+    return clientes.filter((c) => {
+      if (soloConDeuda && c.saldo_centavos <= 0) return false;
+      if (!q) return true;
+      return (
+        c.nombre.toLowerCase().includes(q) ||
+        c.documento.toLowerCase().includes(q) ||
+        c.email.toLowerCase().includes(q) ||
+        c.telefono.toLowerCase().includes(q)
+      );
+    });
+  }, [clientes, busqueda, soloConDeuda]);
+
+  function limpiarForm() {
+    setEditId(null);
+    setNombre("");
+    setDocumento("");
+    setCondicionIva("consumidor_final");
+    setTelefono("");
+    setEmail("");
+    setDireccion("");
+    setNota("");
+    setLimiteTexto("0");
+  }
+
+  function cargarParaEdicion(c: ClienteResumen) {
+    setEditId(c.id);
+    setNombre(c.nombre);
+    setDocumento(c.documento);
+    setCondicionIva(c.condicion_iva || "consumidor_final");
+    setTelefono(c.telefono);
+    setEmail(c.email);
+    setDireccion(c.direccion);
+    setNota(c.nota);
+    setLimiteTexto(formatearCentavosParaInput(c.limite_centavos));
+  }
+
+  async function manejarGuardar(ev: FormEvent) {
     ev.preventDefault();
     const limite = parsearCentavosEs(limiteTexto || "0");
     if (limite === null) {
@@ -64,22 +120,23 @@ export function PanelClientes() {
     }
     try {
       await guardarCliente({
-        id: null,
+        id: editId,
         nombre,
         documento,
-        condicion_iva: "consumidor_final",
+        condicion_iva: condicionIva,
         telefono,
-        email: "",
-        direccion: "",
-        nota: "",
+        email,
+        direccion,
+        nota,
         limite_centavos: limite,
       });
-      setNombre("");
-      setDocumento("");
-      setTelefono("");
-      setLimiteTexto("0");
+      const eraEdicion = editId !== null;
+      limpiarForm();
       await cargar();
-      setAviso({ tipo: "ok", texto: "Cliente registrado." });
+      setAviso({
+        tipo: "ok",
+        texto: eraEdicion ? "Cliente actualizado." : "Cliente registrado.",
+      });
     } catch (err) {
       setAviso({
         tipo: "err",
@@ -135,16 +192,31 @@ export function PanelClientes() {
     }
   }
 
+  async function manejarExportarCsv() {
+    if (!enEntornoTauri()) {
+      setAviso({ tipo: "info", texto: "La exportación CSV requiere la aplicación de escritorio." });
+      return;
+    }
+    try {
+      const csv = await exportarCsvReporte("clientes");
+      descargarArchivoTexto(csv.nombre_archivo, csv.contenido_csv);
+      setAviso({ tipo: "ok", texto: `Exportado: ${csv.nombre_archivo}.` });
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo exportar la lista de clientes."),
+      });
+    }
+  }
+
   async function manejarExportarDatos(cli: ClienteResumen) {
     try {
       const datos = await exportarDatosCliente(cli.id);
-      const blob = new Blob([JSON.stringify(datos, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `cliente_${cli.id}_ley25326.json`;
-      link.click();
-      URL.revokeObjectURL(url);
+      descargarArchivoTexto(
+        `cliente_${cli.id}_ley25326.json`,
+        JSON.stringify(datos, null, 2),
+        "application/json",
+      );
       setAviso({ tipo: "ok", texto: `Datos de ${cli.nombre} exportados (Ley 25.326).` });
     } catch (err) {
       setAviso({
@@ -185,8 +257,17 @@ export function PanelClientes() {
     <div className="form-stack">
       <div className="encabezado-pagina">
         <h1>Clientes y Cuenta Corriente</h1>
-        <p>Saldo bidireccional conciliado: deuda pendiente o saldo a favor por señas.</p>
+        <p>Datos fiscales, saldo bidireccional conciliado y derechos Ley 25.326.</p>
       </div>
+
+      {!ctaCteActiva && (
+        <div className="alerta info" role="status">
+          <span>
+            El módulo de cuentas corrientes está desactivado en Configuración. Podés consultar el
+            historial y editar clientes, pero no generar nuevos fiados.
+          </span>
+        </div>
+      )}
 
       {aviso && (
         <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
@@ -196,77 +277,155 @@ export function PanelClientes() {
 
       {puedeGestionar && (
         <section className="card">
-          <form onSubmit={(e) => void manejarCrear(e)} className="form-grid">
-            <div className="campo">
-              <label htmlFor="cli-nombre">Nombre / Razón social</label>
-              <input
-                id="cli-nombre"
-                type="text"
-                value={nombre}
-                onChange={(e) => setNombre(e.target.value)}
-                required
-              />
+          <form onSubmit={(e) => void manejarGuardar(e)} className="form-stack">
+            <h2>{editId !== null ? `Editar cliente #${editId}` : "Registrar cliente"}</h2>
+            <div className="form-grid">
+              <div className="campo">
+                <label htmlFor="cli-nombre">Nombre / Razón social</label>
+                <input
+                  id="cli-nombre"
+                  type="text"
+                  value={nombre}
+                  onChange={(e) => setNombre(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-doc">CUIT o DNI</label>
+                <input
+                  id="cli-doc"
+                  type="text"
+                  className="mono"
+                  spellCheck={false}
+                  value={documento}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setDocumento(v.replace(/\D/g, "").length >= 10 ? formatearCuitEnVivo(v) : v);
+                  }}
+                  placeholder="20-11111111-2"
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-iva">Condición IVA</label>
+                <select
+                  id="cli-iva"
+                  value={condicionIva}
+                  onChange={(e) => setCondicionIva(e.target.value)}
+                >
+                  <option value="consumidor_final">Consumidor Final</option>
+                  <option value="responsable_inscripto">IVA Responsable Inscripto</option>
+                  <option value="monotributo">Responsable Monotributo</option>
+                  <option value="exento">IVA Sujeto Exento</option>
+                </select>
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-tel">Teléfono</label>
+                <input
+                  id="cli-tel"
+                  type="text"
+                  value={telefono}
+                  onChange={(e) => setTelefono(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-email">Email</label>
+                <input
+                  id="cli-email"
+                  type="text"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-dir">Dirección</label>
+                <input
+                  id="cli-dir"
+                  type="text"
+                  value={direccion}
+                  onChange={(e) => setDireccion(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-lim">Límite crédito ($)</label>
+                <input
+                  id="cli-lim"
+                  type="text"
+                  inputMode="decimal"
+                  value={limiteTexto}
+                  onChange={(e) => setLimiteTexto(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-nota">Nota interna</label>
+                <input
+                  id="cli-nota"
+                  type="text"
+                  value={nota}
+                  onChange={(e) => setNota(e.target.value)}
+                />
+              </div>
             </div>
-            <div className="campo">
-              <label htmlFor="cli-doc">CUIT o DNI</label>
-              <input
-                id="cli-doc"
-                type="text"
-                spellCheck={false}
-                value={documento}
-                onChange={(e) => setDocumento(e.target.value)}
-                placeholder="20-11111111-2"
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-tel">Teléfono</label>
-              <input
-                id="cli-tel"
-                type="text"
-                value={telefono}
-                onChange={(e) => setTelefono(e.target.value)}
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-lim">Límite crédito ($)</label>
-              <input
-                id="cli-lim"
-                type="text"
-                inputMode="decimal"
-                value={limiteTexto}
-                onChange={(e) => setLimiteTexto(e.target.value)}
-              />
-            </div>
-            <div className="acciones-fila" style={{ alignSelf: "end" }}>
+            <div className="acciones-fila">
               <button type="submit" className="btn btn-primario">
-                Registrar cliente
+                {editId !== null ? "Guardar cambios" : "Registrar cliente"}
               </button>
+              {editId !== null && (
+                <button type="button" className="btn" onClick={limpiarForm}>
+                  Cancelar edición
+                </button>
+              )}
             </div>
           </form>
         </section>
       )}
 
-      <section className="card">
+      <section className="card form-stack">
+        <div className="card-head">
+          <div className="acciones-fila" style={{ flex: 1 }}>
+            <input
+              type="search"
+              aria-label="Buscar clientes"
+              placeholder="Buscar por nombre, documento, email o teléfono"
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+              style={{ flex: 1, minWidth: 220 }}
+            />
+            <label className="check-inline">
+              <input
+                type="checkbox"
+                checked={soloConDeuda}
+                onChange={(e) => setSoloConDeuda(e.target.checked)}
+              />
+              <span>Solo con deuda</span>
+            </label>
+          </div>
+          <button type="button" className="btn btn-sm" onClick={() => void manejarExportarCsv()}>
+            <FileSpreadsheet size={14} aria-hidden="true" />
+            <span>Exportar CSV</span>
+          </button>
+        </div>
+
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de clientes">
           <table className="data">
             <thead>
               <tr>
                 <th>Cliente</th>
                 <th>Documento</th>
+                <th>IVA</th>
                 <th>Saldo</th>
                 <th>Límite</th>
                 <th>Acciones</th>
               </tr>
             </thead>
             <tbody>
-              {clientes.length === 0 ? (
+              {clientesFiltrados.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="texto-suave">
-                    Sin clientes registrados.
+                  <td colSpan={6} className="texto-suave">
+                    Sin clientes para este filtro.
                   </td>
                 </tr>
               ) : (
-                clientes.map((c) => (
+                clientesFiltrados.map((c) => (
                   <tr key={c.id}>
                     <td dir="auto">
                       <strong>{c.nombre}</strong>
@@ -278,6 +437,7 @@ export function PanelClientes() {
                       )}
                     </td>
                     <td className="mono">{c.documento || "—"}</td>
+                    <td>{c.condicion_iva.replaceAll("_", " ")}</td>
                     <td className="mono">{formatearCentavosEs(c.saldo_centavos)}</td>
                     <td className="mono">
                       {c.limite_centavos > 0 ? formatearCentavosEs(c.limite_centavos) : "Sin tope"}
@@ -304,11 +464,20 @@ export function PanelClientes() {
                           <button
                             type="button"
                             className="btn btn-sm"
+                            aria-label={`Editar ${c.nombre}`}
+                            onClick={() => cargarParaEdicion(c)}
+                          >
+                            <Edit3 size={14} aria-hidden="true" />
+                            <span>Editar</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
                             aria-label={`Exportar datos de ${c.nombre}`}
                             onClick={() => void manejarExportarDatos(c)}
                           >
                             <Download size={14} aria-hidden="true" />
-                            <span>Exportar</span>
+                            <span>JSON</span>
                           </button>
                           {!c.anonimizado && (
                             <button
@@ -341,7 +510,7 @@ export function PanelClientes() {
             </span>
           </div>
 
-          {puedeGestionar && (
+          {puedeGestionar && ctaCteActiva && (
             <form onSubmit={(e) => void manejarPago(e)} className="acciones-fila">
               <select
                 aria-label="Tipo de registro"

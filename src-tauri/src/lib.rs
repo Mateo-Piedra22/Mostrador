@@ -12,6 +12,9 @@ pub mod reportes;
 pub mod seguridad;
 pub mod transacciones;
 
+#[cfg(test)]
+mod fase8_tests;
+
 use tauri::{Manager, RunEvent};
 
 use crate::db::BaseDatos;
@@ -36,8 +39,34 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(bd)
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                // Espera inicial para no retrasar el arranque del mostrador
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                loop {
+                    if let Some(bd_state) = handle.try_state::<BaseDatos>() {
+                        let dir = bd_state.dir_datos().to_path_buf();
+                        let res = bd_state.con_conexion(|conn| {
+                            if crate::reportes::respaldos::debe_ejecutar_respaldo_automatico(conn)?
+                            {
+                                crate::reportes::respaldos::crear_respaldo_comprimido(conn, &dir)?;
+                            }
+                            Ok(())
+                        });
+                        if let Err(err) = res {
+                            eprintln!("Advertencia en scheduler de respaldos: {err}");
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(900));
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             comandos::obtener_estado_sistema,
+            comandos::obtener_perfil_comercio,
+            comandos::guardar_perfil_comercio,
             comandos::actualizar_modulos_rubro,
             comandos::obtener_preset_rubro,
             comandos::migrar_desde_legacy_json,
@@ -118,17 +147,36 @@ pub fn run() {
             comandos::catalogo::listar_compras,
             comandos::catalogo::registrar_pago_proveedor,
             comandos::catalogo::listar_movimientos_proveedor,
+            comandos::catalogo::obtener_ultimo_costo_producto,
+            comandos::catalogo::guardar_imagen_producto,
+            comandos::catalogo::guardar_imagen_variante,
+            comandos::catalogo::eliminar_imagen_producto,
+            comandos::catalogo::eliminar_imagen_variante,
+            comandos::catalogo::obtener_imagen_data_url,
+            comandos::catalogo::limpiar_imagenes_huerfanas,
+            comandos::catalogo::previsualizar_proximo_sku,
+            comandos::catalogo::generar_skus_faltantes,
+            comandos::catalogo::previsualizar_importacion_csv,
+            comandos::catalogo::importar_productos_csv,
+            comandos::catalogo::listar_series_producto,
+            comandos::catalogo::guardar_serie_producto,
             comandos::reportes_impresion::obtener_config_impresora,
             comandos::reportes_impresion::guardar_config_impresora,
+            comandos::reportes_impresion::listar_impresoras_sistema,
             comandos::reportes_impresion::imprimir_ticket_prueba,
+            comandos::reportes_impresion::obtener_comprobante_venta,
+            comandos::reportes_impresion::imprimir_venta_ticket,
+            comandos::reportes_impresion::imprimir_reporte_z,
             comandos::reportes_impresion::abrir_cajon_dinero,
             comandos::reportes_impresion::generar_etiqueta_svg,
             comandos::reportes_impresion::generar_etiqueta_geometria,
             comandos::reportes_impresion::generar_reporte_pnl,
+            comandos::reportes_impresion::exportar_csv_reporte,
             comandos::reportes_impresion::obtener_config_respaldo,
             comandos::reportes_impresion::guardar_config_respaldo,
             comandos::reportes_impresion::crear_respaldo_comprimido,
             comandos::reportes_impresion::listar_respaldos,
+            comandos::reportes_impresion::restaurar_respaldo,
             comandos::arca::obtener_config_arca,
             comandos::arca::guardar_config_arca,
             comandos::arca::cargar_credencial_arca,

@@ -101,6 +101,20 @@ pub async fn instalar_actualizacion(
         return Ok("No hay actualizaciones pendientes para instalar.".to_string());
     };
 
+    // Respaldo previo automático antes de descargar e instalar una nueva versión
+    let dir_datos = bd.dir_datos().to_path_buf();
+    if let Err(err) = bd.con_conexion(|conn| {
+        crate::reportes::respaldos::crear_respaldo_con_prefijo(
+            conn,
+            &dir_datos,
+            "pre_update",
+            false,
+            false,
+        )
+    }) {
+        eprintln!("Advertencia al crear respaldo previo a actualización: {err}");
+    }
+
     actualizacion
         .download_and_install(|_, _| {}, || {})
         .await

@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
-import { RotateCcw, XCircle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Printer, RotateCcw, Ticket, XCircle } from "lucide-react";
+import {
+  type AnchoComprobante,
+  type DatosComprobante,
+} from "./comprobantes/ComprobanteImprimible";
+import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
-import { formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
-import { extraerMensajeError } from "../lib/ipc";
+import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
+import { comprobanteDtoADatos, ventaAComprobante } from "../lib/impresion_helpers";
+import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
+import { imprimirVentaTicket, obtenerComprobanteVenta } from "../lib/reportes_impresion";
 import {
   anularVenta,
   listarDevoluciones,
@@ -17,8 +25,9 @@ import {
   type VentaResumen,
 } from "../lib/transacciones";
 
-/** Historial de ventas con anulación confirmada y devoluciones parciales prorrateadas. */
+/** Historial de ventas con filtros, impresión 58/80/A4, ticket de cambio, anulación y devoluciones. */
 export function PanelVentas() {
+  const { perfil } = usePerfil();
   const { puede } = useSesion();
   const puedeAnular = puede("sales.void");
   const puedeDevolver = puede("sales.return");
@@ -28,12 +37,18 @@ export function PanelVentas() {
   const [devoluciones, setDevoluciones] = useState<DevolucionResumen[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
   const [detalle, setDetalle] = useState<VentaDetalle | null>(null);
+  const [filtroQ, setFiltroQ] = useState("");
+  const [filtroEstado, setFiltroEstado] = useState<"todas" | "validas" | "anuladas">("todas");
+  const [filtroDesde, setFiltroDesde] = useState("");
+  const [filtroHasta, setFiltroHasta] = useState("");
   const [seleccion, setSeleccion] = useState<Record<number, boolean>>({});
   const [medioDev, setMedioDev] = useState("efectivo");
   const [reponeStock, setReponeStock] = useState(true);
   const [motivoDev, setMotivoDev] = useState("");
   const [ventaAAnular, setVentaAAnular] = useState<VentaDetalle | null>(null);
   const [anulando, setAnulando] = useState(false);
+  const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
+  const [anchoComp, setAnchoComp] = useState<AnchoComprobante>(perfil.ancho_ticket);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
@@ -58,6 +73,24 @@ export function PanelVentas() {
     void cargar();
   }, [cargar]);
 
+  const ventasFiltradas = useMemo(() => {
+    const q = filtroQ.trim().toLowerCase();
+    return ventas.filter((v) => {
+      if (filtroEstado === "validas" && v.anulada) return false;
+      if (filtroEstado === "anuladas" && !v.anulada) return false;
+      const fechaYmd = v.fecha.slice(0, 10);
+      if (filtroDesde && fechaYmd < filtroDesde) return false;
+      if (filtroHasta && fechaYmd > filtroHasta) return false;
+      if (!q) return true;
+      return (
+        String(v.id).includes(q) ||
+        v.cliente_nombre.toLowerCase().includes(q) ||
+        v.medios_resumen.toLowerCase().includes(q) ||
+        v.vendedor_nombre.toLowerCase().includes(q)
+      );
+    });
+  }, [ventas, filtroQ, filtroEstado, filtroDesde, filtroHasta]);
+
   async function abrirDetalle(id: number) {
     try {
       const det = await obtenerVentaDetalle(id);
@@ -70,6 +103,20 @@ export function PanelVentas() {
         texto: extraerMensajeError(err, "No se pudo cargar el detalle de la venta."),
       });
     }
+  }
+
+  async function abrirComprobante(v: VentaDetalle, modo: "venta" | "cambio") {
+    setAnchoComp(perfil.ancho_ticket);
+    if (enEntornoTauri()) {
+      try {
+        const dto = await obtenerComprobanteVenta(v.id);
+        setComprobante(comprobanteDtoADatos(dto, modo));
+        return;
+      } catch {
+        // Fallback local desde VentaDetalle para no bloquear la reimpresión.
+      }
+    }
+    setComprobante(ventaAComprobante(v, perfil, modo));
   }
 
   async function confirmarAnulacion(motivo: string) {
@@ -129,7 +176,7 @@ export function PanelVentas() {
     <div className="form-stack">
       <div className="encabezado-pagina">
         <h1>Ventas y Devoluciones</h1>
-        <p>Historial unificado, anulación protegida y devoluciones parciales prorrateadas.</p>
+        <p>Historial unificado, comprobantes 58/80/A4, ticket de cambio, anulación y devoluciones.</p>
       </div>
 
       {aviso && (
@@ -138,7 +185,55 @@ export function PanelVentas() {
         </div>
       )}
 
-      <section className="card" aria-label="Listado de ventas">
+      <section className="card form-stack" aria-labelledby="titulo-filtros-ventas">
+        <h2 id="titulo-filtros-ventas" className="sr-only">
+          Filtros de ventas
+        </h2>
+        <div className="form-grid">
+          <div className="campo">
+            <label htmlFor="vta-buscar">Buscar</label>
+            <input
+              id="vta-buscar"
+              type="search"
+              placeholder="# ticket, cliente, medio o vendedor"
+              value={filtroQ}
+              onChange={(e) => setFiltroQ(e.target.value)}
+            />
+          </div>
+          <div className="campo">
+            <label htmlFor="vta-estado">Estado</label>
+            <select
+              id="vta-estado"
+              value={filtroEstado}
+              onChange={(e) =>
+                setFiltroEstado(e.target.value as "todas" | "validas" | "anuladas")
+              }
+            >
+              <option value="todas">Todas</option>
+              <option value="validas">Válidas</option>
+              <option value="anuladas">Anuladas</option>
+            </select>
+          </div>
+          <div className="campo">
+            <label htmlFor="vta-desde">Desde</label>
+            <input
+              id="vta-desde"
+              type="date"
+              value={filtroDesde}
+              onChange={(e) => setFiltroDesde(e.target.value)}
+            />
+          </div>
+          <div className="campo">
+            <label htmlFor="vta-hasta">Hasta</label>
+            <input
+              id="vta-hasta"
+              type="date"
+              value={filtroHasta}
+              onChange={(e) => setFiltroHasta(e.target.value)}
+            />
+          </div>
+        </div>
+
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de ventas">
           <table className="data">
             <thead>
@@ -154,14 +249,14 @@ export function PanelVentas() {
               </tr>
             </thead>
             <tbody>
-              {ventas.length === 0 ? (
+              {ventasFiltradas.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="texto-suave">
-                    Todavía no hay ventas registradas.
+                    Todavía no hay ventas registradas para este filtro.
                   </td>
                 </tr>
               ) : (
-                ventas.map((v) => (
+                ventasFiltradas.map((v) => (
                   <tr key={v.id}>
                     <td className="mono">#{v.id}</td>
                     <td className="mono">{v.fecha}</td>
@@ -197,17 +292,79 @@ export function PanelVentas() {
             <h2>
               Ticket #{detalle.id} · {detalle.cliente_nombre}
             </h2>
-            {!detalle.anulada && puedeAnular && (
+            <div className="acciones-fila">
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setVentaAAnular(detalle)}
+                onClick={() => void abrirComprobante(detalle, "venta")}
               >
-                <XCircle size={14} aria-hidden="true" />
-                <span>Anular venta</span>
+                <Printer size={14} aria-hidden="true" />
+                <span>Reimprimir</span>
               </button>
-            )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void abrirComprobante(detalle, "cambio")}
+              >
+                <Ticket size={14} aria-hidden="true" />
+                <span>Ticket de cambio</span>
+              </button>
+              {!detalle.anulada && puedeAnular && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setVentaAAnular(detalle)}
+                >
+                  <XCircle size={14} aria-hidden="true" />
+                  <span>Anular venta</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          <div className="metric-grid" aria-label="Resumen económico del comprobante">
+            <div className="metric-cell">
+              <div className="metric-lbl">Subtotal / Descuento</div>
+              <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                {formatearCentavosEs(detalle.subtotal_centavos)}
+              </div>
+              <div className="metric-sub">
+                Desc. ({formatearBpsEs(detalle.descuento_bps)}):{" "}
+                -{formatearCentavosEs(Math.abs(detalle.descuento_centavos))}
+              </div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-lbl">Ajuste medio / IVA incl.</div>
+              <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                {formatearCentavosEs(detalle.ajuste_pago_centavos)}
+              </div>
+              <div className="metric-sub">
+                {detalle.ajuste_pago_etiqueta || "Sin ajuste"} · IVA:{" "}
+                {formatearCentavosEs(detalle.iva_centavos)}
+              </div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-lbl">Total / Abonado / Vuelto</div>
+              <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                {formatearCentavosEs(detalle.total_centavos)}
+              </div>
+              <div className="metric-sub">
+                Abonado: {formatearCentavosEs(detalle.abonado_centavos)} · Vuelto:{" "}
+                {formatearCentavosEs(detalle.vuelto_centavos)}
+              </div>
+            </div>
+          </div>
+
+          {detalle.pagos.length > 0 && (
+            <div className="acciones-fila">
+              {detalle.pagos.map((p) => (
+                <span key={p.id} className="chip info">
+                  {p.medio_pago_nombre}
+                  {p.cuotas > 1 ? ` (${p.cuotas}c)` : ""}: {formatearCentavosEs(p.monto_centavos)}
+                </span>
+              ))}
+            </div>
+          )}
 
           <div className="table-wrap" tabIndex={0} role="region" aria-label="Ítems de la venta">
             <table className="data">
@@ -296,11 +453,11 @@ export function PanelVentas() {
         </section>
       )}
 
-      <section className="card" aria-label="Historial de devoluciones">
+      <section className="card" aria-labelledby="titulo-devoluciones">
         <div className="card-head">
-          <h2>Devoluciones recientes ({devoluciones.length})</h2>
+          <h2 id="titulo-devoluciones">Devoluciones recientes ({devoluciones.length})</h2>
         </div>
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Historial de devoluciones">
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Tabla de devoluciones">
           <table className="data">
             <thead>
               <tr>
@@ -337,6 +494,19 @@ export function PanelVentas() {
           </table>
         </div>
       </section>
+
+      <ModalComprobante
+        abierto={comprobante !== null}
+        datos={comprobante}
+        anchoInicial={anchoComp}
+        titulo={comprobante ? `Comprobante #${comprobante.id}` : "Comprobante"}
+        onCerrar={() => setComprobante(null)}
+        onImprimirDirecto={
+          enEntornoTauri() && comprobante
+            ? (ancho, esCambio) => imprimirVentaTicket(comprobante.id, ancho, esCambio)
+            : undefined
+        }
+      />
 
       <DialogoConfirmacion
         abierto={ventaAAnular !== null}

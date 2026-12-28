@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::core::fecha::ahora_local_iso;
+use crate::core::fecha::{ahora_local_iso, hoy_ar_naive, parsear_fecha_prefijo};
 use crate::core::validacion::validar_texto_obligatorio;
 use crate::error::ErrorMostrador;
 use crate::seguridad::{self, ContextoSesion};
@@ -99,6 +99,8 @@ pub struct TurnoCaja {
     pub nota_cierre: String,
     /// `true` si el turno sigue abierto.
     pub abierto: bool,
+    /// `true` si el turno sigue abierto y fue abierto en una fecha AR anterior a hoy.
+    pub es_turno_dia_anterior: bool,
     /// Totales del turno.
     pub totales: TotalesTurno,
     /// Movimientos del turno.
@@ -401,6 +403,8 @@ fn armar_turno(
         calcular_totales_turno(conn, id, fondo_inicial, mostrar_esperado)?.0
     };
 
+    let es_turno_dia_anterior = abierto
+        && parsear_fecha_prefijo(&abierto_en).is_some_and(|fecha_ap| fecha_ap < hoy_ar_naive());
     let movimientos = listar_movimientos_turno(conn, id, mostrar_esperado)?;
     Ok(TurnoCaja {
         id,
@@ -419,6 +423,7 @@ fn armar_turno(
         nota_apertura,
         nota_cierre,
         abierto,
+        es_turno_dia_anterior,
         totales,
         movimientos,
     })

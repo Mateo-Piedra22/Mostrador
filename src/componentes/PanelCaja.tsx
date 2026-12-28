@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Printer } from "lucide-react";
+import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
+import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearCentavosEs, parsearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
+import { turnoAReporteZ } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
+import { imprimirReporteZ } from "../lib/reportes_impresion";
 import { enEntornoTauri } from "../lib/tauri";
 import {
   abrirTurno,
@@ -19,8 +25,9 @@ function mostrarImporteOculto(monto: number | null): string {
   return monto === null ? "Oculto (arqueo ciego)" : formatearCentavosEs(monto);
 }
 
-/** Panel de Caja y Arqueo por denominaciones de billetes ARS con soporte real de arqueo ciego. */
+/** Panel de Caja y Arqueo por denominaciones de billetes ARS con soporte real de arqueo ciego y Reporte Z. */
 export function PanelCaja() {
+  const { perfil } = usePerfil();
   const [turno, setTurno] = useState<TurnoCaja | null>(null);
   const [historial, setHistorial] = useState<TurnoCaja[]>([]);
   const [denominaciones, setDenominaciones] = useState<DenominacionEfectivo[]>([]);
@@ -30,7 +37,9 @@ export function PanelCaja() {
   const [movConcepto, setMovConcepto] = useState("");
   const [movMonto, setMovMonto] = useState("");
   const [notaCierre, setNotaCierre] = useState("");
+  const [contadoManual, setContadoManual] = useState("");
   const [movAAnularId, setMovAAnularId] = useState<number | null>(null);
+  const [reporteZ, setReporteZ] = useState<DatosComprobante | null>(null);
   const [procesando, setProcesando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
@@ -132,14 +141,21 @@ export function PanelCaja() {
     const det = denominaciones
       .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: conteos[d.valor_centavos] ?? 0 }))
       .filter((x) => x.cantidad > 0);
+    const manualC = contadoManual.trim() ? parsearCentavosEs(contadoManual) : null;
+    if (det.length === 0 && contadoManual.trim() && manualC === null) {
+      setAviso({ tipo: "err", texto: "El importe contado manual no es válido." });
+      return;
+    }
     try {
       const res = await cerrarTurno({
-        contado_centavos: det.length === 0 ? totalBilletes : null,
+        contado_centavos: det.length === 0 ? (manualC ?? totalBilletes) : null,
         denominaciones: det,
         nota_cierre: notaCierre,
       });
       setConteos({});
+      setContadoManual("");
       setNotaCierre("");
+      setReporteZ(turnoAReporteZ(res, perfil));
       await cargar();
       setAviso({
         tipo: "ok",
@@ -186,6 +202,15 @@ export function PanelCaja() {
         </section>
       ) : (
         <>
+          {turno.es_turno_dia_anterior && (
+            <div className="alerta info" role="status">
+              <span>
+                Este turno quedó abierto desde una jornada anterior ({turno.abierto_en}). Podés
+                cerrarlo para iniciar el arqueo del día de hoy.
+              </span>
+            </div>
+          )}
+
           <section className="metric-grid" aria-label="Resumen del turno activo">
             <div className="metric-cell">
               <div className="metric-lbl">Fondo inicial</div>
@@ -309,15 +334,40 @@ export function PanelCaja() {
               ))}
             </div>
             <div className="acciones-fila">
+              <div className="campo">
+                <label htmlFor="caja-manual">Contado manual (opcional)</label>
+                <input
+                  id="caja-manual"
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Si no contás billetes"
+                  value={contadoManual}
+                  onChange={(e) => setContadoManual(e.target.value)}
+                />
+              </div>
               <input
                 type="text"
                 placeholder="Nota de cierre"
                 aria-label="Nota de cierre"
                 value={notaCierre}
                 onChange={(e) => setNotaCierre(e.target.value)}
-                style={{ flex: 1, minWidth: 200 }}
+                style={{ flex: 1, minWidth: 200, alignSelf: "end" }}
               />
-              <button type="button" className="btn btn-primario" onClick={() => void manejarCerrar()}>
+              <button
+                type="button"
+                className="btn"
+                style={{ alignSelf: "end" }}
+                onClick={() => setReporteZ(turnoAReporteZ(turno, perfil))}
+              >
+                <Printer size={15} aria-hidden="true" />
+                <span>Ver Reporte Z</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-primario"
+                style={{ alignSelf: "end" }}
+                onClick={() => void manejarCerrar()}
+              >
                 Cerrar turno y generar Reporte Z
               </button>
             </div>
@@ -337,6 +387,7 @@ export function PanelCaja() {
                 <th>Esperado</th>
                 <th>Contado</th>
                 <th>Diferencia</th>
+                <th>Reporte Z</th>
               </tr>
             </thead>
             <tbody>
@@ -354,12 +405,35 @@ export function PanelCaja() {
                       ? "—"
                       : formatearCentavosEs(h.diferencia_centavos)}
                   </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setReporteZ(turnoAReporteZ(h, perfil))}
+                    >
+                      <Printer size={14} aria-hidden="true" />
+                      <span>Z</span>
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       </section>
+
+      <ModalComprobante
+        abierto={reporteZ !== null}
+        datos={reporteZ}
+        anchoInicial={perfil.ancho_ticket === "a4" ? "a4" : perfil.ancho_ticket}
+        titulo={reporteZ ? `Reporte Z · Turno #${reporteZ.id}` : "Reporte Z"}
+        onCerrar={() => setReporteZ(null)}
+        onImprimirDirecto={
+          enEntornoTauri() && reporteZ
+            ? () => imprimirReporteZ(reporteZ.id)
+            : undefined
+        }
+      />
 
       <DialogoConfirmacion
         abierto={movAAnularId !== null}

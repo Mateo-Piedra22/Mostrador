@@ -41,6 +41,8 @@ export interface ProductoPos {
   controla_stock: boolean;
   alicuota_iva_bps: number;
   favorito: boolean;
+  imagen_hash?: string | undefined;
+  imagen_alt?: string | undefined;
 }
 
 export interface LineaCarrito {
@@ -137,6 +139,7 @@ export interface VentaDetalle {
   nota: string;
   anulada: boolean;
   anulada_en: string | null;
+  advertencia_impresion?: string | null | undefined;
   items: VentaItemDetalle[];
   pagos: Array<{
     id: number;
@@ -195,6 +198,7 @@ export interface TurnoCaja {
   nota_apertura: string;
   nota_cierre: string;
   abierto: boolean;
+  es_turno_dia_anterior?: boolean | undefined;
   totales: {
     cantidad_ventas: number;
     cantidad_anuladas: number;

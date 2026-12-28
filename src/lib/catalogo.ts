@@ -1,5 +1,9 @@
-import { useEffect, useRef } from "react";
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
+export {
+  reproducirBeepEscaner,
+  useEscanerHidGlobal,
+  type OpcionesEscanerHid,
+} from "./escanerHid";
 
 export interface Categoria {
   id: number;
@@ -51,6 +55,8 @@ export interface VarianteProducto {
   stock_milli: number;
   precio_extra_centavos: number;
   activa: boolean;
+  imagen_hash?: string | undefined;
+  imagen_alt?: string | undefined;
 }
 
 export interface LoteProducto {
@@ -91,6 +97,8 @@ export interface ProductoCatalogo {
   favorito: boolean;
   activo: boolean;
   codigo_principal: string;
+  imagen_hash?: string | undefined;
+  imagen_alt?: string | undefined;
 }
 
 export interface PaginaProductosCatalogo {
@@ -224,6 +232,9 @@ export interface CompraItemEntrada {
   nombre: string;
   cantidad_milli: number;
   costo_unit_centavos: number;
+  lote?: string | undefined;
+  vence_el?: string | undefined;
+  nuevo_precio_venta_centavos?: number | undefined;
 }
 
 export interface RegistrarCompraEntrada {
@@ -232,8 +243,19 @@ export interface RegistrarCompraEntrada {
   nro_comprobante: string;
   pagado_de_caja: boolean;
   actualizar_costo: boolean;
+  actualizar_precio_venta?: boolean | undefined;
   nota: string;
   items: CompraItemEntrada[];
+}
+
+export interface AlertaSubaCosto {
+  producto_id: number;
+  sku: string;
+  nombre: string;
+  costo_anterior_centavos: number;
+  costo_nuevo_centavos: number;
+  suba_bps: number;
+  suba_pct_texto: string;
 }
 
 export interface CompraResumen {
@@ -245,6 +267,7 @@ export interface CompraResumen {
   total_centavos: number;
   pagado_de_caja: boolean;
   nota: string;
+  alertas_suba_costo?: AlertaSubaCosto[] | undefined;
 }
 
 export interface ProveedorMovimiento {
@@ -503,61 +526,212 @@ export async function listarMovimientosProveedor(
   });
 }
 
-/**
- * Interceptor global de lector de código de barras USB HID (keyboard wedge).
- * Distingue ráfagas rápidas (< 45 ms entre teclas terminadas en Enter o Tab),
- * ignora escritura normal en inputs/textareas/selects y evita el doble submit del form.
- */
-export function useEscanerHidGlobal(onCodigo: (codigo: string) => void, activo = true) {
-  const bufferRef = useRef("");
-  const ultimoTsRef = useRef(0);
-  const callbackRef = useRef(onCodigo);
-  callbackRef.current = onCodigo;
+export interface SerieProducto {
+  id: number;
+  producto_id: number;
+  variante_id: number | null;
+  serie: string;
+  estado: "disponible" | "vendida" | "garantia" | "baja" | string;
+  venta_id: number | null;
+  garantia_dias: number;
+  nota: string;
+  creado_en: string;
+}
 
-  useEffect(() => {
-    if (!activo) return;
+export interface ResultadoImagenProducto {
+  hash: string;
+  alt: string;
+  thumb_bytes: number;
+  full_bytes: number;
+  deduplicada?: boolean | undefined;
+}
 
-    function esCampoEditable(target: EventTarget | null): boolean {
-      if (!(target instanceof HTMLElement)) return false;
-      const tag = target.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
-        return target.dataset.scannerOk !== "true";
-      }
-      return target.isContentEditable;
-    }
+export interface ErrorLineaCsv {
+  linea: number;
+  mensaje: string;
+}
 
-    function manejarTecla(ev: KeyboardEvent) {
-      if (esCampoEditable(ev.target)) {
-        bufferRef.current = "";
-        return;
-      }
+export interface MuestraFilaCsv {
+  linea: number;
+  sku: string;
+  nombre: string;
+  categoria: string;
+  precio_centavos: number | null;
+  costo_centavos: number | null;
+  stock_milli: number;
+  codigo_barras: string;
+  estado: string;
+}
 
-      const ahora = performance.now();
-      const gap = ahora - ultimoTsRef.current;
-      ultimoTsRef.current = ahora;
+export interface PreviewImportacionCsv {
+  delimitador: string;
+  total_filas: number;
+  validas: number;
+  duplicadas: number;
+  errores: ErrorLineaCsv[];
+  muestra: MuestraFilaCsv[];
+}
 
-      if (ev.key === "Enter" || ev.key === "Tab") {
-        if (bufferRef.current.length >= 4 && gap < 60) {
-          ev.preventDefault();
-          const codigo = bufferRef.current;
-          bufferRef.current = "";
-          callbackRef.current(codigo);
-        } else {
-          bufferRef.current = "";
-        }
-        return;
-      }
+export interface ResultadoImportacionCsv {
+  creados: number;
+  actualizados: number;
+  omitidos: number;
+  errores: ErrorLineaCsv[];
+}
 
-      if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-        if (gap > 50) {
-          bufferRef.current = ev.key;
-        } else {
-          bufferRef.current += ev.key;
-        }
-      }
-    }
+export interface UltimoCostoProducto {
+  producto_id: number;
+  costo_actual_centavos: number;
+  ultimo_costo_compra_centavos: number | null;
+  fecha_ultima_compra: string | null;
+  precio_venta_centavos: number;
+}
 
-    window.addEventListener("keydown", manejarTecla);
-    return () => window.removeEventListener("keydown", manejarTecla);
-  }, [activo]);
+export async function guardarImagenProducto(
+  productoId: number,
+  bytesBase64: string,
+  alt: string,
+): Promise<ResultadoImagenProducto> {
+  return invocarSeguro<ResultadoImagenProducto>("guardar_imagen_producto", {
+    token: obtenerTokenSesion(),
+    producto_id: productoId,
+    bytes_base64: bytesBase64,
+    alt: alt || null,
+  });
+}
+
+export async function guardarImagenVariante(
+  varianteId: number,
+  bytesBase64: string,
+  alt: string,
+): Promise<ResultadoImagenProducto> {
+  return invocarSeguro<ResultadoImagenProducto>("guardar_imagen_variante", {
+    token: obtenerTokenSesion(),
+    variante_id: varianteId,
+    bytes_base64: bytesBase64,
+    alt: alt || null,
+  });
+}
+
+export async function eliminarImagenProducto(productoId: number): Promise<void> {
+  await invocarSeguro<unknown>("eliminar_imagen_producto", {
+    token: obtenerTokenSesion(),
+    producto_id: productoId,
+  });
+}
+
+export async function eliminarImagenVariante(varianteId: number): Promise<void> {
+  await invocarSeguro<unknown>("eliminar_imagen_variante", {
+    token: obtenerTokenSesion(),
+    variante_id: varianteId,
+  });
+}
+
+export async function obtenerImagenDataUrl(
+  hash: string,
+  variante: "thumb" | "full" = "thumb",
+): Promise<string | null> {
+  if (!hash || !enEntornoTauri()) return null;
+  return invocarSeguro<string>("obtener_imagen_data_url", {
+    token: obtenerTokenSesion(),
+    hash,
+    variante,
+  });
+}
+
+export async function limpiarImagenesHuerfanas(): Promise<number> {
+  if (!enEntornoTauri()) return 0;
+  return invocarSeguro<number>("limpiar_imagenes_huerfanas", {
+    token: obtenerTokenSesion(),
+  });
+}
+
+export async function previsualizarProximoSku(params: {
+  categoria_id?: number | null | undefined;
+  nombre?: string | undefined;
+  marca?: string | undefined;
+  talle?: string | undefined;
+  color?: string | undefined;
+  codigo_barras?: string | undefined;
+}): Promise<string> {
+  if (!enEntornoTauri()) return "ART-0001";
+  return invocarSeguro<string>("previsualizar_proximo_sku", {
+    token: obtenerTokenSesion(),
+    categoria_id: params.categoria_id ?? null,
+    nombre: params.nombre ?? null,
+    marca: params.marca ?? null,
+    talle: params.talle ?? null,
+    color: params.color ?? null,
+    codigo_barras: params.codigo_barras ?? null,
+  });
+}
+
+export async function generarSkusFaltantes(): Promise<number> {
+  if (!enEntornoTauri()) return 0;
+  return invocarSeguro<number>("generar_skus_faltantes", {
+    token: obtenerTokenSesion(),
+  });
+}
+
+export async function previsualizarImportacionCsv(
+  contenidoCsv: string,
+): Promise<PreviewImportacionCsv> {
+  return invocarSeguro<PreviewImportacionCsv>("previsualizar_importacion_csv", {
+    token: obtenerTokenSesion(),
+    contenido_csv: contenidoCsv,
+  });
+}
+
+export async function importarProductosCsv(
+  contenidoCsv: string,
+  actualizarExistentes: boolean,
+): Promise<ResultadoImportacionCsv> {
+  return invocarSeguro<ResultadoImportacionCsv>("importar_productos_csv", {
+    token: obtenerTokenSesion(),
+    contenido_csv: contenidoCsv,
+    actualizar_existentes: actualizarExistentes,
+  });
+}
+
+export async function listarSeriesProducto(productoId: number): Promise<SerieProducto[]> {
+  if (!enEntornoTauri()) return [];
+  return invocarSeguro<SerieProducto[]>("listar_series_producto", {
+    token: obtenerTokenSesion(),
+    producto_id: productoId,
+  });
+}
+
+export async function guardarSerieProducto(entrada: {
+  id?: number | null | undefined;
+  producto_id: number;
+  variante_id?: number | null | undefined;
+  serie: string;
+  estado?: string | undefined;
+  venta_id?: number | null | undefined;
+  garantia_dias: number;
+  nota?: string | undefined;
+}): Promise<SerieProducto> {
+  return invocarSeguro<SerieProducto>("guardar_serie_producto", {
+    token: obtenerTokenSesion(),
+    entrada: {
+      id: entrada.id ?? null,
+      producto_id: entrada.producto_id,
+      variante_id: entrada.variante_id ?? null,
+      serie: entrada.serie,
+      estado: entrada.estado ?? null,
+      venta_id: entrada.venta_id ?? null,
+      garantia_dias: entrada.garantia_dias,
+      nota: entrada.nota ?? null,
+    },
+  });
+}
+
+export async function obtenerUltimoCostoProducto(
+  productoId: number,
+): Promise<UltimoCostoProducto | null> {
+  if (!enEntornoTauri()) return null;
+  return invocarSeguro<UltimoCostoProducto>("obtener_ultimo_costo_producto", {
+    token: obtenerTokenSesion(),
+    producto_id: productoId,
+  });
 }

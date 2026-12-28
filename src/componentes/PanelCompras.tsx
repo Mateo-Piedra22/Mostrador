@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Plus, Trash2, Truck } from "lucide-react";
+import { Edit3, Plus, Trash2, Truck } from "lucide-react";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { usePerfil } from "../lib/ContextoPerfil";
 import {
   guardarProveedor,
   listarCompras,
   listarMovimientosProveedor,
   listarProductosCatalogo,
   listarProveedores,
+  obtenerUltimoCostoProducto,
   registrarCompra,
   registrarPagoProveedor,
   type CompraItemEntrada,
@@ -18,13 +20,18 @@ import {
 import {
   calcularTotalLinea,
   formatearCentavosEs,
+  formatearCentavosParaInput,
   formatearMilesimasEs,
   parsearCentavosEs,
   parsearMilesimas,
 } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
+import { formatearCuitEnVivo } from "../lib/validacion";
 
 export function PanelCompras() {
+  const { moduloActivo } = usePerfil();
+  const lotesActivos = moduloActivo("mod_lotes_vencimientos");
+
   const [proveedores, setProveedores] = useState<Proveedor[]>([]);
   const [compras, setCompras] = useState<CompraResumen[]>([]);
   const [productos, setProductos] = useState<ProductoCatalogo[]>([]);
@@ -33,10 +40,18 @@ export function PanelCompras() {
   const [provASaldar, setProvASaldar] = useState<Proveedor | null>(null);
   const [procesandoSaldo, setProcesandoSaldo] = useState(false);
 
-  // Alta proveedor
+  // Pago parcial proveedor
+  const [pagoParcialMonto, setPagoParcialMonto] = useState("");
+  const [pagoParcialNota, setPagoParcialNota] = useState("");
+  const [pagoParcialDeCaja, setPagoParcialDeCaja] = useState(false);
+
+  // Alta / edición proveedor
+  const [editProvId, setEditProvId] = useState(0);
   const [provNombre, setProvNombre] = useState("");
   const [provCuit, setProvCuit] = useState("");
   const [provTel, setProvTel] = useState("");
+  const [provEmail, setProvEmail] = useState("");
+  const [provDir, setProvDir] = useState("");
 
   // Carrito de compra multi-ítem
   const [compProvId, setCompProvId] = useState("");
@@ -44,6 +59,9 @@ export function PanelCompras() {
   const [compProdId, setCompProdId] = useState("");
   const [compCant, setCompCant] = useState("1");
   const [compCosto, setCompCosto] = useState("0");
+  const [compLote, setCompLote] = useState("");
+  const [compVence, setCompVence] = useState("");
+  const [actualizarPrecioVenta, setActualizarPrecioVenta] = useState(false);
   const [itemsCompra, setItemsCompra] = useState<CompraItemEntrada[]>([]);
   const [pagadoDeCaja, setPagadoDeCaja] = useState(false);
 
@@ -82,25 +100,57 @@ export function PanelCompras() {
     [itemsCompra],
   );
 
-  async function manejarAltaProveedor(ev: FormEvent) {
+  async function seleccionarProductoCompra(idStr: string) {
+    setCompProdId(idStr);
+    const prod = productos.find((p) => String(p.id) === idStr);
+    if (!prod) return;
+    if (prod.costo_centavos !== null) {
+      setCompCosto(formatearCentavosParaInput(prod.costo_centavos));
+    }
+    if (!compProvId && prod.proveedor_id) {
+      setCompProvId(String(prod.proveedor_id));
+    }
+    try {
+      const ultimo = await obtenerUltimoCostoProducto(prod.id);
+      if (ultimo) {
+        const ref = ultimo.ultimo_costo_compra_centavos ?? ultimo.costo_actual_centavos;
+        if (ref > 0) setCompCosto(formatearCentavosParaInput(ref));
+      }
+    } catch {
+      // Silencio intencional solo para fallback local al costo ya listado.
+    }
+  }
+
+  function limpiarFormProv() {
+    setEditProvId(0);
+    setProvNombre("");
+    setProvCuit("");
+    setProvTel("");
+    setProvEmail("");
+    setProvDir("");
+  }
+
+  async function manejarGuardarProveedor(ev: FormEvent) {
     ev.preventDefault();
     setMensaje(null);
     try {
       await guardarProveedor({
-        id: 0,
+        id: editProvId,
         nombre: provNombre,
         cuit: provCuit,
         telefono: provTel,
-        email: "",
-        direccion: "",
+        email: provEmail,
+        direccion: provDir,
         nota: "",
         saldo_centavos: 0,
         activo: true,
       });
-      setProvNombre("");
-      setProvCuit("");
-      setProvTel("");
-      setMensaje({ tipo: "ok", texto: "Proveedor guardado." });
+      const editando = editProvId > 0;
+      limpiarFormProv();
+      setMensaje({
+        tipo: "ok",
+        texto: editando ? "Proveedor actualizado." : "Proveedor guardado.",
+      });
       await cargar();
     } catch (err) {
       setMensaje({
@@ -134,11 +184,15 @@ export function PanelCompras() {
         nombre: prod.nombre,
         cantidad_milli: cantMilli,
         costo_unit_centavos: costoC,
+        lote: lotesActivos && compLote.trim() ? compLote.trim() : undefined,
+        vence_el: lotesActivos && compVence.trim() ? compVence.trim() : undefined,
       },
     ]);
     setCompProdId("");
     setCompCant("1");
     setCompCosto("0");
+    setCompLote("");
+    setCompVence("");
   }
 
   async function manejarRegistrarCompra(ev: FormEvent) {
@@ -156,15 +210,27 @@ export function PanelCompras() {
         nro_comprobante: compNro,
         pagado_de_caja: pagadoDeCaja,
         actualizar_costo: true,
+        actualizar_precio_venta: actualizarPrecioVenta,
         nota: "",
         items: itemsCompra,
       });
       setCompNro("");
       setItemsCompra([]);
-      setMensaje({
-        tipo: "ok",
-        texto: `Compra #${res.id} registrada por ${formatearCentavosEs(res.total_centavos)}.`,
-      });
+      const alertas = res.alertas_suba_costo ?? [];
+      if (alertas.length > 0) {
+        const resumenAlertas = alertas
+          .map((a) => `${a.nombre} (+${a.suba_pct_texto})`)
+          .join(", ");
+        setMensaje({
+          tipo: "info",
+          texto: `Compra #${res.id} registrada (${formatearCentavosEs(res.total_centavos)}). Alerta de suba de costo: ${resumenAlertas}.`,
+        });
+      } else {
+        setMensaje({
+          tipo: "ok",
+          texto: `Compra #${res.id} registrada por ${formatearCentavosEs(res.total_centavos)}.`,
+        });
+      }
       await cargar();
     } catch (err) {
       setMensaje({
@@ -179,10 +245,41 @@ export function PanelCompras() {
       const movs = await listarMovimientosProveedor(prov.id);
       setProvDetalle(prov);
       setMovimientosProv(movs);
+      setPagoParcialMonto("");
+      setPagoParcialNota("");
     } catch (err) {
       setMensaje({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo leer la cuenta corriente del proveedor."),
+      });
+    }
+  }
+
+  async function manejarPagoParcial(ev: FormEvent) {
+    ev.preventDefault();
+    if (!provDetalle) return;
+    const montoC = parsearCentavosEs(pagoParcialMonto);
+    if (!montoC || montoC <= 0) {
+      setMensaje({ tipo: "err", texto: "Ingresá un importe positivo para el pago." });
+      return;
+    }
+    try {
+      await registrarPagoProveedor(
+        provDetalle.id,
+        montoC,
+        pagoParcialNota || "Pago parcial a proveedor",
+        pagoParcialDeCaja,
+      );
+      setMensaje({
+        tipo: "ok",
+        texto: `Pago de ${formatearCentavosEs(montoC)} registrado para ${provDetalle.nombre}.`,
+      });
+      await cargar();
+      await manejarVerCtaCte(provDetalle);
+    } catch (err) {
+      setMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo registrar el pago parcial."),
       });
     }
   }
@@ -217,10 +314,10 @@ export function PanelCompras() {
   }
 
   return (
-    <>
+    <div className="form-stack">
       <div className="encabezado-pagina">
         <h1>Compras y Proveedores</h1>
-        <p>Ingreso multi-ítem de mercadería con actualización de stock/costos y cuenta corriente.</p>
+        <p>Ingreso multi-ítem con último costo, lotes/vencimientos, alertas de suba y pagos parciales.</p>
       </div>
 
       {mensaje && (
@@ -230,43 +327,68 @@ export function PanelCompras() {
       )}
 
       <div className="modulos-grid">
-        <section className="card">
+        <section className="card form-stack">
           <h2>
-            <Truck size={18} aria-hidden="true" /> Alta de proveedor
+            <Truck size={18} aria-hidden="true" />{" "}
+            {editProvId > 0 ? `Editar proveedor #${editProvId}` : "Alta de proveedor"}
           </h2>
-          <form className="acciones-fila" onSubmit={(e) => void manejarAltaProveedor(e)}>
-            <input
-              type="text"
-              placeholder="Razón social / nombre"
-              aria-label="Razón social o nombre"
-              value={provNombre}
-              onChange={(e) => setProvNombre(e.target.value)}
-              required
-            />
-            <input
-              type="text"
-              placeholder="CUIT (opcional)"
-              aria-label="CUIT del proveedor"
-              spellCheck={false}
-              value={provCuit}
-              onChange={(e) => setProvCuit(e.target.value)}
-            />
-            <input
-              type="text"
-              placeholder="Teléfono"
-              aria-label="Teléfono del proveedor"
-              value={provTel}
-              onChange={(e) => setProvTel(e.target.value)}
-            />
-            <button type="submit" className="btn btn-primario">
-              <Plus size={15} aria-hidden="true" /> Guardar
-            </button>
+          <form className="form-stack" onSubmit={(e) => void manejarGuardarProveedor(e)}>
+            <div className="form-grid">
+              <input
+                type="text"
+                placeholder="Razón social / nombre"
+                aria-label="Razón social o nombre"
+                value={provNombre}
+                onChange={(e) => setProvNombre(e.target.value)}
+                required
+              />
+              <input
+                type="text"
+                placeholder="CUIT (opcional)"
+                aria-label="CUIT del proveedor"
+                spellCheck={false}
+                value={provCuit}
+                onChange={(e) => setProvCuit(formatearCuitEnVivo(e.target.value))}
+              />
+              <input
+                type="text"
+                placeholder="Teléfono"
+                aria-label="Teléfono del proveedor"
+                value={provTel}
+                onChange={(e) => setProvTel(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder="Email"
+                aria-label="Email del proveedor"
+                value={provEmail}
+                onChange={(e) => setProvEmail(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder="Dirección"
+                aria-label="Dirección del proveedor"
+                value={provDir}
+                onChange={(e) => setProvDir(e.target.value)}
+              />
+            </div>
+            <div className="acciones-fila">
+              <button type="submit" className="btn btn-primario">
+                <Plus size={15} aria-hidden="true" />{" "}
+                {editProvId > 0 ? "Actualizar proveedor" : "Guardar proveedor"}
+              </button>
+              {editProvId > 0 && (
+                <button type="button" className="btn" onClick={limpiarFormProv}>
+                  Cancelar
+                </button>
+              )}
+            </div>
           </form>
         </section>
 
-        <section className="card">
+        <section className="card form-stack">
           <h2>Nueva compra multi-ítem</h2>
-          <form onSubmit={(e) => void manejarRegistrarCompra(e)}>
+          <form className="form-stack" onSubmit={(e) => void manejarRegistrarCompra(e)}>
             <div className="acciones-fila">
               <select
                 aria-label="Proveedor"
@@ -295,13 +417,21 @@ export function PanelCompras() {
                 />{" "}
                 Pagar de caja
               </label>
+              <label className="chip">
+                <input
+                  type="checkbox"
+                  checked={actualizarPrecioVenta}
+                  onChange={(e) => setActualizarPrecioVenta(e.target.checked)}
+                />{" "}
+                Actualizar precio de venta manteniendo margen
+              </label>
             </div>
 
-            <div className="acciones-fila" style={{ marginTop: 10 }}>
+            <div className="acciones-fila">
               <select
                 aria-label="Producto de compra"
                 value={compProdId}
-                onChange={(e) => setCompProdId(e.target.value)}
+                onChange={(e) => void seleccionarProductoCompra(e.target.value)}
               >
                 <option value="">Producto…</option>
                 {productos.map((p) => (
@@ -317,6 +447,7 @@ export function PanelCompras() {
                 aria-label="Cantidad comprada"
                 value={compCant}
                 onChange={(e) => setCompCant(e.target.value)}
+                style={{ width: 100 }}
               />
               <input
                 type="text"
@@ -325,19 +456,39 @@ export function PanelCompras() {
                 aria-label="Costo unitario en pesos"
                 value={compCosto}
                 onChange={(e) => setCompCosto(e.target.value)}
+                style={{ width: 130 }}
               />
+              {lotesActivos && (
+                <>
+                  <input
+                    type="text"
+                    placeholder="Lote"
+                    aria-label="Número de lote"
+                    value={compLote}
+                    onChange={(e) => setCompLote(e.target.value)}
+                    style={{ width: 110 }}
+                  />
+                  <input
+                    type="date"
+                    aria-label="Fecha de vencimiento del lote"
+                    value={compVence}
+                    onChange={(e) => setCompVence(e.target.value)}
+                  />
+                </>
+              )}
               <button type="button" className="btn btn-sm" onClick={agregarRenglonCompra}>
                 <Plus size={14} aria-hidden="true" /> Agregar renglón
               </button>
             </div>
 
             {itemsCompra.length > 0 && (
-              <div className="table-wrap" style={{ marginTop: 10 }}>
+              <div className="table-wrap">
                 <table className="data">
                   <thead>
                     <tr>
                       <th>SKU</th>
                       <th>Producto</th>
+                      {lotesActivos && <th>Lote / Vto.</th>}
                       <th>Cantidad</th>
                       <th>Costo unit.</th>
                       <th>Subtotal</th>
@@ -349,6 +500,11 @@ export function PanelCompras() {
                       <tr key={`${it.sku}-${idx}`}>
                         <td className="mono">{it.sku}</td>
                         <td dir="auto">{it.nombre}</td>
+                        {lotesActivos && (
+                          <td className="mono">
+                            {it.lote || "—"} {it.vence_el ? `(${it.vence_el})` : ""}
+                          </td>
+                        )}
                         <td className="mono">{formatearMilesimasEs(it.cantidad_milli)}</td>
                         <td className="mono">{formatearCentavosEs(it.costo_unit_centavos)}</td>
                         <td className="mono">
@@ -375,7 +531,7 @@ export function PanelCompras() {
               </div>
             )}
 
-            <div className="acciones-fila" style={{ marginTop: 10, justifyContent: "space-between" }}>
+            <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
               <strong className="mono">Total: {formatearCentavosEs(totalCompraCentavos)}</strong>
               <button type="submit" className="btn btn-primario" disabled={itemsCompra.length === 0}>
                 Registrar compra ({itemsCompra.length})
@@ -411,6 +567,21 @@ export function PanelCompras() {
                     <button
                       type="button"
                       className="btn btn-sm"
+                      aria-label={`Editar ${p.nombre}`}
+                      onClick={() => {
+                        setEditProvId(p.id);
+                        setProvNombre(p.nombre);
+                        setProvCuit(p.cuit);
+                        setProvTel(p.telefono);
+                        setProvEmail(p.email);
+                        setProvDir(p.direccion);
+                      }}
+                    >
+                      <Edit3 size={14} aria-hidden="true" /> Editar
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
                       onClick={() => void manejarVerCtaCte(p)}
                     >
                       Ver cta. cte.
@@ -439,13 +610,42 @@ export function PanelCompras() {
       </section>
 
       {provDetalle && (
-        <section className="card">
+        <section className="card form-stack">
           <div className="card-head">
             <h2>Cuenta corriente — {provDetalle.nombre}</h2>
             <button type="button" className="btn btn-sm" onClick={() => setProvDetalle(null)}>
               Cerrar
             </button>
           </div>
+          <form className="acciones-fila" onSubmit={(e) => void manejarPagoParcial(e)}>
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder="Monto pago parcial $"
+              aria-label="Monto del pago parcial"
+              value={pagoParcialMonto}
+              onChange={(e) => setPagoParcialMonto(e.target.value)}
+              required
+            />
+            <input
+              type="text"
+              placeholder="Referencia / nota"
+              aria-label="Nota del pago parcial"
+              value={pagoParcialNota}
+              onChange={(e) => setPagoParcialNota(e.target.value)}
+            />
+            <label className="chip">
+              <input
+                type="checkbox"
+                checked={pagoParcialDeCaja}
+                onChange={(e) => setPagoParcialDeCaja(e.target.checked)}
+              />{" "}
+              Pagado de caja
+            </label>
+            <button type="submit" className="btn btn-primario btn-sm">
+              Registrar pago parcial
+            </button>
+          </form>
           <div className="table-wrap" tabIndex={0} role="region" aria-label="Cuenta corriente proveedor">
             <table className="data">
               <thead>
@@ -532,6 +732,6 @@ export function PanelCompras() {
         onConfirmar={(motivo) => void confirmarSaldar(motivo)}
         onCancelar={() => setProvASaldar(null)}
       />
-    </>
+    </div>
   );
 }

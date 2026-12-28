@@ -9,6 +9,99 @@ export interface ConfigImpresora {
   abrir_cajon_efectivo: boolean;
   cortar_papel: boolean;
   copias: number;
+  codepage_escpos?: number | undefined;
+}
+
+export interface InfoImpresora {
+  nombre: string;
+  puerto: string;
+  driver: string;
+  predeterminada: boolean;
+  compartida: boolean;
+  estado: string;
+}
+
+export interface ComprobanteVentaDto {
+  venta_id: number;
+  tipo: string;
+  numero_formateado: string;
+  fecha: string;
+  es_fiscal: boolean;
+  leyenda_fiscal: string;
+  leyenda_iva_rg5614: string;
+  emisor: {
+    nombre_comercio: string;
+    razon_social: string;
+    cuit: string;
+    condicion_iva: string;
+    ingresos_brutos: string;
+    inicio_actividades: string;
+    direccion: string;
+    telefono: string;
+    email: string;
+    moneda_simbolo: string;
+    pie_ticket: string;
+    politica_cambio: string;
+  };
+  cliente: {
+    nombre: string;
+    documento: string;
+    condicion_iva: string;
+    direccion: string;
+  };
+  vendedor_nombre: string;
+  items: Array<{
+    sku: string;
+    nombre: string;
+    variante: string;
+    unidad: string;
+    cantidad_milli: number;
+    precio_unit_centavos: number;
+    total_linea_centavos: number;
+    alicuota_iva_bps: number;
+    lote: string;
+    series: string[];
+    nota: string;
+  }>;
+  subtotal_centavos: number;
+  descuento_bps: number;
+  descuento_centavos: number;
+  ajuste_pago_etiqueta: string;
+  ajuste_pago_centavos: number;
+  redondeo_centavos: number;
+  desglose_iva: Array<{
+    alicuota_bps: number;
+    etiqueta: string;
+    base_imponible_centavos: number;
+    iva_centavos: number;
+  }>;
+  iva_total_centavos: number;
+  total_centavos: number;
+  pagos: Array<{
+    medio_pago_nombre: string;
+    monto_centavos: number;
+    cuotas: number;
+    referencia: string;
+  }>;
+  abonado_centavos: number;
+  vuelto_centavos: number;
+  nota: string;
+  anulada: boolean;
+  cae: string;
+  cae_vencimiento: string;
+  qr_url: string;
+}
+
+export interface CsvExportado {
+  nombre_archivo: string;
+  contenido_csv: string;
+}
+
+export interface ResultadoRestauracion {
+  restaurado: boolean;
+  requiere_reinicio: boolean;
+  respaldo_previo: string;
+  mensaje: string;
 }
 
 export interface ResumenMedioPago {
@@ -72,6 +165,8 @@ export interface ConfigRespaldo {
   retencion_maxima: number;
   comprimir_gzip: boolean;
   ultimo_respaldo_en: string;
+  incluir_imagenes?: boolean | undefined;
+  respaldar_al_cerrar_turno?: boolean | undefined;
 }
 
 export interface ArchivoRespaldo {
@@ -209,4 +304,76 @@ export async function crearRespaldoComprimido(): Promise<ArchivoRespaldo> {
 export async function listarRespaldos(): Promise<ArchivoRespaldo[]> {
   if (!enEntornoTauri()) return [];
   return invocarSeguro<ArchivoRespaldo[]>("listar_respaldos", { token: obtenerTokenSesion() });
+}
+
+export async function restaurarRespaldo(nombreArchivo: string): Promise<ResultadoRestauracion> {
+  return invocarSeguro<ResultadoRestauracion>("restaurar_respaldo", {
+    token: obtenerTokenSesion(),
+    nombre_archivo: nombreArchivo,
+  });
+}
+
+export async function listarImpresorasSistema(): Promise<InfoImpresora[]> {
+  if (!enEntornoTauri()) return [];
+  return invocarSeguro<InfoImpresora[]>("listar_impresoras_sistema", {
+    token: obtenerTokenSesion(),
+  });
+}
+
+export async function obtenerComprobanteVenta(ventaId: number): Promise<ComprobanteVentaDto> {
+  return invocarSeguro<ComprobanteVentaDto>("obtener_comprobante_venta", {
+    token: obtenerTokenSesion(),
+    venta_id: ventaId,
+  });
+}
+
+export async function imprimirVentaTicket(
+  ventaId: number,
+  formato?: "58mm" | "80mm" | "a4" | undefined,
+  esCambio = false,
+): Promise<string> {
+  return invocarSeguro<string>("imprimir_venta_ticket", {
+    token: obtenerTokenSesion(),
+    venta_id: ventaId,
+    formato: formato ?? null,
+    es_cambio: esCambio,
+  });
+}
+
+export async function imprimirReporteZ(turnoId: number): Promise<string> {
+  return invocarSeguro<string>("imprimir_reporte_z", {
+    token: obtenerTokenSesion(),
+    turno_id: turnoId,
+  });
+}
+
+export async function exportarCsvReporte(
+  tipo: "ventas" | "stock" | "clientes" | "pnl",
+  desde?: string | undefined,
+  hasta?: string | undefined,
+): Promise<CsvExportado> {
+  return invocarSeguro<CsvExportado>("exportar_csv_reporte", {
+    token: obtenerTokenSesion(),
+    tipo,
+    desde: desde ?? null,
+    hasta: hasta ?? null,
+  });
+}
+
+/** Descarga en navegador un archivo de texto UTF-8 (CSV con BOM `;` o JSON). */
+export function descargarArchivoTexto(
+  nombreArchivo: string,
+  contenido: string,
+  mime = "text/csv;charset=utf-8",
+): void {
+  const blob = new Blob([contenido], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = nombreArchivo;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }

@@ -1,0 +1,469 @@
+/* Hojas de estilo editoriales y @media print para comprobantes 58mm, 80mm, A4, etiquetas y reportes */
+
+/* Vista previa en pantalla: siempre sobre papel claro, incluso con tema Obsidiana */
+.comp-preview-marco {
+  color-scheme: only light;
+  background: #e2e8f0;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+.comp-doc {
+  color-scheme: only light;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: var(--font-sans);
+  line-height: 1.3;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.14);
+  border: 1px solid #cbd5e1;
+  box-sizing: border-box;
+}
+
+.comp-doc *,
+.comp-doc *::before,
+.comp-doc *::after {
+  box-sizing: border-box;
+}
+
+/* Ticket térmico 58mm (32 columnas aprox.) */
+.comp-58mm {
+  width: 58mm;
+  max-width: 100%;
+  padding: 3mm 2.5mm;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+}
+
+/* Ticket térmico 80mm (48 columnas aprox.) */
+.comp-80mm {
+  width: 80mm;
+  max-width: 100%;
+  padding: 4mm 3.5mm;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+/* Documento A4 (IRAM 3001 / ISO 216 — 210×297 mm) */
+.comp-a4 {
+  width: 210mm;
+  max-width: 100%;
+  min-height: 297mm;
+  padding: 10mm 12mm;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.comp-leyenda-nofiscal {
+  text-align: center;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1.5px solid #0f172a;
+  padding: 3px 6px;
+  margin-bottom: 6px;
+  font-size: 0.92em;
+}
+
+/* Cabecera tripartita A4 */
+.comp-header-a4 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 62px minmax(0, 1fr);
+  border: 1.5px solid #0f172a;
+  position: relative;
+}
+
+.comp-header-col {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.comp-header-col-der {
+  border-left: 1px solid #0f172a;
+}
+
+.comp-letra-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-left: 1.5px solid #0f172a;
+  border-right: 1.5px solid #0f172a;
+  padding: 4px 2px;
+  font-weight: 800;
+  text-align: center;
+  background: #f8fafc;
+}
+
+.comp-letra-box strong {
+  font-size: 26px;
+  line-height: 1;
+}
+
+.comp-letra-box span {
+  font-size: 8.5px;
+  letter-spacing: 0.03em;
+}
+
+/* Cabecera térmica 58/80mm */
+.comp-header-termico {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed #334155;
+  margin-bottom: 6px;
+}
+
+.comp-letra-termica {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1.5px solid #0f172a;
+  padding: 2px 8px;
+  font-weight: 800;
+  font-size: 1.15em;
+  margin: 2px 0;
+}
+
+.comp-emisor-nombre {
+  font-size: 1.2em;
+  font-weight: 800;
+  margin: 0;
+}
+
+.comp-titulo-doc {
+  font-size: 1.15em;
+  font-weight: 800;
+  text-transform: uppercase;
+  margin: 0;
+}
+
+.comp-bloque {
+  border: 1px solid #0f172a;
+  padding: 6px 8px;
+  font-size: 0.94em;
+}
+
+.comp-bloque-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.comp-meta-termico {
+  padding-bottom: 6px;
+  border-bottom: 1px dashed #334155;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Tabla de ítems A4 multipágina */
+.comp-tabla {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.94em;
+}
+
+.comp-tabla thead {
+  display: table-header-group;
+}
+
+.comp-tabla th,
+.comp-tabla td {
+  padding: 4px 6px;
+  border-bottom: 1px solid #cbd5e1;
+  text-align: left;
+  vertical-align: top;
+}
+
+.comp-tabla thead th {
+  background: #f1f5f9;
+  border-top: 1.5px solid #0f172a;
+  border-bottom: 1.5px solid #0f172a;
+  font-weight: 700;
+  font-size: 0.88em;
+}
+
+.comp-tabla tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.comp-num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Lista de ítems térmica */
+.comp-items-termico {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed #334155;
+  margin-bottom: 6px;
+}
+
+.comp-item-termico {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.comp-item-linea {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  align-items: baseline;
+}
+
+/* Totales y cierre */
+.comp-totales {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.comp-total-fila {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.comp-total-final {
+  font-size: 1.25em;
+  font-weight: 800;
+  border-top: 1.5px solid #0f172a;
+  border-bottom: 1.5px solid #0f172a;
+  padding: 4px 0;
+  margin-top: 3px;
+}
+
+.comp-transparencia {
+  border: 1px solid #0f172a;
+  padding: 6px 8px;
+  font-size: 0.88em;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  background: #f8fafc;
+}
+
+.comp-transparencia h3 {
+  margin: 0 0 3px;
+  font-size: 0.96em;
+  font-weight: 700;
+}
+
+.comp-pie {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid #0f172a;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.88em;
+}
+
+.comp-pie-termico {
+  text-align: center;
+  border-top: 1px dashed #334155;
+  padding-top: 6px;
+  margin-top: 6px;
+}
+
+.comp-fiscal-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.comp-qr-58 {
+  width: 21mm;
+  height: 21mm;
+}
+
+.comp-qr-80 {
+  width: 26mm;
+  height: 26mm;
+}
+
+.comp-qr-a4 {
+  width: 28mm;
+  height: 28mm;
+}
+
+.comp-pagina-meta {
+  text-align: right;
+  font-size: 0.8em;
+  color: #475569;
+}
+
+/* Modal de impresión de comprobante */
+dialog.modal-comprobante {
+  max-width: 920px;
+  width: calc(100% - 24px);
+}
+
+/* === Reglas de páginas nombradas e impresión real === */
+@page ticket58 {
+  size: 58mm auto;
+  margin: 2mm;
+}
+
+@page ticket80 {
+  size: 80mm auto;
+  margin: 3mm;
+}
+
+@page comprobanteA4 {
+  size: A4 portrait;
+  margin: 10mm 12mm;
+  @bottom-right {
+    content: "Página " counter(page) " de " counter(pages);
+    font-size: 8.5pt;
+    color: #334155;
+  }
+}
+
+@page etiquetasA4 {
+  size: A4 portrait;
+  margin: 6mm;
+}
+
+@page reporteA4 {
+  size: A4 portrait;
+  margin: 10mm 12mm;
+  @bottom-right {
+    content: "Página " counter(page) " de " counter(pages);
+    font-size: 8.5pt;
+    color: #334155;
+  }
+}
+
+@media print {
+  :root,
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    color-scheme: only light !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+  }
+
+  .no-print,
+  .sidebar,
+  .topbar,
+  .skip-link,
+  .banner-update,
+  .modal-head,
+  .modal-foot {
+    display: none !important;
+  }
+
+  .app-shell {
+    display: block !important;
+    min-height: 0 !important;
+  }
+
+  .contenido {
+    padding: 0 !important;
+    max-width: none !important;
+  }
+
+  /* Cuando se imprime un comprobante, ocultar el resto del workspace */
+  html[data-print-mode="ticket-58"] .workspace,
+  html[data-print-mode="ticket-80"] .workspace,
+  html[data-print-mode="comprobante-a4"] .workspace {
+    display: block !important;
+  }
+
+  html[data-print-mode="ticket-58"] .comp-doc {
+    page: ticket58;
+    width: 54mm !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+  }
+
+  html[data-print-mode="ticket-80"] .comp-doc {
+    page: ticket80;
+    width: 74mm !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+  }
+
+  html[data-print-mode="comprobante-a4"] .comp-doc {
+    page: comprobanteA4;
+    width: 100% !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+  }
+
+  html[data-print-mode="etiquetas-a4"] .etiquetas-grid {
+    page: etiquetasA4;
+  }
+
+  html[data-print-mode="reporte-a4"] .workspace {
+    page: reporteA4;
+  }
+
+  .comp-preview-marco {
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  dialog.modal-comprobante[open] {
+    position: static !important;
+    border: 0 !important;
+    max-width: none !important;
+    width: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  dialog.modal-comprobante::backdrop {
+    display: none !important;
+  }
+
+  .etiqueta-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .card {
+    box-shadow: none !important;
+    border-color: #94a3b8 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
