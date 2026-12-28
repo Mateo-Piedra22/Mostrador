@@ -2,6 +2,7 @@ import { useEffect, useState, type ChangeEvent } from "react";
 import {
   Database,
   HardDriveDownload,
+  LogOut,
   Moon,
   RefreshCw,
   ShieldCheck,
@@ -10,6 +11,13 @@ import {
 } from "lucide-react";
 import { BannerActualizacion } from "./componentes/BannerActualizacion";
 import { LogoMostrador } from "./componentes/LogoMostrador";
+import { PanelSeguridad } from "./componentes/PanelSeguridad";
+import { PantallaLogin } from "./componentes/PantallaLogin";
+import {
+  cerrarSesion,
+  obtenerSesionActual,
+  type ContextoSesion,
+} from "./lib/seguridad";
 import {
   actualizarModulosRubro,
   crearRespaldoManual,
@@ -24,6 +32,8 @@ import {
   type ModulosRubro,
 } from "./lib/tauri";
 import { formatearCentavosEs } from "./lib/dinero";
+
+type VistaPrincipal = "fundacion" | "seguridad";
 
 const PERFILES_RUBRO = [
   { id: "general", etiqueta: "General" },
@@ -84,6 +94,9 @@ const DEFINICION_MODULOS: Array<{
 
 export function App() {
   const [tema, setTema] = useState<"papel" | "obsidiana">("papel");
+  const [vista, setVista] = useState<VistaPrincipal>("fundacion");
+  const [sesion, setSesion] = useState<ContextoSesion | null>(null);
+  const [requiereLogin, setRequiereLogin] = useState(false);
   const [sistema, setSistema] = useState<EstadoSistema | null>(null);
   const [modulos, setModulos] = useState<ModulosRubro | null>(null);
   const [actualizacion, setActualizacion] = useState<EstadoActualizacion | null>(null);
@@ -99,6 +112,18 @@ export function App() {
 
   useEffect(() => {
     let activo = true;
+    void obtenerSesionActual()
+      .then((ctx) => {
+        if (!activo) return;
+        setSesion(ctx);
+        setRequiereLogin(false);
+      })
+      .catch(() => {
+        if (!activo) return;
+        setSesion(null);
+        setRequiereLogin(true);
+      });
+
     void obtenerEstadoSistema()
       .then((estado) => {
         if (!activo) return;
@@ -112,6 +137,7 @@ export function App() {
           texto: "No se pudo leer el estado de la base de datos SQLite.",
         });
       });
+
     return () => {
       activo = false;
     };
@@ -121,6 +147,12 @@ export function App() {
     const estado = await obtenerEstadoSistema();
     setSistema(estado);
     setModulos(estado.modulos);
+  }
+
+  async function manejarSalir() {
+    await cerrarSesion();
+    setSesion(null);
+    setRequiereLogin(true);
   }
 
   async function manejarBuscarActualizacion() {
@@ -225,6 +257,18 @@ export function App() {
     }
   }
 
+  if (requiereLogin) {
+    return (
+      <PantallaLogin
+        onExito={(ctx) => {
+          setSesion(ctx);
+          setRequiereLogin(false);
+          void refrescarEstado();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <a href="#main-area" className="skip-link">
@@ -243,19 +287,29 @@ export function App() {
         <nav aria-label="Secciones del sistema">
           <div className="sb-grupo">
             <div className="sb-grupo-titulo">Sistema</div>
-            <button type="button" className="sb-item activo" aria-current="page">
+            <button
+              type="button"
+              className={`sb-item ${vista === "fundacion" ? "activo" : ""}`}
+              aria-current={vista === "fundacion" ? "page" : undefined}
+              onClick={() => setVista("fundacion")}
+            >
               <Database size={18} aria-hidden="true" />
               <span>Fundación (Fase 0)</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-item ${vista === "seguridad" ? "activo" : ""}`}
+              aria-current={vista === "seguridad" ? "page" : undefined}
+              onClick={() => setVista("seguridad")}
+            >
+              <ShieldCheck size={18} aria-hidden="true" />
+              <span>Seguridad y Roles</span>
+              <span className="sb-item-badge">F1</span>
             </button>
           </div>
 
           <div className="sb-grupo">
             <div className="sb-grupo-titulo">Próximas fases</div>
-            <button type="button" className="sb-item" disabled>
-              <ShieldCheck size={18} aria-hidden="true" />
-              <span>Seguridad y Roles</span>
-              <span className="sb-item-badge">F1</span>
-            </button>
             <button type="button" className="sb-item" disabled>
               <span>POS / Caja / Clientes</span>
               <span className="sb-item-badge">F2</span>
@@ -290,9 +344,20 @@ export function App() {
             <span className={`chip ${sistema?.integridad_ok === false ? "err" : "ok"}`}>
               Integridad: {sistema?.integridad_ok === false ? "Revisar" : "OK"}
             </span>
-            <span className="chip info">Esquema v{sistema?.version_esquema ?? 1}</span>
+            <span className="chip info">Esquema v{sistema?.version_esquema ?? 2}</span>
+            {sesion && (
+              <span className="chip">
+                {sesion.usuario_nombre} · {sesion.rol_nombre}
+              </span>
+            )}
           </div>
           <div className="topbar-acciones">
+            {sesion?.seguridad_activa && (
+              <button type="button" className="btn btn-sm" onClick={() => void manejarSalir()}>
+                <LogOut size={15} aria-hidden="true" />
+                <span>Salir</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm"
@@ -326,111 +391,123 @@ export function App() {
             onDescartar={() => setActualizacion(null)}
           />
 
-          <div className="encabezado-pagina">
-            <h1>Fundación de Mostrador · Fase 0</h1>
-            <p>
-              Núcleo local-first en Tauri v2 (Rust) + SQLite WAL, motor monetario y fiscal exacto
-              (incluyendo IVA 10,5%), migrador legacy y actualizaciones firmadas.
-            </p>
-          </div>
-
-          {mensaje && (
-            <div
-              className={`alerta ${mensaje.tipo}`}
-              role={mensaje.tipo === "err" ? "alert" : "status"}
-            >
-              <span>{mensaje.texto}</span>
-            </div>
-          )}
-
-          <section className="metric-grid" aria-label="Indicadores de la base de datos">
-            <div className="metric-cell">
-              <div className="metric-lbl">Productos activos</div>
-              <div className="metric-val">{sistema?.total_productos ?? 0}</div>
-              <div className="metric-sub">Búsqueda indexada FTS5</div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Categorías / Clientes</div>
-              <div className="metric-val">
-                {sistema?.total_categorias ?? 0} / {sistema?.total_clientes ?? 0}
+          {vista === "seguridad" ? (
+            <PanelSeguridad />
+          ) : (
+            <>
+              <div className="encabezado-pagina">
+                <h1>Fundación de Mostrador · Fase 0</h1>
+                <p>
+                  Núcleo local-first en Tauri v2 (Rust) + SQLite WAL, motor monetario y fiscal
+                  exacto (incluyendo IVA 10,5%), migrador legacy y actualizaciones firmadas.
+                </p>
               </div>
-              <div className="metric-sub">Integridad referencial activa</div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Medios de pago</div>
-              <div className="metric-val">{sistema?.total_medios_pago ?? 0}</div>
-              <div className="metric-sub">Configuración dinámica</div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Alícuotas IVA (ARCA)</div>
-              <div className="metric-val">{sistema?.total_alicuotas_iva ?? 0}</div>
-              <div className="metric-sub">Incluye 0%, 10,5%, 21%, 27%</div>
-            </div>
-          </section>
 
-          <section className="card" aria-labelledby="titulo-rubros">
-            <div className="card-head">
-              <h2 id="titulo-rubros">Perfil multirubro adaptable</h2>
-              <span className="chip info">
-                Activo: {PERFILES_RUBRO.find((r) => r.id === modulos?.rubro_activo)?.etiqueta ?? "General"}
-              </span>
-            </div>
-
-            <div className="rubros-bar" role="group" aria-label="Seleccionar perfil de rubro">
-              {PERFILES_RUBRO.map((rubro) => (
-                <button
-                  key={rubro.id}
-                  type="button"
-                  className={`btn btn-sm ${modulos?.rubro_activo === rubro.id ? "btn-primario" : ""}`}
-                  onClick={() => void manejarPresetRubro(rubro.id)}
+              {mensaje && (
+                <div
+                  className={`alerta ${mensaje.tipo}`}
+                  role={mensaje.tipo === "err" ? "alert" : "status"}
                 >
-                  {rubro.etiqueta}
-                </button>
-              ))}
-            </div>
+                  <span>{mensaje.texto}</span>
+                </div>
+              )}
 
-            <div className="modulos-grid">
-              {DEFINICION_MODULOS.map((m) => (
-                <label key={m.clave} className="modulo-check">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(modulos?.[m.clave])}
-                    onChange={() => void manejarToggleModulo(m.clave)}
-                  />
-                  <div>
-                    <strong>{m.titulo}</strong>
-                    <span>{m.detalle}</span>
+              <section className="metric-grid" aria-label="Indicadores de la base de datos">
+                <div className="metric-cell">
+                  <div className="metric-lbl">Productos activos</div>
+                  <div className="metric-val">{sistema?.total_productos ?? 0}</div>
+                  <div className="metric-sub">Búsqueda indexada FTS5</div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-lbl">Categorías / Clientes</div>
+                  <div className="metric-val">
+                    {sistema?.total_categorias ?? 0} / {sistema?.total_clientes ?? 0}
                   </div>
-                </label>
-              ))}
-            </div>
-          </section>
+                  <div className="metric-sub">Integridad referencial activa</div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-lbl">Medios de pago</div>
+                  <div className="metric-val">{sistema?.total_medios_pago ?? 0}</div>
+                  <div className="metric-sub">Configuración dinámica</div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-lbl">Alícuotas IVA (ARCA)</div>
+                  <div className="metric-val">{sistema?.total_alicuotas_iva ?? 0}</div>
+                  <div className="metric-sub">Incluye 0%, 10,5%, 21%, 27%</div>
+                </div>
+              </section>
 
-          <section className="card" aria-labelledby="titulo-mantenimiento">
-            <div className="card-head">
-              <h2 id="titulo-mantenimiento">Datos locales, migración y respaldos</h2>
-            </div>
-            <p style={{ margin: "0 0 12px", color: "var(--ink-muted)" }}>
-              Ubicación de base de datos:{" "}
-              <span className="mono">{sistema?.ruta_bd ?? "Cargando…"}</span>
-            </p>
-            <div className="acciones-fila">
-              <button type="button" className="btn btn-primario" onClick={() => void manejarRespaldo()}>
-                <HardDriveDownload size={16} aria-hidden="true" />
-                <span>Crear respaldo SQLite en caliente</span>
-              </button>
-              <label className="btn" style={{ cursor: "pointer" }}>
-                <Upload size={16} aria-hidden="true" />
-                <span>Migrar desde mostrador.json (Blood v1–v7)</span>
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  className="sr-only"
-                  onChange={(ev) => void manejarImportarLegacy(ev)}
-                />
-              </label>
-            </div>
-          </section>
+              <section className="card" aria-labelledby="titulo-rubros">
+                <div className="card-head">
+                  <h2 id="titulo-rubros">Perfil multirubro adaptable</h2>
+                  <span className="chip info">
+                    Activo:{" "}
+                    {PERFILES_RUBRO.find((r) => r.id === modulos?.rubro_activo)?.etiqueta ??
+                      "General"}
+                  </span>
+                </div>
+
+                <div className="rubros-bar" role="group" aria-label="Seleccionar perfil de rubro">
+                  {PERFILES_RUBRO.map((rubro) => (
+                    <button
+                      key={rubro.id}
+                      type="button"
+                      className={`btn btn-sm ${modulos?.rubro_activo === rubro.id ? "btn-primario" : ""}`}
+                      onClick={() => void manejarPresetRubro(rubro.id)}
+                    >
+                      {rubro.etiqueta}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="modulos-grid">
+                  {DEFINICION_MODULOS.map((m) => (
+                    <label key={m.clave} className="modulo-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(modulos?.[m.clave])}
+                        onChange={() => void manejarToggleModulo(m.clave)}
+                      />
+                      <div>
+                        <strong>{m.titulo}</strong>
+                        <span>{m.detalle}</span>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </section>
+
+              <section className="card" aria-labelledby="titulo-mantenimiento">
+                <div className="card-head">
+                  <h2 id="titulo-mantenimiento">Datos locales, migración y respaldos</h2>
+                </div>
+                <p className="texto-suave">
+                  Ubicación de base de datos:{" "}
+                  <span className="mono">{sistema?.ruta_bd ?? "Cargando…"}</span>
+                </p>
+                <div className="acciones-fila">
+                  <button
+                    type="button"
+                    className="btn btn-primario"
+                    onClick={() => void manejarRespaldo()}
+                  >
+                    <HardDriveDownload size={16} aria-hidden="true" />
+                    <span>Crear respaldo SQLite en caliente</span>
+                  </button>
+                  <label className="btn" style={{ cursor: "pointer" }}>
+                    <Upload size={16} aria-hidden="true" />
+                    <span>Migrar desde mostrador.json (Blood v1–v7)</span>
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      className="sr-only"
+                      onChange={(ev) => void manejarImportarLegacy(ev)}
+                    />
+                  </label>
+                </div>
+              </section>
+            </>
+          )}
         </main>
       </div>
     </div>

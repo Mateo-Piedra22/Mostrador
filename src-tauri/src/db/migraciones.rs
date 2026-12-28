@@ -12,11 +12,18 @@ struct Migracion {
     sql: &'static str,
 }
 
-const MIGRACIONES: &[Migracion] = &[Migracion {
-    version: 1,
-    nombre: "esquema_inicial_multirubro_arca",
-    sql: include_str!("sql/001_esquema_inicial.sql"),
-}];
+const MIGRACIONES: &[Migracion] = &[
+    Migracion {
+        version: 1,
+        nombre: "esquema_inicial_multirubro_arca",
+        sql: include_str!("sql/001_esquema_inicial.sql"),
+    },
+    Migracion {
+        version: 2,
+        nombre: "seguridad_sesiones_y_auditoria",
+        sql: include_str!("sql/002_seguridad_y_sesiones.sql"),
+    },
+];
 
 /// Aplica todas las migraciones pendientes en orden dentro de transacciones atómicas.
 pub fn ejecutar_migraciones(conn: &mut Connection) -> Result<usize, ErrorMostrador> {

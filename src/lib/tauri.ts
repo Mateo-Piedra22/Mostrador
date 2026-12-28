@@ -118,15 +118,21 @@ export async function actualizarModulosRubro(modulos: ModulosRubro): Promise<Mod
   if (!enEntornoTauri()) {
     return modulos;
   }
-  return invoke<ModulosRubro>("actualizar_modulos_rubro", { modulos });
+  const token =
+    typeof window !== "undefined" ? window.sessionStorage.getItem("mostrador_token_sesion") : null;
+  return invoke<ModulosRubro>("actualizar_modulos_rubro", { token, modulos });
 }
 
 export async function migrarDesdeLegacyJson(rawJson: string): Promise<ResumenMigracionLegacy> {
-  return invoke<ResumenMigracionLegacy>("migrar_desde_legacy_json", { rawJson });
+  const token =
+    typeof window !== "undefined" ? window.sessionStorage.getItem("mostrador_token_sesion") : null;
+  return invoke<ResumenMigracionLegacy>("migrar_desde_legacy_json", { token, rawJson });
 }
 
 export async function crearRespaldoManual(): Promise<string> {
-  return invoke<string>("crear_respaldo_manual");
+  const token =
+    typeof window !== "undefined" ? window.sessionStorage.getItem("mostrador_token_sesion") : null;
+  return invoke<string>("crear_respaldo_manual", { token });
 }
 
 export async function verificarActualizacion(): Promise<EstadoActualizacion> {

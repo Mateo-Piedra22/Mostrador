@@ -15,13 +15,18 @@
 - [x] Documentación generada y verificada sin drift
 - [x] Commit limpio en rama `main`
 
-## Fase 1 — Seguridad Real y RBAC Dinámico (PENDIENTE)
-- [ ] Argon2id + sesiones CSPRNG revocables + rate limiting
-- [ ] CRUD de usuarios y roles con matriz granular de permisos
-- [ ] Autorización rápida por PIN de supervisor en caja
-- [ ] Hardening, auditoría con actor y tests negativos de seguridad
+## Fase 1 — Seguridad Real y RBAC Dinámico (COMPLETADA)
+- [x] Argon2id + sesiones CSPRNG revocables + rate limiting
+- [x] CRUD de usuarios y roles con matriz granular de permisos
+- [x] Autorización rápida por PIN de supervisor en caja
+- [x] Hardening, auditoría con actor y tests negativos de seguridad
 
-## Fase 2 — Core Transaccional (PENDIENTE)
+### Checkpoint: Fase 1
+- [x] Todos los tests Rust (20/20) y Vitest (12/12) pasan
+- [x] Documentación generada y verificada (`docs/COMANDOS_IPC.md` sin `desconocido`)
+- [x] Commit limpio en rama `main`
+
+## Fase 2 — Core Transaccional (ACTUAL)
 - [ ] Ventas atómicas con carrito/esperas persistidos en SQLite
 - [ ] Devoluciones parciales prorrateadas sin doble descuento en caja
 - [ ] Pagos N-mixtos dinámicos con vuelto correcto

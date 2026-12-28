@@ -268,7 +268,7 @@ mod tests {
         let db = BaseDatos::en_memoria().unwrap();
         let estado = db.obtener_estado("0.4.0").unwrap();
         assert!(estado.integridad_ok);
-        assert_eq!(estado.version_esquema, 1);
+        assert_eq!(estado.version_esquema, 2);
         assert_eq!(estado.total_alicuotas_iva, 6);
         assert_eq!(estado.total_medios_pago, 6);
 

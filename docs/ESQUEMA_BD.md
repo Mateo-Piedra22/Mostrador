@@ -3,8 +3,8 @@
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
 - **Tablas totales**: 42
-- **Índices explícitos**: 16
-- **Migraciones**: `001_esquema_inicial.sql`
+- **Índices explícitos**: 19
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`
 
 ## Tablas
 
@@ -196,3 +196,6 @@
 | `idx_cliente_mov_cliente` | `cliente_movimientos` | `cliente_id, fecha` |
 | `idx_cola_arca_estado` | `cola_arca` | `estado` |
 | `idx_auditoria_fecha` | `auditoria` | `fecha` |
+| `idx_sesiones_usuario` | `sesiones` | `usuario_id, revocada` |
+| `idx_intentos_login_usuario_fecha` | `intentos_login` | `usuario_nombre, fecha` |
+| `idx_auditoria_accion` | `auditoria` | `accion, fecha` |

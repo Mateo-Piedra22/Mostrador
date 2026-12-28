@@ -5,6 +5,7 @@ pub mod comandos;
 pub mod core;
 pub mod db;
 pub mod error;
+pub mod seguridad;
 
 use tauri::{Manager, RunEvent};
 
@@ -36,6 +37,20 @@ pub fn run() {
             comandos::obtener_preset_rubro,
             comandos::migrar_desde_legacy_json,
             comandos::crear_respaldo_manual,
+            comandos::seguridad::listar_catalogo_permisos,
+            comandos::seguridad::listar_usuarios_login,
+            comandos::seguridad::obtener_sesion_actual,
+            comandos::seguridad::iniciar_sesion,
+            comandos::seguridad::cerrar_sesion,
+            comandos::seguridad::autorizar_supervisor,
+            comandos::seguridad::obtener_config_seguridad,
+            comandos::seguridad::actualizar_config_seguridad,
+            comandos::seguridad::listar_roles,
+            comandos::seguridad::guardar_rol,
+            comandos::seguridad::eliminar_rol,
+            comandos::seguridad::listar_usuarios,
+            comandos::seguridad::guardar_usuario,
+            comandos::seguridad::listar_auditoria,
             actualizador::verificar_actualizacion,
             actualizador::instalar_actualizacion,
         ])

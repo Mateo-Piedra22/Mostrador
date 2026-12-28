@@ -103,10 +103,20 @@ function generarEsquemaBd() {
 }
 
 function generarComandosIpc() {
-  const fuentes = [
-    "src-tauri/src/comandos/mod.rs",
-    "src-tauri/src/actualizador/mod.rs",
+  const carpetas = [
+    "src-tauri/src/comandos",
+    "src-tauri/src/actualizador",
   ];
+  const fuentes = [];
+  for (const carpeta of carpetas) {
+    const abs = path.join(RAIZ, carpeta);
+    if (!fs.existsSync(abs)) continue;
+    for (const archivo of fs.readdirSync(abs).sort()) {
+      if (archivo.endsWith(".rs")) {
+        fuentes.push(`${carpeta}/${archivo}`);
+      }
+    }
+  }
   const comandos = [];
 
   for (const rel of fuentes) {
@@ -120,11 +130,13 @@ function generarComandosIpc() {
         docs.unshift(lineas[j].trim().replace(/^\/\/\/\s?/, ""));
         j -= 1;
       }
-      // Buscar firma fn
+      // Leer firma completa incluyendo funciones de una sola línea
       let k = i + 1;
       let firma = "";
-      while (k < lineas.length && !lineas[k].includes("{")) {
-        firma += ` ${lineas[k].trim()}`;
+      while (k < lineas.length) {
+        const linea = lineas[k].trim();
+        firma += ` ${linea}`;
+        if (linea.includes("{")) break;
         k += 1;
       }
       const matchFn = firma.match(/pub\s+(?:async\s+)?fn\s+(\w+)\s*\(/);
