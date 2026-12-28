@@ -159,6 +159,7 @@ export function comprobanteDtoADatos(
           qr_url: dto.qr_url,
           qr_geometria: dto.qr_geometria ?? undefined,
           condicion_iva_receptor_etiqueta: dto.cliente.condicion_iva || undefined,
+          otros_impuestos_indirectos_centavos: dto.otros_impuestos_indirectos_centavos ?? 0,
         }
       : undefined,
   };

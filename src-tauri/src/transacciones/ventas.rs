@@ -1220,7 +1220,42 @@ pub fn confirmar_venta(
                         "UPDATE producto_lotes SET cantidad_milli = cantidad_milli - ?1 WHERE id = ?2",
                         params![tomar, lid],
                     )?;
+                    // BED-012: registrar lote exacto descontado para reversión fiel al anular/devolver.
+                    tx.execute(
+                        "INSERT INTO venta_item_lotes (venta_id, producto_id, lote_id, cantidad_milli)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![venta_id, pid, lid, tomar],
+                    )?;
                     restante -= tomar;
+                }
+                // BED-012: marcar series disponibles como vendidas (coincidencia en nota o FIFO si hay unidades enteras).
+                let nota_limpia = l.nota.trim();
+                let mut marcadas = 0_i64;
+                if !nota_limpia.is_empty() {
+                    let act = tx.execute(
+                        "UPDATE producto_series SET estado = 'vendida', venta_id = ?1
+                         WHERE producto_id = ?2 AND estado = 'disponible' AND LOWER(serie) = LOWER(?3)",
+                        params![venta_id, pid, nota_limpia],
+                    )?;
+                    marcadas = i64::try_from(act).unwrap_or(0);
+                }
+                let unidades_pend = (l.cantidad_milli / 1000).saturating_sub(marcadas);
+                if unidades_pend > 0 {
+                    let mut stmt_s = tx.prepare(
+                        "SELECT id FROM producto_series
+                         WHERE producto_id = ?1 AND estado = 'disponible'
+                         ORDER BY id ASC LIMIT ?2",
+                    )?;
+                    let ids_serie = stmt_s
+                        .query_map(params![pid, unidades_pend], |r| r.get::<_, i64>(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(stmt_s);
+                    for sid in ids_serie {
+                        tx.execute(
+                            "UPDATE producto_series SET estado = 'vendida', venta_id = ?1 WHERE id = ?2",
+                            params![venta_id, sid],
+                        )?;
+                    }
                 }
                 tx.execute(
                     "INSERT INTO movimientos_stock
@@ -1728,6 +1763,31 @@ pub fn anular_venta(
         }
     }
 
+    // BED-012: reponer lotes FEFO exactos y liberar series vendidas de la venta anulada.
+    let mut stmt_vil =
+        tx.prepare("SELECT lote_id, cantidad_milli FROM venta_item_lotes WHERE venta_id = ?1")?;
+    let lotes_reponer = stmt_vil
+        .query_map([venta_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt_vil);
+    for (lid, qty_l) in lotes_reponer {
+        tx.execute(
+            "UPDATE producto_lotes SET cantidad_milli = cantidad_milli + ?1 WHERE id = ?2",
+            params![qty_l, lid],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM venta_item_lotes WHERE venta_id = ?1",
+        [venta_id],
+    )?;
+    tx.execute(
+        "UPDATE producto_series SET estado = 'disponible', venta_id = NULL
+         WHERE venta_id = ?1 AND estado = 'vendida'",
+        [venta_id],
+    )?;
+
     // Reversión de pagos en cuenta corriente y caja física si la venta pertenecía a un turno anterior
     let mut stmt_p = tx.prepare(
         "SELECT vp.monto_centavos, COALESCE(mp.requiere_cliente, 0), COALESCE(mp.impacta_caja_fisica, 0)
@@ -1777,19 +1837,24 @@ pub fn anular_venta(
 
     let turno_actual = caja::obtener_turno_activo_id(&tx)?;
     if efectivo_revertir > 0 && turno_orig != turno_actual {
-        if let Some(tid) = turno_actual {
-            tx.execute(
-                "INSERT INTO movimientos_caja (turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, referencia_id, anulado)
-                 VALUES (?1, ?2, 'anulacion', ?3, ?4, 'venta', ?5, 0)",
-                params![
-                    tid,
-                    ahora,
-                    format!("Devolución efectivo venta anulada #{venta_id}"),
-                    efectivo_revertir,
-                    venta_id
-                ],
-            )?;
-        }
+        // BED-011: exigir turno abierto para registrar el egreso de devolución en efectivo.
+        let tid = turno_actual.ok_or_else(|| {
+            ErrorMostrador::Validacion(
+                "Abrí un turno de caja antes de anular una venta en efectivo de un turno cerrado."
+                    .to_string(),
+            )
+        })?;
+        tx.execute(
+            "INSERT INTO movimientos_caja (turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, referencia_id, anulado)
+             VALUES (?1, ?2, 'anulacion', ?3, ?4, 'venta', ?5, 0)",
+            params![
+                tid,
+                ahora,
+                format!("Devolución efectivo venta anulada #{venta_id}"),
+                efectivo_revertir,
+                venta_id
+            ],
+        )?;
     }
 
     let detalle = if motivo.trim().is_empty() {

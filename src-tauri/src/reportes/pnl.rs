@@ -156,8 +156,10 @@ pub fn generar_reporte_pnl(
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
 
+    // BED-013: solo restituir al CMV el costo de devoluciones que efectivamente reponen stock.
     let (devoluciones_centavos, cmv_devuelto_centavos): (i64, i64) = conn.query_row(
-        "SELECT COALESCE(SUM(reembolso_centavos), 0), COALESCE(SUM(costo_centavos), 0)
+        "SELECT COALESCE(SUM(reembolso_centavos), 0),
+                COALESCE(SUM(CASE WHEN repone_stock = 1 THEN costo_centavos ELSE 0 END), 0)
          FROM devoluciones
          WHERE fecha >= ?1 AND fecha <= ?2",
         params![ini_ts, fin_ts],

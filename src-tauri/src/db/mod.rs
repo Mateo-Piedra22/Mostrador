@@ -268,6 +268,11 @@ impl BaseDatos {
 
         crate::seguridad::revocar_todas_las_sesiones(&nueva_conn)?;
         *guard = nueva_conn;
+        drop(guard);
+
+        if let Err(err) = respaldos::restaurar_imagenes_zip(&self.dir_datos, nombre_archivo) {
+            eprintln!("Advertencia al restaurar imágenes asociadas al respaldo: {err}");
+        }
 
         Ok(ResultadoRestauracion {
             restaurado: true,
@@ -426,7 +431,7 @@ mod tests {
         let db = BaseDatos::en_memoria().unwrap();
         let estado = db.obtener_estado("0.4.0", true, true).unwrap();
         assert!(estado.integridad_ok);
-        assert_eq!(estado.version_esquema, 9);
+        assert_eq!(estado.version_esquema, 10);
         assert_eq!(estado.total_alicuotas_iva, Some(6));
         assert_eq!(estado.total_medios_pago, Some(6));
 

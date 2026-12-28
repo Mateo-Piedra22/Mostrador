@@ -151,7 +151,7 @@ pub fn guardar_config_respaldo(
     obtener_config_respaldo(conn)
 }
 
-/// Verifica la integridad física de un archivo SQLite externo mediante `PRAGMA integrity_check`.
+/// Verifica la integridad física y referencial de un archivo SQLite externo (`BED-023`).
 pub fn verificar_integridad_sqlite(ruta: &Path) -> Result<(), ErrorMostrador> {
     let conn = Connection::open(ruta)?;
     let check: String = conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
@@ -160,7 +160,111 @@ pub fn verificar_integridad_sqlite(ruta: &Path) -> Result<(), ErrorMostrador> {
             "El archivo SQLite no superó la verificación de integridad: {check}"
         )));
     }
+    let mut stmt_fk = conn.prepare("PRAGMA foreign_key_check;")?;
+    let fk_err: Option<String> = stmt_fk
+        .query_map([], |r| r.get::<_, String>(0))?
+        .next()
+        .transpose()?;
+    if let Some(tabla) = fk_err {
+        return Err(ErrorMostrador::BaseDatos(format!(
+            "El respaldo tiene referencias rotas en la tabla '{tabla}'."
+        )));
+    }
     Ok(())
+}
+
+/// Restaura imágenes `.webp` desde el archivo `.imagenes.zip` asociado al respaldo con protección
+/// anti *zip-slip* y límites de tamaño descomprimido (`BED-023`).
+pub fn restaurar_imagenes_zip(
+    dir_datos: &Path,
+    nombre_respaldo: &str,
+) -> Result<usize, ErrorMostrador> {
+    const MAX_ARCHIVOS_ZIP: usize = 20_000;
+    const MAX_BYTES_POR_ARCHIVO: u64 = 10 * 1024 * 1024;
+    const MAX_BYTES_TOTALES: u64 = 256 * 1024 * 1024;
+
+    let seguro = sanitizar_nombre_respaldo(nombre_respaldo)?;
+    let base = seguro
+        .strip_suffix(".sqlite.gz")
+        .or_else(|| seguro.strip_suffix(".sqlite"))
+        .unwrap_or(&seguro);
+    let ruta_zip = dir_datos
+        .join("respaldos")
+        .join(format!("{base}.imagenes.zip"));
+    if !ruta_zip.exists() {
+        return Ok(0);
+    }
+
+    let file = File::open(&ruta_zip)
+        .map_err(|e| ErrorMostrador::Io(format!("No se pudo abrir zip de imágenes: {e}")))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| ErrorMostrador::Validacion(format!("Zip de imágenes inválido: {e}")))?;
+    if archive.len() > MAX_ARCHIVOS_ZIP {
+        return Err(ErrorMostrador::Validacion(
+            "El archivo de imágenes excede el límite máximo de entradas.".to_string(),
+        ));
+    }
+
+    let dir_img = dir_datos.join("imagenes");
+    fs::create_dir_all(&dir_img)
+        .map_err(|e| ErrorMostrador::Io(format!("No se pudo crear carpeta de imágenes: {e}")))?;
+    let dir_canon = fs::canonicalize(&dir_img)
+        .map_err(|e| ErrorMostrador::Io(format!("No se pudo resolver carpeta de imágenes: {e}")))?;
+
+    let mut total_escrito = 0_u64;
+    let mut restauradas = 0_usize;
+    for i in 0..archive.len() {
+        let entrada = archive
+            .by_index(i)
+            .map_err(|e| ErrorMostrador::Validacion(format!("Entrada zip inválida: {e}")))?;
+        if entrada.is_dir() {
+            continue;
+        }
+        let Some(rel_segura) = entrada.enclosed_name() else {
+            return Err(ErrorMostrador::Validacion(
+                "El respaldo de imágenes contiene rutas inseguras (zip-slip bloqueado)."
+                    .to_string(),
+            ));
+        };
+        if rel_segura.components().count() != 1 {
+            return Err(ErrorMostrador::Validacion(
+                "El respaldo de imágenes contiene subdirectorios no permitidos.".to_string(),
+            ));
+        }
+        let nombre = rel_segura.to_string_lossy().to_string();
+        if !nombre.ends_with(".webp") {
+            return Err(ErrorMostrador::Validacion(format!(
+                "Archivo no permitido en respaldo de imágenes: '{nombre}'."
+            )));
+        }
+        if entrada.size() > MAX_BYTES_POR_ARCHIVO {
+            return Err(ErrorMostrador::Validacion(format!(
+                "La imagen '{nombre}' supera el límite permitido (10 MB)."
+            )));
+        }
+        let destino = dir_canon.join(&nombre);
+        let mut lector = entrada.take(MAX_BYTES_POR_ARCHIVO + 1);
+        let mut buf = Vec::new();
+        lector
+            .read_to_end(&mut buf)
+            .map_err(|e| ErrorMostrador::Io(format!("Error extrayendo imagen '{nombre}': {e}")))?;
+        let tam = u64::try_from(buf.len()).unwrap_or(MAX_BYTES_POR_ARCHIVO + 1);
+        if tam > MAX_BYTES_POR_ARCHIVO {
+            return Err(ErrorMostrador::Validacion(format!(
+                "La imagen '{nombre}' excede el tamaño máximo al descomprimir."
+            )));
+        }
+        total_escrito = total_escrito.saturating_add(tam);
+        if total_escrito > MAX_BYTES_TOTALES {
+            return Err(ErrorMostrador::Validacion(
+                "El respaldo de imágenes excede el tamaño total máximo (256 MB).".to_string(),
+            ));
+        }
+        fs::write(&destino, &buf)
+            .map_err(|e| ErrorMostrador::Io(format!("Error guardando imagen '{nombre}': {e}")))?;
+        restauradas += 1;
+    }
+    Ok(restauradas)
 }
 
 fn empaquetar_imagenes_zip(dir_datos: &Path, ruta_zip: &Path) -> Result<bool, ErrorMostrador> {

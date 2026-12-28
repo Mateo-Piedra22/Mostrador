@@ -299,12 +299,23 @@ pub fn generar_bytes_ticket(datos: &DatosTicket, cfg: &ConfigImpresora) -> Vec<u
     bytes
 }
 
-/// Envía bytes RAW ESC/POS a una impresora de red (TCP puerto 9100 por defecto) con timeout de 3 s.
+/// Envía bytes RAW ESC/POS a una impresora de red (puertos permitidos `9100`/`9101`),
+/// bloqueando loopback (`BED-022`) y con timeouts explícitos de conexión, escritura y lectura (`3 s`).
 pub fn enviar_tcp_9100(host: &str, puerto: u16, bytes: &[u8]) -> Result<(), ErrorMostrador> {
     let host_l = host.trim();
     if host_l.is_empty() {
         return Err(ErrorMostrador::Validacion(
             "Indicá la IP o hostname de la impresora TCP.".to_string(),
+        ));
+    }
+    if !matches!(puerto, 9100 | 9101) {
+        return Err(ErrorMostrador::Validacion(
+            "Puerto de impresora TCP no permitido (use 9100 o 9101).".to_string(),
+        ));
+    }
+    if host_l.eq_ignore_ascii_case("localhost") {
+        return Err(ErrorMostrador::Validacion(
+            "No se permite imprimir por TCP hacia localhost.".to_string(),
         ));
     }
     let addrs: Vec<SocketAddr> = format!("{host_l}:{puerto}")
@@ -316,9 +327,21 @@ pub fn enviar_tcp_9100(host: &str, puerto: u16, bytes: &[u8]) -> Result<(), Erro
             "No se encontró dirección para {host_l}:{puerto}."
         )));
     };
+    if addr.ip().is_loopback() || addr.ip().is_unspecified() {
+        return Err(ErrorMostrador::Validacion(
+            "No se permite apuntar la impresora TCP a direcciones loopback o indefinidas."
+                .to_string(),
+        ));
+    }
     let mut stream = TcpStream::connect_timeout(addr, Duration::from_secs(3)).map_err(|e| {
         ErrorMostrador::Io(format!("No se pudo conectar a la impresora {addr}: {e}"))
     })?;
+    if let Err(err) = stream.set_write_timeout(Some(Duration::from_secs(3))) {
+        eprintln!("No se pudo fijar timeout de escritura TCP: {err}");
+    }
+    if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(3))) {
+        eprintln!("No se pudo fijar timeout de lectura TCP: {err}");
+    }
     stream
         .write_all(bytes)
         .map_err(|e| ErrorMostrador::Io(format!("Error enviando datos ESC/POS a {addr}: {e}")))?;
@@ -356,6 +379,60 @@ pub fn enviar_por_config(cfg: &ConfigImpresora, bytes: &[u8]) -> Result<String, 
             columnas_por_ancho(cfg.ancho_mm)
         )),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn ejecutar_powershell_con_timeout(
+    mut cmd: std::process::Command,
+    timeout: Duration,
+    contexto: &str,
+) -> Result<(bool, Vec<u8>, Vec<u8>), ErrorMostrador> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::Instant;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ErrorMostrador::Io(format!("No se pudo invocar {contexto}: {e}")))?;
+    let inicio = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if inicio.elapsed() >= timeout {
+                    if let Err(err) = child.kill() {
+                        eprintln!("No se pudo finalizar {contexto} tras timeout: {err}");
+                    }
+                    if let Err(err) = child.wait() {
+                        eprintln!("Error esperando cierre de {contexto}: {err}");
+                    }
+                    return Err(ErrorMostrador::Io(format!(
+                        "{contexto} superó el tiempo máximo ({} s).",
+                        timeout.as_secs()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                return Err(ErrorMostrador::Io(format!(
+                    "Error esperando {contexto}: {e}"
+                )));
+            }
+        }
+    };
+    let mut stdout = Vec::new();
+    if let Some(mut s) = child.stdout.take() {
+        if let Err(err) = s.read_to_end(&mut stdout) {
+            eprintln!("Error leyendo stdout de {contexto}: {err}");
+        }
+    }
+    let mut stderr = Vec::new();
+    if let Some(mut s) = child.stderr.take() {
+        if let Err(err) = s.read_to_end(&mut stderr) {
+            eprintln!("Error leyendo stderr de {contexto}: {err}");
+        }
+    }
+    Ok((status.success(), stdout, stderr))
 }
 
 #[cfg(target_os = "windows")]
@@ -455,29 +532,29 @@ if (-not ('MostradorRawSpooler' -as [type])) {
 [MostradorRawSpooler]::Send($printer, $filePath)
 "#;
 
-        let output = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .env("MOSTRADOR_PRINTER", nombre)
-            .env("MOSTRADOR_RAW_FILE", &ruta_tmp)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| ErrorMostrador::Io(format!("No se pudo invocar Print Spooler: {e}")))?;
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .env("MOSTRADOR_PRINTER", nombre)
+        .env("MOSTRADOR_RAW_FILE", &ruta_tmp)
+        .creation_flags(CREATE_NO_WINDOW);
+        let res = ejecutar_powershell_con_timeout(cmd, Duration::from_secs(15), "Print Spooler");
 
         if let Err(err) = std::fs::remove_file(&ruta_tmp) {
             eprintln!("No se pudo eliminar archivo temporal ESC/POS: {err}");
         }
 
-        if output.status.success() {
+        let (exito, _stdout, stderr) = res?;
+        if exito {
             Ok(())
         } else {
-            let detalle = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let detalle = String::from_utf8_lossy(&stderr).trim().to_string();
             Err(ErrorMostrador::Io(if detalle.is_empty() {
                 "El spooler de Windows no pudo enviar el trabajo RAW.".to_string()
             } else {
@@ -530,26 +607,29 @@ $items = @(Get-CimInstance -ClassName Win32_Printer | ForEach-Object {
 ConvertTo-Json -InputObject $items -Compress
 "#;
 
-        let output = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| ErrorMostrador::Io(format!("No se pudo listar impresoras: {e}")))?;
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW);
+        let (exito, stdout_raw, stderr_raw) = ejecutar_powershell_con_timeout(
+            cmd,
+            Duration::from_secs(10),
+            "enumerador de impresoras",
+        )?;
 
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !exito {
+            let err = String::from_utf8_lossy(&stderr_raw).trim().to_string();
             return Err(ErrorMostrador::Io(format!(
                 "No se pudieron consultar impresoras de Windows: {err}"
             )));
         }
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = String::from_utf8_lossy(&stdout_raw);
         let limpio = stdout.trim();
         if limpio.is_empty() || limpio == "null" {
             return Ok(Vec::new());

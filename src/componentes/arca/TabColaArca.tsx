@@ -250,6 +250,15 @@ export function TabConfigFiscal({
           </div>
         </div>
 
+        <div className="alerta info" role="note">
+          <span>
+            Normativa vigente: las facturas a Consumidor Final por $10.000.000 o más requieren
+            identificar DNI o CUIT del comprador (RG 5700/2025), y las Facturas B incluyen el
+            bloque de transparencia fiscal de IVA y otros impuestos indirectos (RG 5614 / Ley
+            27.743).
+          </span>
+        </div>
+
         <div className="acciones-fila">
           <button
             type="submit"

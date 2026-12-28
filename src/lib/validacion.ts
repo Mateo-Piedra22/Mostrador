@@ -179,3 +179,16 @@ export function sugerirTypoEmail(raw: string): string | null {
 export function validarPin(raw: string): boolean {
   return /^\d{4,12}$/.test(raw.trim());
 }
+
+/** Tope legal vigente para Consumidor Final sin DNI/CUIT (ARCA RG 5700/2025: $10.000.000). */
+export const TOPE_CONSUMIDOR_FINAL_ANONIMO_CENTAVOS = 1_000_000_000;
+
+/** Indica si una operación alcanza o supera el umbral RG 5700/2025 sin documento del comprador. */
+export function requiereIdentificacionConsumidorFinal(
+  totalCentavos: number,
+  documentoCliente?: string | null,
+): boolean {
+  if (totalCentavos < TOPE_CONSUMIDOR_FINAL_ANONIMO_CENTAVOS) return false;
+  const docLimpio = (documentoCliente ?? "").replace(/[^0-9A-Za-z]/g, "");
+  return docLimpio.length === 0;
+}

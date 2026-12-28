@@ -119,6 +119,12 @@ pub struct ComprobanteVenta {
     pub leyenda_fiscal: String,
     /// Leyenda de transparencia fiscal IVA (RG 5614 / Ley 27.743) cuando corresponde.
     pub leyenda_iva_rg5614: String,
+    /// Título estructurado del bloque RG 5614 / Ley 27.743 (vacío si no aplica).
+    #[serde(default)]
+    pub titulo_rg5614: String,
+    /// Otros impuestos nacionales indirectos (RG 5614 / Ley 27.743; `$0,00` cuando no aplica).
+    #[serde(default)]
+    pub otros_impuestos_indirectos_centavos: i64,
     /// Emisor real desde `perfil_comercio`.
     pub emisor: EmisorComprobante,
     /// Receptor del comprobante.
@@ -472,18 +478,26 @@ pub fn obtener_comprobante_venta(
             )
         };
 
-    let leyenda_iva_rg5614 = if es_fiscal && tipo == "B" && iva_total_centavos > 0 {
-        format!(
-            "Régimen de Transparencia Fiscal al Consumidor (Ley 27.743 / RG 5614) — IVA Contenido: {}",
-            formatear_centavos_es(Centavos(iva_total_centavos), "$")
+    let (titulo_rg5614, leyenda_iva_rg5614) = if es_fiscal && tipo == "B" && iva_total_centavos > 0
+    {
+        (
+            "Régimen de Transparencia Fiscal al Consumidor (Ley 27.743)".to_string(),
+            format!(
+                "IVA Contenido: {} | Otros Impuestos Nacionales Indirectos: {}",
+                formatear_centavos_es(Centavos(iva_total_centavos), "$"),
+                formatear_centavos_es(Centavos(0), "$")
+            ),
         )
     } else if !es_fiscal && iva_total_centavos > 0 && p.condicion_iva == "responsable_inscripto" {
-        format!(
-            "Referencia informativa IVA contenido: {}",
-            formatear_centavos_es(Centavos(iva_total_centavos), "$")
+        (
+            String::new(),
+            format!(
+                "Referencia informativa IVA contenido: {}",
+                formatear_centavos_es(Centavos(iva_total_centavos), "$")
+            ),
         )
     } else {
-        String::new()
+        (String::new(), String::new())
     };
 
     Ok(ComprobanteVenta {
@@ -494,6 +508,8 @@ pub fn obtener_comprobante_venta(
         es_fiscal,
         leyenda_fiscal,
         leyenda_iva_rg5614,
+        titulo_rg5614,
+        otros_impuestos_indirectos_centavos: 0,
         emisor: EmisorComprobante {
             nombre_comercio: p.nombre_comercio,
             razon_social: p.razon_social,
@@ -619,6 +635,9 @@ pub fn datos_ticket_desde_comprobante(cmp: &ComprobanteVenta, es_cambio: bool) -
 
     let mut pie_partes = Vec::new();
     if !es_cambio && !cmp.leyenda_iva_rg5614.trim().is_empty() {
+        if !cmp.titulo_rg5614.trim().is_empty() {
+            pie_partes.push(cmp.titulo_rg5614.trim().to_string());
+        }
         pie_partes.push(cmp.leyenda_iva_rg5614.trim().to_string());
     }
     if !es_cambio {

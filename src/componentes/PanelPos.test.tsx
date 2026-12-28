@@ -579,6 +579,91 @@ describe("Core transaccional (Fase 2)", () => {
     }
   });
 
+  it("advierte sobre identificación RG 5700/2025 al superar $10.000.000 sin DNI/CUIT con ARCA activo", async () => {
+    const equipoCaro: ProductoPos = {
+      id: 77,
+      sku: "SRV-PRO",
+      codigo_barras: "7790000000771",
+      nombre: "Servidor Comercial",
+      variante: "",
+      unidad: "u.",
+      permite_decimales: false,
+      paso_milli: 1000,
+      precio_centavos: 1_050_000_000,
+      costo_centavos: 800_000_000,
+      stock_milli: 3_000,
+      stock_min_milli: 1_000,
+      controla_stock: true,
+      alicuota_iva_bps: 2100,
+      favorito: true,
+      categoria_id: 1,
+      categoria_nombre: "Equipos",
+      es_combo: false,
+      es_pesable: false,
+      tiene_variantes: false,
+      permitir_stock_negativo: false,
+      imagen_hash: "",
+      imagen_alt: "",
+    };
+
+    instalarMockTauri(
+      {
+        listar_productos_pos: () => [equipoCaro],
+        listar_medios_pago: () => [
+          {
+            id: 1,
+            codigo: "efectivo",
+            nombre: "Efectivo",
+            tipo: "efectivo",
+            ajuste_bps: 0,
+            impacta_caja_fisica: true,
+            requiere_cliente: false,
+            permite_cuotas: false,
+            cuotas_csv: "1",
+            orden: 1,
+            activo: true,
+          },
+        ],
+        listar_clientes: () => [],
+        obtener_carrito_y_esperas: () => ({
+          activo: {
+            lineas: [],
+            descuento_bps: 0,
+            cliente_id: null,
+            nota: "",
+            presupuesto_origen_id: null,
+          },
+          esperas: [],
+        }),
+        guardar_carrito_activo: () => undefined,
+        listar_listas_precios: () => [],
+        listar_categorias: () => [],
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorPerfil
+        modulosIniciales={{
+          rubro_activo: "general",
+          mod_variantes: false,
+          mod_balanzas_ean13: false,
+          mod_lotes_vencimientos: false,
+          mod_series_garantia: false,
+          mod_listas_precios: false,
+          mod_combos_promos: false,
+          mod_cuentas_corrientes: false,
+          mod_arca_fiscal: true,
+        }}
+      >
+        <PanelPos />
+      </ProveedorPerfil>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Servidor Comercial/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/RG 5700\/2025/i);
+  });
+
   it("renderiza Caja con botón para abrir turno", async () => {
     render(<PanelCaja />);
     expect(await screen.findByRole("heading", { name: /Caja y Arqueo/i })).toBeInTheDocument();

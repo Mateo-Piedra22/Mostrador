@@ -1,7 +1,36 @@
 # Historial de Cambios — Mostrador (ArgenPOS Lite)
 
-Todas las modificaciones notables de este proyecto se documentan en este archivo (generado automáticamente con `git-cliff` en cada release).
+Todas las modificaciones notables de este proyecto se documentan en este archivo (generado con `git-cliff` en cada release).
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Versionado Semántico](https://semver.org/lang/es/).
+
+## [Sin publicar]
+
+> Ciclo de calidad, ergonomía, modularización, escáneres y robustecimiento fiscal/nativo (Fases 11–16, preparando **`v0.6.0`**).
+
+### ✨ Funcionalidades
+- **fase-15 (Pistola USB HID v2):** `src/lib/escanerHid.ts` con cola FIFO async (`CHW-004`), limpieza automática de ráfaga en inputs `data-scanner-ok="true"` (`CHW-003`), mapeo opcional `ev.code` US ASCII + `CapsLock` para teclados `es-AR` (`CHW-018`), parsers **GS1-128** (`\x1D` / `(01)(17)(10)`), QR fiscal ARCA y QR internos (`MST-PRES:<id>`, `MST-VTA:<id>`), pausa con `<dialog open>`, `AudioContext` singleton (`ok`/`warn`/`error`), calibrador en vivo e integración en POS, Catálogo, Compras, Etiquetas y Ventas.
+- **fase-15 (Escáner Móvil por QR LAN):** migración `009_escaner_movil.sql` (`conteos_moviles` idempotente), módulo pure-Rust `src-tauri/src/escaner/` (`axum`/`tokio-rustls`/`rcgen`/`rxing`, opt-in, apagado limpio con `tokio::sync::watch`), **Vía A** HTTPS (`48731`, CA local ECDSA P-256 + `.crt`/`.mobileconfig`, `#TOKEN`, `subtle` tiempo constante + SAS 4 dígitos), **Vía B** HTTP fallback (`48732`, captura nativa sin certificado), 4 modos con RBAC mínimo (`pos_venta`, `consulta_precio`, `conteo_rapido`, `alta_catalogo`), 12 comandos IPC + evento `escaner-movil://lectura` y `ModalEscanerMovil.tsx`.
+- **fase-14 (Modularización y CRUDs en Drawer):** descomposición de los 5 monolitos (`PanelCatalogo` `2402→487`, `PanelConfiguracionComercio` `1367→345`, `PanelArcaCobros` `1064→462`, `PanelCompras` `855→480`, `PanelSeguridad` `668→390`); `<Drawer>` de producto con los 11 campos antes ocultos (`CHW-006`/`CHW-012`); buscador server-side en Compras sin tope de 200 (`CHW-013`); `Drawer` en Clientes (`UI-021`) y Usuarios; componentes SSOT `SeccionRespaldos` y `FormularioImpresora`; `src/lib/etiquetas.ts` para copy humano en Reportes, Clientes y Caja.
+- **fase-13 (POS bajo presión):** `.pos-prod-card` uniformes (`diff <= 4px`) con borde lateral semántico y pill de stock en la fila del precio (`UI-011`), `Vaciar` con `DialogoConfirmacion` (`UI-013`), `paso_milli` real y cantidad inline editable (`UI-014`), `Nota` compacta, descuento con debounce y error explícito `>100%`, `onAprobado` en `ModalCobroDigital`, validación `faltanteMulti`/`excedenteMulti` (`UI-015..018`), filtros flotantes en desktop y pausa de `F2..F12` ante `<dialog open>`.
+- **fase-12 (Shell global y modales):** `PopoverAlertas` en topbar reemplazando `.franja-alerta` y `BannerActualizacion` invasivo (`UI-002`), layout POS `100dvh`, pestañas móviles `Catálogo`/`Ticket` + barra sticky en `390×844`, Drawers amplios en `Ver` (`PanelVentas`, `PanelClientes`, `PanelCompras`, `PanelPresupuestos` con `+ Nuevo`), 7 tablas migradas a `<TablaDatos />`, `ModalComprobante` flex con footer A4 siempre visible (`UI-004`) y barras HTML/CSS responsivas en Reportes (`CHW-031`).
+- **fase-11 (Presupuestos reales y Reporte Z):** wrapper `obtenerPresupuesto` (`obtener_presupuesto`) con `alicuota_iva_bps` por ítem y datos fiscales reales del cliente (`cliente_documento`, `cliente_condicion_iva`, `cliente_direccion`), estado `'cerrado'` soportado (`BED-024`), y Reporte Z con `usuario_nombre`, `cantidad_pagos` y `devoluciones_efectivo_centavos` reales (`CHW-016`).
+- **fase-16 *(en integración)*:** migración `010_indices_y_integridad.sql` (38 índices FK), bloque estructurado RG 5614/Ley 27.743 (`Otros Impuestos Nacionales Indirectos`), validación de tope RG 5700/2025 (`$10.000.000`) y restauración de `.imagenes.zip` anti *zip-slip*.
+
+### 🐛 Correcciones
+- **fase-11 (`BED-001` / `UI-001`):** presupuestos impresos muestran todos los productos reales en lugar del ítem ficticio `PRES-${id}`.
+- **fase-11 (`UI-003` / `UI-005` / `CHW-015`):** eliminado QR fiscal falso FNV-1a (muestra `"QR fiscal no disponible"` sin `qr_geometria` oficial); modales QR migrados a `<dialog showModal()>`.
+- **fase-11 (`UI-006..008`, `CHW-005/007..011/014/017`):** lock anti doble cobro, recálculo en vivo de `listaPrecioId`, stock inicial en `Alta rápida`, persistencia de `impresion_automatica`, guards de secuencia en Catálogo, validación MIME/10 MB en fotos de variante, preservación de `predeterminada`/`activa`/`color`/`nota` al editar, `Aumento Masivo` con filtros reales + confirmación y CSV con tope `15 MB` + confirmación.
+- **fase-12 (`UI-009`, `UI-010`, `CHW-027`, `CHW-047`, WCAG 2.5.3):** `.btn-hamburguesa` oculta en desktop, contraste AA+ de `.btn-filtros-con-activos` en Obsidiana, `--line` reforzado, retiro de banners fijos en ARCA, urgencia real por vencimiento de certificado y fix `label-content-name-mismatch` en `PopoverAlertas`.
+- **fase-15:** botón `Escáner` icon-only y `<kbd>Ctrl+K</kbd>` oculto en `<= 640px` eliminando overflow `390×844` (`pos` y `#/caja`), y mock `__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener` en E2E.
+- **fase-16 *(en integración)*:** doble `OCTET STRING` DER en CMS WSAA (`BED-003`), idempotencia `FECompConsultar` (`BED-005`), NC con `estado = 'emitido'` y `AlicIva` real (`BED-006`/`BED-014`), cuadratura exacta `ImpTotal` (`BED-015`), rechazo de `condicion_iva_receptor_id` desconocido (`BED-016`), consistencia de caja/lotes/series (`BED-011`/`BED-012`) y CMV en devoluciones sin reposición (`BED-013`).
+
+### 🔒 Seguridad y concurrencia
+- **fase-11 (`BED-002`, `BED-004`, `BED-019`, `BED-020`):** eliminado bypass RBAC de `pos.price_override` en presupuestos; los 6 comandos HTTPS de ARCA/Mercado Pago pasaron a `async` + `spawn_blocking` liberando `Mutex<Connection>` durante red; `autorizar_supervisor` aísla fallos por `(actor_id, supervisor)`; `exportar_datos_cliente` exige `audit.view` y `anonimizar_cliente` exige `config.manage`.
+- **fase-16 *(en integración)*:** sanitización de URLs Mercado Pago (`BED-007`), retiro de fallback texto plano `MST_LOCAL_V1:` fuera de Windows (`BED-008`), timeouts en DPAPI/spooler/TCP 9100 (`BED-009`/`BED-010`/`BED-022`), `image::Limits` pre-decode (`BED-021`) y anti *zip-slip* en `.imagenes.zip` (`BED-023`).
+
+### ⚙️ CI/CD, scripts y documentación
+- **fase-11 / fase-15 (`BED-076`, `BED-077`, `BED-079`, `BED-080`):** `engines.node >= 22.22.2` y `node-version: "22.22.2"` en los 3 workflows; job `e2e` Playwright + `pnpm test:coverage` en `ci.yml`; `scripts/generar-docs.mjs` detecta `exportar_csv_reporte`, 20+ permisos `OR`, helpers `fn exigir_*`, accesos públicos parciales, FKs sin índice líder y duplicaciones SSOT; `scripts/verificar-ui.mjs` ampliado a `rgb/hsl/oklch`, popups nativos, `console.log`, `target="_blank"` y `src/lib/`.
+- **fase-16 (`BED-026`, `BED-096..103`):** actualización integral y honesta de `README.md`, `PRODUCT.md`, `ARCHITECTURE.md`, `DESIGN.md`, `SECURITY.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/GUIA_USUARIO.md`, `docs/LANZAMIENTOS.md` y `docs/MATRIZ_CUMPLIMIENTO_NORMAS.md` (ruta real `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db`, RG 5700/2025 e ISO 9241-110/210).
 
 ## [0.5.0] — 2026-12-28
 
@@ -26,8 +55,8 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 - **fase-6:** Actualización de dependencias frontend (`vitest ^4.1.12`, `@vitest/coverage-v8 ^4.1.12`, `jsdom ^31.3.0`, `@types/node ^22.20.8`) cerrando **9 vulnerabilidades** de `pnpm audit`; actualización `rusqlite 0.44.0` / SQLite `3.55.0` cerrando **`RUSTSEC-2026-0459`**; CI/CD Node 24 pineado por SHA con `pnpm audit` y `cargo audit` bloqueantes (sin `|| true` ni `continue-on-error`).
 
 ### 📚 Documentación y mantenimiento
-- **fase-10:** Higiene `.gitignore` (`test-results/`, `playwright-report/`); documentación completa actualizada al estado real `v0.5.0` (`README.md`, `PRODUCT.md`, `ARCHITECTURE.md`, `DESIGN.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/GUIA_USUARIO.md`, `docs/LANZAMIENTOS.md`, `docs/MATRIZ_CUMPLIMIENTO_NORMAS.md`, `tasks/{plan,todo}.md`).
-- **fase-6:** Evolución de `scripts/generar-docs.mjs` (`ALTER TABLE`, triggers FTS5, cruce `generate_handler![]`, RBAC), archivo de `legacy/blood-prototype/` en tag `archive/blood-prototype`, `cliff.toml` con URLs absolutas y `engines.node >= 22.0.0`.
+- **fase-10:** Higiene `.gitignore` (`test-results/`, `playwright-report/`); documentación completa actualizada al estado real `v0.5.0`.
+- **fase-6:** Evolución de `scripts/generar-docs.mjs`, archivo de `legacy/blood-prototype/` en tag `archive/blood-prototype`, `cliff.toml` con URLs absolutas y `engines.node >= 22.0.0`.
 
 ## [0.4.0] — 2026-12-27
 

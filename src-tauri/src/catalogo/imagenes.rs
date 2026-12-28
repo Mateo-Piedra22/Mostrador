@@ -165,6 +165,12 @@ pub fn procesar_y_guardar_imagen(
 
     let mut reader = ImageReader::new(std::io::Cursor::new(&raw));
     reader.set_format(formato);
+    // BED-021: aplicar límites estrictos ANTES de decode() para mitigar bombas de descompresión.
+    let mut limites = image::Limits::default();
+    limites.max_image_width = Some(MAX_DIMENSION_PX);
+    limites.max_image_height = Some(MAX_DIMENSION_PX);
+    limites.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limites);
     let img = reader.decode().map_err(|e| {
         ErrorMostrador::Validacion(format!("No se pudo decodificar la imagen: {e}"))
     })?;

@@ -216,18 +216,24 @@ pub fn codigo_alicuota_arca(bps: i64) -> i64 {
     }
 }
 
+/// Tope legal RG 5700/2025 para emitir a Consumidor Final sin identificar (`$10.000.000`).
+pub const TOPE_CONSUMIDOR_FINAL_SIN_ID_CENTAVOS: i64 = 1_000_000_000;
+
 /// Mapea la condición frente al IVA del receptor al identificador oficial RG 5616 (`CondicionIVAReceptorId`).
-#[must_use]
-pub fn condicion_iva_receptor_id(cond_iva: &str) -> i64 {
+/// Rechaza valores desconocidos en lugar de hacer fallback silencioso a Consumidor Final (`BED-016`).
+pub fn condicion_iva_receptor_id(cond_iva: &str) -> Result<i64, ErrorMostrador> {
     match cond_iva.trim().to_ascii_lowercase().as_str() {
-        "responsable_inscripto" | "ri" => 1,
-        "exento" | "sujeto_exento" => 4,
-        "consumidor_final" | "cf" => 5,
-        "monotributo" | "responsable_monotributo" => 6,
-        "no_categorizado" => 7,
-        "proveedor_exterior" => 8,
-        "cliente_exterior" => 9,
-        _ => 5,
+        "responsable_inscripto" | "ri" => Ok(1),
+        "exento" | "sujeto_exento" => Ok(4),
+        "consumidor_final" | "cf" => Ok(5),
+        "monotributo" | "responsable_monotributo" => Ok(6),
+        "no_categorizado" => Ok(7),
+        "proveedor_exterior" => Ok(8),
+        "cliente_exterior" => Ok(9),
+        "iva_no_alcanzado" => Ok(15),
+        otro => Err(ErrorMostrador::Validacion(format!(
+            "Condición frente al IVA del receptor no reconocida ('{otro}') para ARCA RG 5616."
+        ))),
     }
 }
 
@@ -307,6 +313,67 @@ pub fn construir_soap_ultimo_autorizado(
         escape(sign),
         escape(cuit_digitos)
     )
+}
+
+/// Construye el envelope SOAP `FECompConsultar` para verificar idempotencia antes de reenviar (`BED-005`).
+#[must_use]
+pub fn construir_soap_fe_comp_consultar(
+    token: &str,
+    sign: &str,
+    cuit_digitos: &str,
+    punto_venta: i64,
+    tipo_comprobante: i64,
+    numero_comprobante: i64,
+) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:ar=\"http://ar.gov.afip.dif.FEV1/\"><soapenv:Header/><soapenv:Body><ar:FECompConsultar><ar:Auth><ar:Token>{}</ar:Token><ar:Sign>{}</ar:Sign><ar:Cuit>{}</ar:Cuit></ar:Auth><ar:FeCompConsReq><ar:CbteTipo>{tipo_comprobante}</ar:CbteTipo><ar:CbteNro>{numero_comprobante}</ar:CbteNro><ar:PtoVta>{punto_venta}</ar:PtoVta></ar:FeCompConsReq></ar:FECompConsultar></soapenv:Body></soapenv:Envelope>",
+        escape(token),
+        escape(sign),
+        escape(cuit_digitos)
+    )
+}
+
+/// Parsea `FECompConsultarResponse` y devuelve `Some((cae, cae_vto))` si ARCA ya aprobó ese comprobante.
+#[must_use]
+pub fn parsear_respuesta_fe_comp_consultar(xml: &str) -> Option<(String, String)> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut tag = String::new();
+    let mut resultado = String::new();
+    let mut cae = String::new();
+    let mut fch_vto = String::new();
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => tag = e.local_name().as_ref().to_string(),
+            Ok(Event::Text(e)) => {
+                let val = e
+                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
+                    .into_owned();
+                match tag.as_str() {
+                    "Resultado" => resultado = val,
+                    "CodAutorizacion" | "CAE" => cae = val,
+                    "FchVto" | "CAEFchVto" => fch_vto = val,
+                    _ => {}
+                }
+            }
+            Ok(Event::End(_)) => tag.clear(),
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    let cae_limpio = cae.trim().to_string();
+    if resultado.trim() == "A" && !cae_limpio.is_empty() {
+        let vto = if fch_vto.len() == 8 && fch_vto.bytes().all(|b| b.is_ascii_digit()) {
+            format!("{}-{}-{}", &fch_vto[0..4], &fch_vto[4..6], &fch_vto[6..8])
+        } else {
+            fch_vto
+        };
+        Some((cae_limpio, vto))
+    } else {
+        None
+    }
 }
 
 /// Construye el envelope SOAP `FEParamGetCondicionIvaReceptor` (RG 5616).
@@ -639,6 +706,65 @@ pub fn parsear_condiciones_iva_receptor(xml: &str) -> Vec<(i64, String)> {
     out
 }
 
+/// Agrupa líneas `(alicuota_iva_bps, total_linea_centavos)` en `AlicIva[]`
+/// y ajusta cualquier diferencia de redondeo en el bucket de mayor peso para que
+/// `SUM(BaseImp + Importe) == total_final` exacto ±0¢ (`BED-015`).
+pub fn agrupar_alicuotas_exacto(
+    lineas: &[(i64, i64)],
+    subtotal_base: i64,
+    total_final: i64,
+) -> Result<Vec<AlicuotaIvaWsfe>, ErrorMostrador> {
+    let mut mapa: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
+    for &(bps, total_linea) in lineas {
+        let base_linea = if subtotal_base > 0 {
+            let prop = i128::from(total_final) * i128::from(total_linea);
+            i64::try_from((prop + i128::from(subtotal_base) / 2) / i128::from(subtotal_base))
+                .unwrap_or(total_linea)
+        } else {
+            total_linea
+        };
+        let iva_linea = crate::core::dinero::calcular_iva_incluido(
+            crate::core::dinero::Centavos(base_linea),
+            crate::core::dinero::PuntosBase(u32::try_from(bps.max(0)).unwrap_or(2100)),
+        )?
+        .0;
+        let neto = base_linea.saturating_sub(iva_linea);
+        let id_arca = codigo_alicuota_arca(bps);
+        let e = mapa.entry(id_arca).or_insert((0, 0));
+        e.0 = e.0.saturating_add(neto);
+        e.1 = e.1.saturating_add(iva_linea);
+    }
+
+    let mut alicuotas: Vec<AlicuotaIvaWsfe> = mapa
+        .into_iter()
+        .map(
+            |(id, (base_imp_centavos, importe_centavos))| AlicuotaIvaWsfe {
+                id,
+                base_imp_centavos,
+                importe_centavos,
+            },
+        )
+        .collect();
+
+    if !alicuotas.is_empty() {
+        let suma: i64 = alicuotas.iter().fold(0_i64, |acc, a| {
+            acc.saturating_add(a.base_imp_centavos)
+                .saturating_add(a.importe_centavos)
+        });
+        let diff = total_final.saturating_sub(suma);
+        if diff != 0 {
+            if let Some(bucket_mayor) = alicuotas
+                .iter_mut()
+                .max_by_key(|a| a.base_imp_centavos.saturating_add(a.importe_centavos))
+            {
+                bucket_mayor.base_imp_centavos =
+                    bucket_mayor.base_imp_centavos.saturating_add(diff);
+            }
+        }
+    }
+    Ok(alicuotas)
+}
+
 /// Calcula el desglose `AlicIva[]` agrupado por alícuota para una venta.
 fn construir_alicuotas_venta(
     conn: &Connection,
@@ -658,37 +784,7 @@ fn construir_alicuotas_venta(
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-
-    let mut mapa: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
-    for (bps, total_linea) in rows {
-        let base_linea = if subtotal > 0 {
-            let prop = i128::from(total_final) * i128::from(total_linea);
-            i64::try_from((prop + i128::from(subtotal) / 2) / i128::from(subtotal))
-                .unwrap_or(total_linea)
-        } else {
-            total_linea
-        };
-        let iva_linea = crate::core::dinero::calcular_iva_incluido(
-            crate::core::dinero::Centavos(base_linea),
-            crate::core::dinero::PuntosBase(u32::try_from(bps.max(0)).unwrap_or(2100)),
-        )?
-        .0;
-        let neto = base_linea.saturating_sub(iva_linea);
-        let id_arca = codigo_alicuota_arca(bps);
-        let e = mapa.entry(id_arca).or_insert((0, 0));
-        e.0 = e.0.saturating_add(neto);
-        e.1 = e.1.saturating_add(iva_linea);
-    }
-    Ok(mapa
-        .into_iter()
-        .map(
-            |(id, (base_imp_centavos, importe_centavos))| AlicuotaIvaWsfe {
-                id,
-                base_imp_centavos,
-                importe_centavos,
-            },
-        )
-        .collect())
+    agrupar_alicuotas_exacto(&rows, subtotal, total_final)
 }
 
 type FilaConfigArca = (
@@ -952,7 +1048,14 @@ pub fn encolar_venta_arca(conn: &Connection, venta_id: i64) -> Result<i64, Error
     } else {
         (99_i64, "0".to_string())
     };
-    let cond_rec_id = condicion_iva_receptor_id(&cond_cli);
+    // BED-017: RG 5700/2025 exige identificar al Consumidor Final a partir de $10.000.000.
+    if doc_tipo == 99 && total >= TOPE_CONSUMIDOR_FINAL_SIN_ID_CENTAVOS {
+        return Err(ErrorMostrador::Validacion(
+            "Según RG 5700/2025, para facturar $10.000.000 o más a Consumidor Final debés identificar al cliente con DNI o CUIT."
+                .to_string(),
+        ));
+    }
+    let cond_rec_id = condicion_iva_receptor_id(&cond_cli)?;
     let tipo_cmp = determinar_tipo_comprobante(&cfg.condicion_iva, &cond_cli, doc_es_cuit, false);
     let alicuotas = construir_alicuotas_venta(conn, venta_id, total)?;
     let payload = serde_json::json!({
@@ -998,12 +1101,14 @@ pub fn encolar_nota_credito_devolucion(
         [devolucion_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    // BED-014: filtrar estrictamente facturas efectivamente emitidas con CAE real.
     let orig: Option<(i64, i64, Option<i64>, i64, i64, String)> = conn
         .query_row(
             "SELECT tipo_comprobante, punto_venta, numero_comprobante,
                     condicion_iva_receptor_id, doc_tipo, doc_nro
              FROM cola_arca
              WHERE venta_id = ?1 AND devolucion_id IS NULL
+               AND estado = 'emitido' AND TRIM(cae) <> ''
              ORDER BY id DESC LIMIT 1",
             [venta_id],
             |r| {
@@ -1018,21 +1123,40 @@ pub fn encolar_nota_credito_devolucion(
             },
         )
         .optional()?;
-    let (tipo_orig, pto_orig, nro_orig, cond_rec_id, doc_tipo, doc_nro) = match orig {
-        Some((t, p, n, c, dt, dn)) => (Some(t), Some(p), n, c, dt, dn),
-        None => (None, None, None, 5, 99, "0".to_string()),
+    let Some((tipo_orig, pto_orig, nro_orig, cond_rec_id, doc_tipo, doc_nro)) = orig else {
+        return Err(ErrorMostrador::Validacion(
+            "No existe una factura ARCA emitida con CAE para esta venta; no se puede encolar la Nota de Crédito."
+                .to_string(),
+        ));
     };
+    let tipo_orig = Some(tipo_orig);
+    let pto_orig = Some(pto_orig);
     let tipo_nc = match tipo_orig {
         Some(1) => 3,
         Some(6) => 8,
         Some(11) => 13,
         _ => determinar_tipo_comprobante(&cfg.condicion_iva, "consumidor_final", false, true),
     };
-    let alicuotas = vec![AlicuotaIvaWsfe {
-        id: 5,
-        base_imp_centavos: reembolso.saturating_sub(iva),
-        importe_centavos: iva,
-    }];
+    // BED-006: calcular AlicIva[] real desde las líneas devueltas (cero fallback fijo a 21%).
+    let mut stmt_dev = conn.prepare(
+        "SELECT COALESCE(vi.alicuota_iva_bps, 2100), di.monto_centavos
+         FROM devolucion_items di
+         LEFT JOIN venta_items vi ON vi.id = di.venta_item_id
+         WHERE di.devolucion_id = ?1",
+    )?;
+    let lineas_dev = stmt_dev
+        .query_map([devolucion_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let alicuotas = if !lineas_dev.is_empty() {
+        let base_dev: i64 = lineas_dev
+            .iter()
+            .fold(0_i64, |acc, (_, m)| acc.saturating_add(*m));
+        agrupar_alicuotas_exacto(&lineas_dev, base_dev, reembolso)?
+    } else {
+        construir_alicuotas_venta(conn, venta_id, reembolso)?
+    };
     let payload = serde_json::json!({
         "devolucion_id": devolucion_id,
         "venta_id": venta_id,
@@ -1332,14 +1456,108 @@ fn preparar_item_wsfe(
     })
 }
 
-fn ejecutar_item_wsfe_http(
+fn construir_qr_emitido(
+    cuit_digitos: &str,
+    it: &ItemColaArca,
+    nro_cmp: i64,
+    total_centavos: i64,
+    cae: &str,
+    fecha_iso: &str,
+) -> Result<String, ErrorMostrador> {
+    let cuit_num = cuit_digitos.parse::<i64>().map_err(|_| {
+        ErrorMostrador::Validacion("CUIT emisor inválido para QR ARCA.".to_string())
+    })?;
+    let nro_doc_rec = it.doc_nro.parse::<i64>().map_err(|_| {
+        ErrorMostrador::Validacion(
+            "Número de documento receptor inválido para QR ARCA.".to_string(),
+        )
+    })?;
+    let cae_num = cae
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| ErrorMostrador::Validacion("CAE devuelto por ARCA inválido.".to_string()))?;
+    generar_url_qr_arca(&DatosQrArca {
+        ver: 1,
+        fecha: fecha_iso.to_string(),
+        cuit: cuit_num,
+        pto_vta: it.punto_venta,
+        tipo_cmp: it.tipo_comprobante,
+        nro_cmp,
+        importe_centavos: total_centavos,
+        moneda: "PES".to_string(),
+        ctz: 1,
+        tipo_doc_rec: it.doc_tipo,
+        nro_doc_rec,
+        tipo_cod_aut: "E".to_string(),
+        cod_aut: cae_num,
+    })
+}
+
+fn reservar_numero_comprobante_sql(conn: &Connection, id: i64, nro_cmp: i64) {
+    if let Err(err) = conn.execute(
+        "UPDATE cola_arca SET numero_comprobante = ?1, actualizado_en = ?2 WHERE id = ?3",
+        params![nro_cmp, ahora_ar_iso8601(), id],
+    ) {
+        eprintln!("No se pudo persistir reserva de comprobante ARCA #{id}: {err}");
+    }
+}
+
+fn ejecutar_item_wsfe_http<F>(
     transporte: &dyn TransporteHttp,
     url_wsfe: &str,
     ta: &wsaa::TicketAccesoWsaa,
     cuit_digitos: &str,
     prep: &ItemWsfePreparado,
-) -> Result<ResultadoItemWsfe, ErrorMostrador> {
+    mut guardar_reserva: F,
+) -> Result<ResultadoItemWsfe, ErrorMostrador>
+where
+    F: FnMut(i64, i64),
+{
     let it = &prep.item;
+    let hoy = hoy_ar_naive();
+    let fecha_ymd = hoy.format("%Y%m%d").to_string();
+    let fecha_iso = hoy.format("%Y-%m-%d").to_string();
+
+    // BED-005: si existía número reservado de un intento previo/incierto, verificar con
+    // FECompConsultar antes de pedir un nuevo número o reenviar FECAESolicitar.
+    if let Some(nro_prev) = it.numero_comprobante {
+        if it.intentos > 0 {
+            let soap_cons = construir_soap_fe_comp_consultar(
+                &ta.token,
+                &ta.sign,
+                cuit_digitos,
+                it.punto_venta,
+                it.tipo_comprobante,
+                nro_prev,
+            );
+            if let Ok(resp_cons) = transporte.post_soap(
+                url_wsfe,
+                "http://ar.gov.afip.dif.FEV1/FECompConsultar",
+                &soap_cons,
+            ) {
+                if let Some((cae_ok, cae_vto_ok)) =
+                    parsear_respuesta_fe_comp_consultar(&resp_cons.cuerpo)
+                {
+                    let qr_url = construir_qr_emitido(
+                        cuit_digitos,
+                        it,
+                        nro_prev,
+                        prep.total_centavos,
+                        &cae_ok,
+                        &fecha_iso,
+                    )?;
+                    return Ok(ResultadoItemWsfe::Emitido {
+                        nro_cmp: nro_prev,
+                        cae: cae_ok,
+                        cae_vto: cae_vto_ok,
+                        qr_url,
+                        obs_json: "[]".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
     // 1. Consultar último comprobante autorizado
     let soap_ult = construir_soap_ultimo_autorizado(
         &ta.token,
@@ -1362,11 +1580,10 @@ fn ejecutar_item_wsfe_http(
         }
     };
     let nro_cmp = ultimo_nro + 1;
+    // Persistir reserva ANTES de enviar FECAESolicitar para garantizar idempotencia ante timeout.
+    guardar_reserva(it.id, nro_cmp);
 
     // 2. Enviar FECAESolicitar con CondicionIVAReceptorId (RG 5616), AlicIva y CbtesAsoc
-    let hoy = hoy_ar_naive();
-    let fecha_ymd = hoy.format("%Y%m%d").to_string();
-    let fecha_iso = hoy.format("%Y-%m-%d").to_string();
     let soap_cae = construir_soap_fecae(&SolicitudFecae {
         token: &ta.token,
         sign: &ta.sign,
@@ -1392,24 +1609,14 @@ fn ejecutar_item_wsfe_http(
     let obs_json = serde_json::to_string(&parsed.observaciones)?;
 
     if parsed.resultado == "A" && !parsed.cae.trim().is_empty() {
-        let cuit_num = cuit_digitos.parse::<i64>().unwrap_or(0);
-        let nro_doc_rec = it.doc_nro.parse::<i64>().unwrap_or(0);
-        let cae_num = parsed.cae.trim().parse::<i64>().unwrap_or(0);
-        let qr_url = generar_url_qr_arca(&DatosQrArca {
-            ver: 1,
-            fecha: fecha_iso,
-            cuit: cuit_num,
-            pto_vta: it.punto_venta,
-            tipo_cmp: it.tipo_comprobante,
+        let qr_url = construir_qr_emitido(
+            cuit_digitos,
+            it,
             nro_cmp,
-            importe_centavos: prep.total_centavos,
-            moneda: "PES".to_string(),
-            ctz: 1,
-            tipo_doc_rec: it.doc_tipo,
-            nro_doc_rec,
-            tipo_cod_aut: "E".to_string(),
-            cod_aut: cae_num,
-        })?;
+            prep.total_centavos,
+            parsed.cae.trim(),
+            &fecha_iso,
+        )?;
         Ok(ResultadoItemWsfe::Emitido {
             nro_cmp,
             cae: parsed.cae.trim().to_string(),
@@ -1645,7 +1852,21 @@ pub fn procesar_cola_arca_sin_lock(
     // Fase 3: ejecutar HTTPS por cada ítem SIN sostener el lock y persistir con lock breve.
     let mut emitidos = 0_usize;
     for prep in &preparados {
-        let res_http = ejecutar_item_wsfe_http(transporte, url_wsfe, &ta, &cuit_digitos, prep)?;
+        let res_http = ejecutar_item_wsfe_http(
+            transporte,
+            url_wsfe,
+            &ta,
+            &cuit_digitos,
+            prep,
+            |id_res, nro_res| {
+                if let Err(err) = bd.con_conexion(|conn| {
+                    reservar_numero_comprobante_sql(conn, id_res, nro_res);
+                    Ok(())
+                }) {
+                    eprintln!("Error reservando número comprobante ARCA #{id_res}: {err}");
+                }
+            },
+        )?;
         let fue_emitido = bd.con_conexion(|conn| {
             persistir_resultado_item_wsfe(conn, prep.item.id, prep.item.intentos, res_http)
         })?;
@@ -1693,7 +1914,14 @@ pub fn procesar_cola_arca_con_transporte(
     let preparados = listar_candidatos_cola_arca(conn, forzar_reintento_id)?;
     let mut emitidos = 0_usize;
     for prep in &preparados {
-        let res_http = ejecutar_item_wsfe_http(transporte, url_wsfe, &ta, &cuit_digitos, prep)?;
+        let res_http = ejecutar_item_wsfe_http(
+            transporte,
+            url_wsfe,
+            &ta,
+            &cuit_digitos,
+            prep,
+            |id_res, nro_res| reservar_numero_comprobante_sql(conn, id_res, nro_res),
+        )?;
         if persistir_resultado_item_wsfe(conn, prep.item.id, prep.item.intentos, res_http)? {
             emitidos += 1;
         }

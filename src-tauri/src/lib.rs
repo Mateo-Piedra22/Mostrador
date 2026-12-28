@@ -16,6 +16,8 @@ pub mod transacciones;
 #[cfg(test)]
 mod fase11_tests;
 #[cfg(test)]
+mod fase16_tests;
+#[cfg(test)]
 mod fase8_tests;
 #[cfg(test)]
 mod fase9_tests;

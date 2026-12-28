@@ -126,7 +126,7 @@ describe("ContextoPerfil (8 flags multirubro, tema persistido y vista previa hon
         tema: "obsidiana",
       }),
       obtener_estado_sistema: () => ({
-        version_app: "0.4.0",
+        version_app: "0.5.0",
         version_esquema: 7,
         ruta_bd: "C:\\Local\\mostrador.sqlite",
         modo_journal: "wal",

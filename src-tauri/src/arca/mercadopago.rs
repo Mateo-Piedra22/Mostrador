@@ -407,6 +407,22 @@ pub fn crear_orden_mercadopago_qr(
     persistir_orden_qr(conn, monto_centavos, venta_id, datos)
 }
 
+/// Valida un segmento de ruta para URLs de Mercado Pago (`[A-Za-z0-9_-]{1,80}`, `BED-007`).
+pub fn validar_segmento_url_mp(valor: &str, etiqueta: &str) -> Result<String, ErrorMostrador> {
+    let limpio = valor.trim();
+    if limpio.is_empty()
+        || limpio.len() > 80
+        || !limpio
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(ErrorMostrador::Validacion(format!(
+            "{etiqueta} contiene caracteres no permitidos (solo letras, números, '-' y '_')."
+        )));
+    }
+    Ok(limpio.to_string())
+}
+
 fn ejecutar_point_http(
     cfg: &ConfigCobroDigital,
     dir_datos: &Path,
@@ -415,12 +431,7 @@ fn ejecutar_point_http(
     referencia: &str,
     descripcion: &str,
 ) -> Result<(String, Option<String>, String), ErrorMostrador> {
-    let device_id = cfg.mp_point_device_id.trim();
-    if device_id.is_empty() {
-        return Err(ErrorMostrador::Validacion(
-            "Configurá el ID de la terminal Point en Facturación y Cobros.".to_string(),
-        ));
-    }
+    let device_id = validar_segmento_url_mp(&cfg.mp_point_device_id, "El ID de terminal Point")?;
     let token = leer_token_mp(dir_datos)?;
     let ext_ref = normalizar_external_ref(referencia);
     let desc = if descripcion.trim().is_empty() {
@@ -550,11 +561,12 @@ fn ejecutar_consulta_estado_http(
     dir_datos: &Path,
     transporte: &dyn TransporteHttp,
 ) -> Result<ResultadoConsultaEstado, ErrorMostrador> {
+    let order_seg = validar_segmento_url_mp(order_id, "El identificador de orden de Mercado Pago")?;
     let token = leer_token_mp(dir_datos)?;
     let url = if actual.proveedor == "mercadopago_point" {
-        format!("{API_MP_BASE}/point/integration-api/payment-intents/{order_id}")
+        format!("{API_MP_BASE}/point/integration-api/payment-intents/{order_seg}")
     } else {
-        format!("{API_MP_BASE}/v1/orders/{order_id}")
+        format!("{API_MP_BASE}/v1/orders/{order_seg}")
     };
 
     let resp = transporte.request_json("GET", &url, &token, None, None)?;
@@ -651,14 +663,15 @@ fn ejecutar_cancelacion_http(
     dir_datos: &Path,
     transporte: &dyn TransporteHttp,
 ) -> Result<(), ErrorMostrador> {
+    let order_seg = validar_segmento_url_mp(order_id, "El identificador de orden de Mercado Pago")?;
     let token = leer_token_mp(dir_datos)?;
     let url = if proveedor == "mercadopago_point" {
+        let device_seg = validar_segmento_url_mp(point_device_id, "El ID de terminal Point")?;
         format!(
-            "{API_MP_BASE}/point/integration-api/devices/{}/payment-intents/{order_id}",
-            point_device_id.trim()
+            "{API_MP_BASE}/point/integration-api/devices/{device_seg}/payment-intents/{order_seg}"
         )
     } else {
-        format!("{API_MP_BASE}/v1/orders/{order_id}")
+        format!("{API_MP_BASE}/v1/orders/{order_seg}")
     };
     let resp = transporte.request_json("DELETE", &url, &token, None, None)?;
     if resp.status >= 400 && resp.status != 404 {

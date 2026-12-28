@@ -3,7 +3,7 @@
 ¡Gracias por contribuir a **Mostrador (ArgenPOS Lite Local)**!
 
 ## Requisitos del entorno
-- **Node.js** `>= 22` (`jsdom 31.x` requiere `>= 22.22.2`, `>= 24.15.0` o `>= 26.0.0`) y **pnpm** `11.x`
+- **Node.js** `>= 22.22.2` (`engines` en `package.json` y workflows; exigido por `jsdom 31.3.0`) y **pnpm** `11.x`
 - **Rust** `>= 1.89` (`rust-version` en `src-tauri/Cargo.toml`) con `rustfmt`, `clippy` y, recomendado, `cargo-audit`
 - **Git** `>= 2.40`
 - **Playwright Chromium** *(para E2E local: `pnpm exec playwright install chromium`)*
@@ -13,18 +13,22 @@
 
 ## Reglas obligatorias
 1. **Idioma 100% español (`es-AR`)**: interfaz, mensajes de error, comentarios de código, docstrings (`///`), documentación, workflows y mensajes de commit.
-2. **Aritmética monetaria exacta**: prohibido usar floats para dinero, cantidades o porcentajes. Usar siempre `Centavos`, `Milesimas` y `PuntosBase` con paridad entre `src-tauri/src/core/` y `src/lib/` (`fixtures/vectores_paridad.json`).
-3. **Cero `unwrap()` / `expect()` / `panic!` / `let _ =`** en código Rust de producción y `unsafe_code = "forbid"`.
-4. **Cero `dangerouslySetInnerHTML`, cero `.toFixed()` en `src/componentes/` y cero hex fuera de `src/estilos/tokens.css`** (enforced por ESLint y `scripts/verificar-ui.mjs`).
-5. **Sin secretos en Git**: nunca commitear `*.key`, `*.pem`, `.env*`, certificados fiscales ni bases de datos reales.
-6. **Documentación sincronizada**: ante cualquier cambio en `src-tauri/src/db/sql/*.sql`, `src-tauri/src/lib.rs` o comandos `#[tauri::command]`, ejecutá `pnpm docs:generar` e incluí los archivos actualizados en el PR.
-7. **Honestidad documental**: distinguir siempre entre pruebas automatizadas/mock y validaciones físicas o externas con credenciales reales.
+2. **Aritmética monetaria exacta**: prohibido usar floats (`f32`/`f64`/decimales JS) para dinero, cantidades o porcentajes. Usar siempre `Centavos`, `Milesimas` y `PuntosBase` con paridad entre `src-tauri/src/core/` y `src/lib/` (`fixtures/vectores_paridad.json`).
+3. **Invariantes Rust**: `unsafe_code = "forbid"`, `missing_docs = "warn"`, y cero `unwrap()`, `expect()`, `panic!`, `dbg_macro` ni `todo!` (en producción y tests, pues `clippy::expect_used` está denegado en `Cargo.toml`). Evitar `let _ =` silencioso sobre errores críticos.
+4. **Concurrencia sin bloqueo**: nunca retener `Mutex<Connection>` durante llamadas HTTPS (`arca/`, `mercadopago/`) ni I/O de red LAN (`escaner/`); usar el patrón leer SQL → red sin lock → persistir SQL en comandos `async` + `spawn_blocking`.
+5. **Higiene frontend y UI**: cero `dangerouslySetInnerHTML`, cero `.toFixed()` en `src/componentes/`, cero popups nativos (`alert`/`confirm`/`prompt`), cero `console.log`/`debug`/`info`, cero `target="_blank"` sin `rel="noopener noreferrer"` y cero colores literales (`#hex`, `rgb/hsl/oklch`) fuera de `src/estilos/tokens.css` (verificado por ESLint y `scripts/verificar-ui.mjs`).
+6. **Taxonomía de auditoría**: usar `modulo.verbo` consistente en nuevas llamadas a `seguridad::registrar_auditoria` (sin registrar jamás secretos, tokens ni PINs).
+7. **Sin secretos en Git**: nunca commitear `*.key`, `*.pem`, `*.pfx`, `*.crt`, `.env*`, certificados fiscales ni bases de datos reales.
+8. **Documentación sincronizada**: ante cualquier cambio en `src-tauri/src/db/sql/*.sql`, `src-tauri/src/lib.rs` o comandos `#[tauri::command]`, ejecutá `pnpm docs:generar` e incluí `docs/ESQUEMA_BD.md` y `docs/COMANDOS_IPC.md` actualizados en el PR.
+9. **Honestidad documental**: distinguir siempre entre pruebas automatizadas/mock y validaciones físicas o externas con credenciales reales.
 
 *(El prototipo histórico Blood se retiró de `main` y se conserva en el tag anotado `archive/blood-prototype`.)*
 
 ---
 
 ## Conventional Commits en español
+
+> `cliff.toml` tiene `filter_unconventional = true`: cualquier commit que no siga este formato será omitido al generar notas de release automáticas con `git-cliff`.
 
 | Prefijo | Cuándo usarlo |
 | --- | --- |
@@ -58,7 +62,10 @@ pnpm audit --audit-level=high
 cargo audit --file src-tauri/Cargo.lock   # si tenés cargo-audit instalado
 ```
 
-`pnpm verificar:todo` ejecuta en secuencia: `typecheck`, `lint` (incluye `scripts/**/*.mjs`), `test` (Vitest), `build`, `docs:verificar`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test`.
+`pnpm verificar:todo` ejecuta: `typecheck`, `lint`, `test` (Vitest), `build`, `docs:verificar`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test`.
+En `.github/workflows/ci.yml` también corren **`pnpm test:coverage`**, **`node scripts/verificar-ui.mjs`**, **`pnpm exec playwright test`** (`axe-core` WCAG 2.2 AA+) y los audits bloqueantes de `pnpm` y `cargo`.
+
+*(Nota sobre `scripts/generar-docs.mjs`: resuelve permisos fijos, `match` dinámicos como `exportar_csv_reporte`, expresiones `OR`, helpers locales `fn exigir_*` y accesos públicos parciales; también reporta claves foráneas sin índice líder y duplicaciones SSOT en `docs/ESQUEMA_BD.md`.)*
 
 ---
 

@@ -56,6 +56,7 @@ import { extraerMensajeError } from "../lib/ipc";
 import { imprimirVentaTicket, obtenerComprobanteVenta } from "../lib/reportes_impresion";
 import { truncarMedio } from "../lib/soporte";
 import { enEntornoTauri } from "../lib/tauri";
+import { requiereIdentificacionConsumidorFinal } from "../lib/validacion";
 import {
   aparcarCarrito,
   confirmarVenta,
@@ -105,6 +106,7 @@ export function PanelPos() {
   const listasActivas = moduloActivo("mod_listas_precios");
   const combosActivos = moduloActivo("mod_combos_promos");
   const balanzaActiva = moduloActivo("mod_balanzas_ean13");
+  const arcaActiva = moduloActivo("mod_arca_fiscal");
   const { puede } = useSesion();
   const puedeDescuento = puede("pos.discount");
   const puedeAltaRapida = puede("catalog.edit");
@@ -575,6 +577,13 @@ export function PanelPos() {
   const excedenteMulti = Math.max(0, -diferenciaMulti);
   const pagoMixtoDescuadrado =
     tramos.length > 1 && (hayTramoInvalido || diferenciaMulti !== 0);
+
+  const clienteSeleccionado = useMemo(
+    () => clientes.find((c) => c.id === clienteId) ?? null,
+    [clientes, clienteId],
+  );
+  const alertaRg5700 =
+    arcaActiva && requiereIdentificacionConsumidorFinal(totalNeto, clienteSeleccionado?.documento);
 
   const abonadoCentavos = useMemo(
     () => (abonadoTexto.trim() ? parsearCentavosEs(abonadoTexto) : null),
@@ -1987,6 +1996,15 @@ export function PanelPos() {
             </div>
             <div className="pos-total-monto">{formatearCentavosEs(totalNeto)}</div>
           </div>
+
+          {alertaRg5700 && (
+            <div className="alerta warn" role="alert" style={{ fontSize: "0.78rem", padding: "6px 8px" }}>
+              <span>
+                Supera $10.000.000 (RG 5700/2025): identificá al cliente con DNI o CUIT antes de
+                emitir factura.
+              </span>
+            </div>
+          )}
 
           <button
             ref={cobrarBtnRef}

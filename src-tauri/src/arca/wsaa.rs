@@ -8,7 +8,6 @@ use cms::builder::{SignedDataBuilder, SignerInfoBuilder};
 use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
 use cms::content_info::ContentInfo;
 use cms::signed_data::{EncapsulatedContentInfo, SignerIdentifier};
-use der::asn1::OctetString;
 use der::{Any, DecodePem, Encode, Tag};
 use pkcs8::DecodePrivateKey;
 use quick_xml::escape::escape;
@@ -78,15 +77,12 @@ pub fn firmar_tra_cms_der(
     };
 
     let signer_key = pkcs1v15::SigningKey::<Sha256>::new(private_key);
-    let content_octet = OctetString::new(tra_xml.as_bytes().to_vec())
-        .map_err(|e| ErrorMostrador::Validacion(format!("No se pudo codificar TRA XML: {e}")))?;
-    let content_der = content_octet
-        .to_der()
-        .map_err(|e| ErrorMostrador::Validacion(format!("No se pudo serializar TRA DER: {e}")))?;
+    // BED-003: pasar los bytes crudos del TRA XML directamente a Any(Tag::OctetString)
+    // para evitar doble encapsulamiento DER (`0x04` anidado) que rechaza WSAA real.
     let content = EncapsulatedContentInfo {
         econtent_type: const_oid::db::rfc5911::ID_DATA,
         econtent: Some(
-            Any::new(Tag::OctetString, content_der)
+            Any::new(Tag::OctetString, tra_xml.as_bytes().to_vec())
                 .map_err(|e| ErrorMostrador::Validacion(format!("Error ASN.1 TRA: {e}")))?,
         ),
     };

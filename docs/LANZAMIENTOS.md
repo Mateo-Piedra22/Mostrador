@@ -27,7 +27,19 @@ https://github.com/Mateo-Piedra22/Mostrador/releases/latest/download/latest.json
 
 ---
 
-## 2. Publicar una nueva versión (`vX.Y.Z`)
+## 2. CI continuo (`.github/workflows/ci.yml`)
+
+En cada `push` y `pull_request` a `main`, `ci.yml` ejecuta **4 jobs paralelos** con Node **`22.22.2`** y acciones pineadas por SHA:
+1. **`frontend`** (`ubuntu-latest`): `pnpm typecheck`, `pnpm lint`, **`pnpm test:coverage`** (Vitest con umbrales V8), `pnpm build`, `pnpm docs:verificar` y `node scripts/verificar-ui.mjs`.
+2. **`e2e`** (`ubuntu-latest`): instala Chromium de Playwright, compila `dist/` y corre `pnpm exec playwright test` (`PW_SCREENSHOT_DIR: test-results`, `axe-core` WCAG 2.2 AA+, responsive 4 viewports, `break-ui`, `@media print`, Fases 12–15).
+3. **`rust`** (`windows-latest`): `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` y `cargo test --locked`.
+4. **`seguridad`** (`ubuntu-latest`): `pnpm audit --audit-level=high` y `cargo audit --file src-tauri/Cargo.lock` (ambos bloqueantes).
+
+*(Además, `.github/workflows/docs-auto.yml` verifica sincronización de `ESQUEMA_BD.md`, `COMANDOS_IPC.md` y versiones cuando cambian SQL, comandos o manifiestos.)*
+
+---
+
+## 3. Publicar una nueva versión (`vX.Y.Z`)
 
 1. Actualizá el número de versión en los **tres** archivos sincronizados:
    - `package.json`
@@ -43,21 +55,29 @@ https://github.com/Mateo-Piedra22/Mostrador/releases/latest/download/latest.json
    pnpm audit --audit-level=high
    cargo audit --file src-tauri/Cargo.lock   # opcional local; obligatorio en CI
    ```
-3. Commiteá y creá el tag anotado con prefijo `v`:
+3. Commiteá (Conventional Commits en español — recordá que `cliff.toml` usa `filter_unconventional = true`) y creá el tag anotado con prefijo `v`:
    ```powershell
    git add -A
-   git commit -m "chore(release): preparar v0.5.0"
-   git tag -a v0.5.0 -m "Mostrador v0.5.0"
+   git commit -m "chore(release): preparar v0.6.0"
+   git tag -a v0.6.0 -m "Mostrador v0.6.0"
    git push origin main --tags
    ```
-4. El workflow `release.yml` (actions pineadas por SHA en Node 24, `permissions: contents: read` por defecto) ejecuta:
-   - **Job `verificar` obligatorio**: `typecheck`, `lint`, `test`, `build`, `docs:verificar`, `pnpm audit --audit-level=high` (bloqueante), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked` y `cargo audit --file src-tauri/Cargo.lock` (bloqueante).
-   - Validación de coincidencia `tag == v<version>` en `package.json`, `Cargo.toml` y `tauri.conf.json`.
-   - **Job `publicar`** (`contents: write` aislado): notas en español con `git-cliff` (`cliff.toml` con URLs absolutas a GitHub), compilación Windows NSIS firmada con minisign, publicación del Release (o borrador si se dispara vía `workflow_dispatch` con `es_borrador: true`) y subida de `latest.json` + **`SHA256SUMS.txt`**.
+4. El workflow **`release.yml`** (actions pineadas por SHA, Node **`22.22.2`**, `permissions: contents: read` por defecto) ejecuta **3 jobs paralelos de verificación** antes de compilar:
+   - **`verificar-frontend`** (`ubuntu-latest`): `typecheck`, `lint`, `test`, `build` y `docs:verificar`.
+   - **`verificar-rust`** (`windows-latest`): `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` y `cargo test --locked`.
+   - **`verificar-seguridad`** (`ubuntu-latest`): `pnpm audit --audit-level=high` y `cargo audit --file src-tauri/Cargo.lock` (bloqueantes).
+5. Si los 3 aprueban, corre el job **`publicar`** (`windows-latest`, `permissions: contents: write` aislado):
+   - Valida sincronización exacta entre `tag` (`vX.Y.Z`) y la versión de `package.json`, `Cargo.toml` y `tauri.conf.json`.
+   - Genera notas de versión en español con `git-cliff` (`cliff.toml`).
+   - Compila el instalador Windows NSIS y artefactos del actualizador (`tauri-action`, firmado con minisign).
+   - En `push` de tag publica directamente para mantener vigente `latest.json`; en ejecución manual (`workflow_dispatch`) respeta `es_borrador` (por defecto `true`).
+   - Calcula y sube **`SHA256SUMS.txt`** de los `.exe` y `.sig` generados.
+
+*(Mejora pendiente para `release.yml`: sumar `verificar-ui.mjs` y `playwright test` también en pre-release y fijar `$ErrorActionPreference = 'Stop'` en pasos `pwsh`, `BED-092`.)*
 
 ---
 
-## 3. Verificación post-release
+## 4. Verificación post-release
 
 Comprobá que el endpoint del actualizador responda correctamente:
 ```powershell
@@ -67,15 +87,16 @@ Invoke-RestMethod "https://github.com/Mateo-Piedra22/Mostrador/releases/latest/d
 En cualquier instalación de **Mostrador**, al pulsar **Buscar actualizaciones** en el menú de usuario:
 1. Consulta `latest.json` y detecta si hay una versión superior.
 2. Verifica la firma criptográfica minisign antes de instalar.
-3. Ejecuta un **checkpoint limpio de SQLite WAL** y reinicia la aplicación sin perder datos.
+3. Crea un respaldo previo **`pre_update_*`**, ejecuta un **checkpoint limpio de SQLite WAL** y reinicia la aplicación sin perder datos. *(Rotación separada de `pre_update_*` / `pre_restore_*` planificada en `BED-070`.)*
 
 ---
 
-## 4. Pruebas externas previas a `v1.0.0` (fuera de CI)
+## 5. Pruebas externas y físicas previas a `v1.0.0` (fuera de CI)
 
-Antes de etiquetar una versión `v1.0.0` para uso comercial masivo, completá manualmente:
-1. Emisión real de Factura A/B/C + NC en **Homologación ARCA** con certificado propio y escaneo del QR `arca.gob.ar`.
+Antes de etiquetar `v1.0.0` para uso comercial masivo, completá manualmente:
+1. Emisión real de Factura A/B/C + NC (con IVA 21% y 10,5%) en **Homologación ARCA** con certificado propio y escaneo del QR `arca.gob.ar`.
 2. Cobro real en **sandbox de Mercado Pago** (QR dinámico y Point) y cancelación.
 3. Pago mínimo real con billetera digital sobre un QR **Transferencias 3.0** (`ar.com.coelsa`).
 4. Prueba física en **impresora térmica USB Windows** (`winspool.drv` `58 mm`/`80 mm`) y apertura de cajón `ESC p`.
-5. Activación de Ruleset / Branch Protection en `main` y `dependabot_security_updates` en GitHub.
+5. Prueba física con **pistola scanner USB/BT** (layout US sobre Windows `es-AR` y códigos GS1-128) y **celulares reales iOS/Android** sobre Vía A (`48731`) y Vía B (`48732`).
+6. Activación de Ruleset / Branch Protection en `main` y `dependabot_security_updates` en GitHub.

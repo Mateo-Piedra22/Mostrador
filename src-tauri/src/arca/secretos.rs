@@ -36,15 +36,20 @@ fn ruta_secreto(dir_datos: &Path, clave: &str) -> Result<PathBuf, ErrorMostrador
 #[cfg(all(target_os = "windows", not(test)))]
 fn dpapi_transformar(datos: &[u8], proteger: bool) -> Result<Vec<u8>, ErrorMostrador> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use std::io::{Read, Write};
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const TIMEOUT_DPAPI: Duration = Duration::from_secs(10);
 
     let entrada_b64 = B64.encode(datos);
+    // BED-009: transmitir payload por stdin (no por variable de entorno ni args CLI) y aplicar timeout.
     let script = if proteger {
         r#"
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
-$raw = [Convert]::FromBase64String($env:MOSTRADOR_SECRET_B64)
+$raw = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())
 $enc = [System.Security.Cryptography.ProtectedData]::Protect($raw, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
 [Console]::Out.Write([Convert]::ToBase64String($enc))
 "#
@@ -52,13 +57,13 @@ $enc = [System.Security.Cryptography.ProtectedData]::Protect($raw, $null, [Syste
         r#"
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
-$enc = [Convert]::FromBase64String($env:MOSTRADOR_SECRET_B64)
+$enc = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())
 $raw = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
 [Console]::Out.Write([Convert]::ToBase64String($raw))
 "#
     };
 
-    let output = std::process::Command::new("powershell.exe")
+    let mut child = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -67,25 +72,64 @@ $raw = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [Sys
             "-Command",
             script,
         ])
-        .env("MOSTRADOR_SECRET_B64", entrada_b64)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .map_err(|e| ErrorMostrador::Io(format!("No se pudo invocar DPAPI de Windows: {e}")))?;
 
-    if !output.status.success() {
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(entrada_b64.as_bytes())
+            .map_err(|e| ErrorMostrador::Io(format!("No se pudo enviar datos a DPAPI: {e}")))?;
+    }
+
+    let inicio = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if inicio.elapsed() >= TIMEOUT_DPAPI {
+                    if let Err(err) = child.kill() {
+                        eprintln!("No se pudo terminar proceso DPAPI tras timeout: {err}");
+                    }
+                    if let Err(err) = child.wait() {
+                        eprintln!("Error esperando cierre DPAPI: {err}");
+                    }
+                    return Err(ErrorMostrador::Io(
+                        "La operación DPAPI de Windows superó el tiempo máximo (10 s).".to_string(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                return Err(ErrorMostrador::Io(format!(
+                    "Error esperando respuesta de DPAPI: {e}"
+                )));
+            }
+        }
+    };
+
+    if !status.success() {
         return Err(ErrorMostrador::Io(
             "Error al cifrar o descifrar credenciales protegidas con DPAPI.".to_string(),
         ));
     }
-    let out_b64 = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let mut out_raw = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        stdout
+            .read_to_end(&mut out_raw)
+            .map_err(|e| ErrorMostrador::Io(format!("Error leyendo salida DPAPI: {e}")))?;
+    }
+    let out_b64 = String::from_utf8_lossy(&out_raw).trim().to_string();
     B64.decode(out_b64)
         .map_err(|_| ErrorMostrador::Io("Respuesta DPAPI inválida.".to_string()))
 }
 
-#[cfg(any(not(target_os = "windows"), test))]
+#[cfg(test)]
 fn dpapi_transformar(datos: &[u8], proteger: bool) -> Result<Vec<u8>, ErrorMostrador> {
-    // En pruebas unitarias y entornos Unix sin DPAPI usamos un prefijo de sobre aislado;
-    // en Windows de producción siempre se utiliza ProtectedData CurrentUser real.
+    // Exclusivo de pruebas unitarias: jamás se compila en binarios de producción (BED-008).
     const MARCA: &[u8] = b"MST_LOCAL_V1:";
     if proteger {
         let mut out = Vec::with_capacity(MARCA.len() + datos.len());
@@ -99,6 +143,15 @@ fn dpapi_transformar(datos: &[u8], proteger: bool) -> Result<Vec<u8>, ErrorMostr
             "Formato de secreto local no reconocido.".to_string(),
         ))
     }
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn dpapi_transformar(_datos: &[u8], _proteger: bool) -> Result<Vec<u8>, ErrorMostrador> {
+    // BED-008: prohibir almacenamiento de secretos en texto plano fuera de Windows.
+    Err(ErrorMostrador::Validacion(
+        "El resguardo cifrado de credenciales requiere Windows DPAPI (no se guardan secretos en texto plano en este sistema operativo)."
+            .to_string(),
+    ))
 }
 
 /// Guarda un secreto UTF-8 cifrado en `<dir_datos>/secretos/<clave>.dpapi` (permisos `0600` en Unix).

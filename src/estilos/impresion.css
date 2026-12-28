@@ -272,6 +272,15 @@
   font-weight: 700;
 }
 
+.comp-transparencia .comp-total-fila {
+  gap: 6px;
+  align-items: baseline;
+}
+
+.comp-transparencia .comp-total-fila .mono {
+  flex-shrink: 0;
+}
+
 .comp-pie {
   break-inside: avoid;
   page-break-inside: avoid;

@@ -1,7 +1,8 @@
 import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ComprobanteImprimible,
+  imprimirConModo,
   type AnchoComprobante,
   type DatosComprobante,
   type ItemComprobante,
@@ -86,50 +87,54 @@ describe("ComprobanteImprimible (RG 1415, RG 5614, Ticket de cambio y A4 multip�
     },
   );
 
-  it("Factura B fiscal incluye bloque RG 5614 (Ley 27.743), CAE, Vto. CAE y QR SVG oficial", () => {
-    const { container } = render(
-      <ComprobanteImprimible
-        ancho="80mm"
-        datos={crearComprobanteBase({
-          iva_contenido_centavos: 21_000,
-          fiscal: {
-            letra: "B",
-            codigo_arca: "006",
-            punto_venta: 4,
-            numero: 321,
-            cae: "75123456789012",
-            vto_cae: "07/01/2027",
-            qr_url: "https://www.arca.gob.ar/fe/qr/?p=TEST",
-            qr_geometria: {
-              size: 21,
-              rects: [
-                { x: 0, y: 0, w: 7, h: 7 },
-                { x: 14, y: 0, w: 7, h: 7 },
-                { x: 0, y: 14, w: 7, h: 7 },
-              ],
+  it.each<AnchoComprobante>(["58mm", "80mm", "a4"])(
+    "Factura B fiscal en %s incluye bloque RG 5614 (Ley 27.743), CAE, Vto. CAE y QR SVG oficial",
+    (ancho) => {
+      const { container } = render(
+        <ComprobanteImprimible
+          ancho={ancho}
+          datos={crearComprobanteBase({
+            iva_contenido_centavos: 21_000,
+            fiscal: {
+              letra: "B",
+              codigo_arca: "006",
+              punto_venta: 4,
+              numero: 321,
+              cae: "75123456789012",
+              vto_cae: "07/01/2027",
+              qr_url: "https://www.arca.gob.ar/fe/qr/?p=TEST",
+              qr_geometria: {
+                size: 21,
+                rects: [
+                  { x: 0, y: 0, w: 7, h: 7 },
+                  { x: 14, y: 0, w: 7, h: 7 },
+                  { x: 0, y: 14, w: 7, h: 7 },
+                ],
+              },
+              condicion_iva_receptor_id: 5,
+              condicion_iva_receptor_etiqueta: "Consumidor Final",
+              otros_impuestos_indirectos_centavos: 1_500,
             },
-            condicion_iva_receptor_id: 5,
-            condicion_iva_receptor_etiqueta: "Consumidor Final",
-            otros_impuestos_indirectos_centavos: 0,
-          },
-        })}
-      />,
-    );
+          })}
+        />,
+      );
 
-    const texto = container.textContent ?? "";
-    expect(texto).not.toContain("DOCUMENTO NO VÁLIDO COMO FACTURA");
-    expect(texto).toContain("Régimen de Transparencia Fiscal al Consumidor (Ley 27.743)");
-    expect(texto).toContain("IVA Contenido");
-    expect(texto).toContain("Otros Impuestos Nacionales Indirectos");
-    expect(texto).toContain("$210,00");
-    expect(texto).toContain("COD. 006");
-    expect(texto).toContain("00004-00000321");
-    expect(texto).toContain("CAE:");
-    expect(texto).toContain("75123456789012");
-    expect(texto).toContain("Vto. CAE:");
-    expect(texto).toContain("07/01/2027");
-    expect(screen.getByRole("img", { name: /Código QR fiscal ARCA/i })).toBeInTheDocument();
-  });
+      const texto = container.textContent ?? "";
+      expect(texto).not.toContain("DOCUMENTO NO VÁLIDO COMO FACTURA");
+      expect(texto).toContain("Régimen de Transparencia Fiscal al Consumidor (Ley 27.743)");
+      expect(texto).toContain("IVA Contenido");
+      expect(texto).toContain("Otros Impuestos Nacionales Indirectos");
+      expect(texto).toContain("$210,00");
+      expect(texto).toContain("$15,00");
+      expect(texto).toContain("COD. 006");
+      expect(texto).toContain("00004-00000321");
+      expect(texto).toContain("CAE:");
+      expect(texto).toContain("75123456789012");
+      expect(texto).toContain("Vto. CAE:");
+      expect(texto).toContain("07/01/2027");
+      expect(screen.getByRole("img", { name: /Código QR fiscal ARCA/i })).toBeInTheDocument();
+    },
+  );
 
   it("Factura fiscal sin qr_geometria muestra aviso honesto y jamás inventa QR falso", () => {
     render(
@@ -254,5 +259,63 @@ describe("ComprobanteImprimible (RG 1415, RG 5614, Ticket de cambio y A4 multip�
     const totales = screen.getByRole("region", { name: /Totales y medios de pago/i });
     expect(within(totales).getAllByText("$12.000,00").length).toBeGreaterThanOrEqual(1);
     expect(within(totales).getByText("TOTAL")).toBeInTheDocument();
+  });
+
+  it("Reporte Z renderiza totales por medio con cantidad real y null sin fabricar valores", () => {
+    const { container } = render(
+      <ComprobanteImprimible
+        ancho="80mm"
+        datos={crearComprobanteBase({
+          modo: "reporte_z",
+          items: [],
+          reporte_z: {
+            turno_id: 14,
+            abierto_en: "28/12/2026 08:00",
+            cerrado_en: "28/12/2026 16:00",
+            cajero: "Mateo",
+            cantidad_ventas: 5,
+            fondo_inicial_centavos: 50_000,
+            ventas_efectivo_centavos: 120_000,
+            ingresos_centavos: 0,
+            cobros_fiado_centavos: 0,
+            egresos_centavos: 10_000,
+            devoluciones_efectivo_centavos: null,
+            efectivo_esperado_centavos: 160_000,
+            efectivo_contado_centavos: 159_500,
+            diferencia_centavos: -500,
+            por_medio: [
+              { nombre: "Efectivo", cantidad: 4, total_centavos: 120_000 },
+              { nombre: "Transferencia", cantidad: null, total_centavos: 50_000 },
+            ],
+          },
+        })}
+      />,
+    );
+
+    const texto = container.textContent ?? "";
+    expect(texto).toContain("REPORTE Z");
+    expect(texto).toContain("Efectivo (4)");
+    expect(texto).toContain("Transferencia");
+    expect(texto).not.toContain("Transferencia (");
+    expect(texto).toContain("—");
+  });
+
+  it("imprimirConModo configura data-print-mode, llama window.print y lo restaura al finalizar", () => {
+    const modosEnPrint: Array<string | undefined> = [];
+    document.documentElement.dataset.printMode = "previo";
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {
+      modosEnPrint.push(document.documentElement.dataset.printMode);
+    });
+
+    imprimirConModo("ticket-80");
+    window.dispatchEvent(new Event("afterprint"));
+    expect(document.documentElement.dataset.printMode).toBe("previo");
+
+    delete document.documentElement.dataset.printMode;
+    imprimirConModo("comprobante-a4");
+    window.dispatchEvent(new Event("afterprint"));
+    expect(document.documentElement.dataset.printMode).toBeUndefined();
+    expect(modosEnPrint).toEqual(["ticket-80", "comprobante-a4"]);
+    printSpy.mockRestore();
   });
 });

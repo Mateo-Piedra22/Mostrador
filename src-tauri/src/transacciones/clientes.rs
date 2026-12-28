@@ -427,19 +427,23 @@ pub fn registrar_pago_cliente(
     let mov_id = tx.last_insert_rowid();
 
     if medio.impacta_caja_fisica {
-        if let Some(tid) = caja::obtener_turno_activo_id(&tx)? {
-            tx.execute(
-                "INSERT INTO movimientos_caja (turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, referencia_id, anulado)
-                 VALUES (?1, ?2, 'cobro_fiado', ?3, ?4, 'cliente_movimiento', ?5, 0)",
-                params![
-                    tid,
-                    ahora,
-                    format!("Cobro cta. cte.: {}", cli.nombre),
-                    entrada.monto_centavos,
-                    mov_id
-                ],
-            )?;
-        }
+        // BED-011: exigir turno abierto si el cobro ingresa efectivo físico al cajón.
+        let tid = caja::obtener_turno_activo_id(&tx)?.ok_or_else(|| {
+            ErrorMostrador::Validacion(
+                "Abrí un turno de caja antes de registrar un cobro en efectivo.".to_string(),
+            )
+        })?;
+        tx.execute(
+            "INSERT INTO movimientos_caja (turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, referencia_id, anulado)
+             VALUES (?1, ?2, 'cobro_fiado', ?3, ?4, 'cliente_movimiento', ?5, 0)",
+            params![
+                tid,
+                ahora,
+                format!("Cobro cta. cte.: {}", cli.nombre),
+                entrada.monto_centavos,
+                mov_id
+            ],
+        )?;
     }
 
     seguridad::registrar_auditoria(
@@ -529,7 +533,14 @@ pub fn anular_pago_cliente(
                 "UPDATE movimientos_caja SET anulado = 1 WHERE id = ?1",
                 [mc_id],
             )?;
-        } else if let Some(turno_actual) = caja::obtener_turno_activo_id(&tx)? {
+        } else {
+            // BED-011: no omitir silenciosamente la reversión en caja física si el turno cerró.
+            let turno_actual = caja::obtener_turno_activo_id(&tx)?.ok_or_else(|| {
+                ErrorMostrador::Validacion(
+                    "Abrí un turno de caja antes de anular un cobro en efectivo de un turno cerrado."
+                        .to_string(),
+                )
+            })?;
             tx.execute(
                 "INSERT INTO movimientos_caja (turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, referencia_id, anulado)
                  VALUES (?1, ?2, 'anulacion', ?3, ?4, 'anulacion_cobro', ?5, 0)",

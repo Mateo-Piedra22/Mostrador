@@ -77,6 +77,7 @@ export interface ComprobanteVentaDto {
     iva_centavos: number;
   }>;
   iva_total_centavos: number;
+  otros_impuestos_indirectos_centavos?: number | undefined;
   total_centavos: number;
   pagos: Array<{
     medio_pago_nombre: string;

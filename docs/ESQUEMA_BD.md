@@ -2,13 +2,13 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Tablas totales**: 54
-- **Columnas totales (incluye `ALTER TABLE`)**: 516
-- **Constraints de tabla / FTS5**: 60
-- **Claves foráneas declaradas**: 57 (**38 sin índice líder**)
-- **Índices explícitos**: 27 (0 `UNIQUE`)
+- **Tablas totales**: 55
+- **Columnas totales (incluye `ALTER TABLE`)**: 521
+- **Constraints de tabla / FTS5**: 63
+- **Claves foráneas declaradas**: 60 (**0 sin índice líder**)
+- **Índices explícitos**: 68 (0 `UNIQUE`)
 - **Triggers**: 3
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`, `009_escaner_movil.sql`
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`, `009_escaner_movil.sql`, `010_indices_y_integridad.sql`
 
 ## Tablas
 
@@ -260,6 +260,11 @@
 - Columnas (11): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `idempotency_key` (TEXT) — `NOT NULL UNIQUE`; `codigo` (TEXT) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL DEFAULT ''`; `nombre_producto` (TEXT) — `NOT NULL DEFAULT ''`; `cantidad_milli` (INTEGER) — `NOT NULL CHECK (cantidad_milli > 0)`; `dispositivo_nombre` (TEXT) — `NOT NULL DEFAULT ''`; `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'aplicado', 'descartado'))`; `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`
 - Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
+### `venta_item_lotes`
+- Origen: `010_indices_y_integridad.sql`
+- Columnas (5): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER) — `NOT NULL`; `lote_id` (INTEGER) — `NOT NULL`; `cantidad_milli` (INTEGER) — `NOT NULL CHECK (cantidad_milli > 0)`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (lote_id) REFERENCES producto_lotes(id) ON DELETE CASCADE`
+
 ## Índices
 
 | Índice | Tipo | Tabla | Columnas | Migración |
@@ -291,51 +296,51 @@
 | `idx_cola_arca_reintento` | INDEX | `cola_arca` | `estado, proximo_reintento_en` | `008_arca_y_mercadopago_real.sql` |
 | `idx_conteos_moviles_estado_id` | INDEX | `conteos_moviles` | `estado, id DESC` | `009_escaner_movil.sql` |
 | `idx_conteos_moviles_producto_id` | INDEX | `conteos_moviles` | `producto_id` | `009_escaner_movil.sql` |
+| `idx_usuarios_rol_id` | INDEX | `usuarios` | `rol_id` | `010_indices_y_integridad.sql` |
+| `idx_productos_unidad_id` | INDEX | `productos` | `unidad_id` | `010_indices_y_integridad.sql` |
+| `idx_productos_alicuota_iva_id` | INDEX | `productos` | `alicuota_iva_id` | `010_indices_y_integridad.sql` |
+| `idx_producto_precios_lista_lista_id` | INDEX | `producto_precios_lista` | `lista_id` | `010_indices_y_integridad.sql` |
+| `idx_producto_variantes_producto_id` | INDEX | `producto_variantes` | `producto_id` | `010_indices_y_integridad.sql` |
+| `idx_producto_lotes_producto_id` | INDEX | `producto_lotes` | `producto_id` | `010_indices_y_integridad.sql` |
+| `idx_combo_componentes_comp_prod_id` | INDEX | `combo_componentes` | `componente_producto_id` | `010_indices_y_integridad.sql` |
+| `idx_clientes_lista_precio_id` | INDEX | `clientes` | `lista_precio_id` | `010_indices_y_integridad.sql` |
+| `idx_turnos_caja_caja_id` | INDEX | `turnos_caja` | `caja_id` | `010_indices_y_integridad.sql` |
+| `idx_turnos_caja_usuario_id` | INDEX | `turnos_caja` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_ventas_usuario_id` | INDEX | `ventas` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_ventas_lista_precio_id` | INDEX | `ventas` | `lista_precio_id` | `010_indices_y_integridad.sql` |
+| `idx_venta_items_producto_id` | INDEX | `venta_items` | `producto_id` | `010_indices_y_integridad.sql` |
+| `idx_devoluciones_usuario_id` | INDEX | `devoluciones` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_devoluciones_cliente_id` | INDEX | `devoluciones` | `cliente_id` | `010_indices_y_integridad.sql` |
+| `idx_devolucion_items_devolucion_id` | INDEX | `devolucion_items` | `devolucion_id` | `010_indices_y_integridad.sql` |
+| `idx_devolucion_items_venta_item_id` | INDEX | `devolucion_items` | `venta_item_id` | `010_indices_y_integridad.sql` |
+| `idx_devolucion_items_producto_id` | INDEX | `devolucion_items` | `producto_id` | `010_indices_y_integridad.sql` |
+| `idx_presupuestos_cliente_id` | INDEX | `presupuestos` | `cliente_id` | `010_indices_y_integridad.sql` |
+| `idx_presupuestos_venta_id_conv` | INDEX | `presupuestos` | `venta_id_convertida` | `010_indices_y_integridad.sql` |
+| `idx_presupuesto_items_presupuesto_id` | INDEX | `presupuesto_items` | `presupuesto_id` | `010_indices_y_integridad.sql` |
+| `idx_presupuesto_items_producto_id` | INDEX | `presupuesto_items` | `producto_id` | `010_indices_y_integridad.sql` |
+| `idx_compras_proveedor_id` | INDEX | `compras` | `proveedor_id` | `010_indices_y_integridad.sql` |
+| `idx_compra_items_compra_id` | INDEX | `compra_items` | `compra_id` | `010_indices_y_integridad.sql` |
+| `idx_compra_items_producto_id` | INDEX | `compra_items` | `producto_id` | `010_indices_y_integridad.sql` |
+| `idx_proveedor_movimientos_prov_id` | INDEX | `proveedor_movimientos` | `proveedor_id` | `010_indices_y_integridad.sql` |
+| `idx_movimientos_stock_usuario_id` | INDEX | `movimientos_stock` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_cola_arca_venta_id` | INDEX | `cola_arca` | `venta_id` | `010_indices_y_integridad.sql` |
+| `idx_cola_arca_devolucion_id` | INDEX | `cola_arca` | `devolucion_id` | `010_indices_y_integridad.sql` |
+| `idx_auditoria_usuario_id` | INDEX | `auditoria` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_historial_precios_usuario_id` | INDEX | `historial_precios` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_autorizaciones_sup_cajero_id` | INDEX | `autorizaciones_supervisor` | `cajero_usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_autorizaciones_sup_supervisor_id` | INDEX | `autorizaciones_supervisor` | `supervisor_usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_compras_usuario_id` | INDEX | `compras` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_venta_items_variante_id` | INDEX | `venta_items` | `variante_id` | `010_indices_y_integridad.sql` |
+| `idx_producto_series_variante_id` | INDEX | `producto_series` | `variante_id` | `010_indices_y_integridad.sql` |
+| `idx_producto_series_venta_id` | INDEX | `producto_series` | `venta_id` | `010_indices_y_integridad.sql` |
+| `idx_cobros_digitales_venta_id` | INDEX | `cobros_digitales` | `venta_id` | `010_indices_y_integridad.sql` |
+| `idx_venta_item_lotes_venta_id` | INDEX | `venta_item_lotes` | `venta_id` | `010_indices_y_integridad.sql` |
+| `idx_venta_item_lotes_producto_id` | INDEX | `venta_item_lotes` | `producto_id` | `010_indices_y_integridad.sql` |
+| `idx_venta_item_lotes_lote_id` | INDEX | `venta_item_lotes` | `lote_id` | `010_indices_y_integridad.sql` |
 
 ## Claves foráneas sin índice líder
 
-> Detectadas automáticamente contra el DDL actual (38 de 57 FKs). Evaluar índices en migración de rendimiento (`BED-025`).
-
-| Tabla | Columna(s) FK | Referencia | Migración |
-| --- | --- | --- | --- |
-| `usuarios` | `rol_id` | `roles(id)` | `001_esquema_inicial.sql` |
-| `productos` | `unidad_id` | `unidades_medida(id)` | `001_esquema_inicial.sql` |
-| `productos` | `alicuota_iva_id` | `alicuotas_iva(id)` | `001_esquema_inicial.sql` |
-| `producto_precios_lista` | `lista_id` | `listas_precios(id)` | `001_esquema_inicial.sql` |
-| `producto_variantes` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
-| `producto_lotes` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
-| `combo_componentes` | `componente_producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
-| `clientes` | `lista_precio_id` | `listas_precios(id)` | `001_esquema_inicial.sql` |
-| `turnos_caja` | `caja_id` | `cajas(id)` | `001_esquema_inicial.sql` |
-| `turnos_caja` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
-| `ventas` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
-| `ventas` | `lista_precio_id` | `listas_precios(id)` | `001_esquema_inicial.sql` |
-| `venta_items` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
-| `devoluciones` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
-| `devoluciones` | `cliente_id` | `clientes(id)` | `001_esquema_inicial.sql` |
-| `devolucion_items` | `devolucion_id` | `devoluciones(id)` | `001_esquema_inicial.sql` |
-| `devolucion_items` | `venta_item_id` | `venta_items(id)` | `001_esquema_inicial.sql` |
-| `devolucion_items` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
-| `presupuestos` | `cliente_id` | `clientes(id)` | `001_esquema_inicial.sql` |
-| `presupuestos` | `venta_id_convertida` | `ventas(id)` | `001_esquema_inicial.sql` |
-| `presupuesto_items` | `presupuesto_id` | `presupuestos(id)` | `001_esquema_inicial.sql` |
-| `presupuesto_items` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
-| `compras` | `proveedor_id` | `proveedores(id)` | `001_esquema_inicial.sql` |
-| `compra_items` | `compra_id` | `compras(id)` | `001_esquema_inicial.sql` |
-| `compra_items` | `producto_id` | `productos(id)` | `001_esquema_inicial.sql` |
-| `proveedor_movimientos` | `proveedor_id` | `proveedores(id)` | `001_esquema_inicial.sql` |
-| `movimientos_stock` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
-| `cola_arca` | `venta_id` | `ventas(id)` | `001_esquema_inicial.sql` |
-| `cola_arca` | `devolucion_id` | `devoluciones(id)` | `001_esquema_inicial.sql` |
-| `auditoria` | `usuario_id` | `usuarios(id)` | `001_esquema_inicial.sql` |
-| `historial_precios` | `usuario_id` | `usuarios(id)` | `003_catalogo_precios_historial.sql` |
-| `autorizaciones_supervisor` | `cajero_usuario_id` | `usuarios(id)` | `006_integridad_y_ley25326.sql` |
-| `autorizaciones_supervisor` | `supervisor_usuario_id` | `usuarios(id)` | `006_integridad_y_ley25326.sql` |
-| `compras` | `usuario_id` | `usuarios(id)` | `006_integridad_y_ley25326.sql` |
-| `venta_items` | `variante_id` | `producto_variantes(id)` | `006_integridad_y_ley25326.sql` |
-| `producto_series` | `variante_id` | `producto_variantes(id)` | `007_perfil_imagenes_sku_series.sql` |
-| `producto_series` | `venta_id` | `ventas(id)` | `007_perfil_imagenes_sku_series.sql` |
-| `cobros_digitales` | `venta_id` | `ventas(id)` | `008_arca_y_mercadopago_real.sql` |
+Todas las claves foráneas declaradas cuentan con un índice líder (`PRIMARY KEY`, `UNIQUE` o `CREATE INDEX`).
 
 ## Duplicaciones de configuración conocidas (estado SSOT)
 

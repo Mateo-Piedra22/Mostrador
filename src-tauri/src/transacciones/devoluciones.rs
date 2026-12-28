@@ -402,6 +402,64 @@ pub fn registrar_devolucion(
                             )?;
                         }
                     } else if ctrl != 0 {
+                        // BED-012: reponer lotes FEFO exactos descontados en la venta original.
+                        let mut rest_l = l.qty_milli;
+                        let mut stmt_vil = tx.prepare(
+                            "SELECT id, lote_id, cantidad_milli FROM venta_item_lotes
+                             WHERE venta_id = ?1 AND producto_id = ?2
+                             ORDER BY id DESC",
+                        )?;
+                        let lotes_v = stmt_vil
+                            .query_map(params![entrada.venta_id, pid], |r| {
+                                Ok((
+                                    r.get::<_, i64>(0)?,
+                                    r.get::<_, i64>(1)?,
+                                    r.get::<_, i64>(2)?,
+                                ))
+                            })?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        drop(stmt_vil);
+                        for (vil_id, lid, lqty) in lotes_v {
+                            if rest_l <= 0 {
+                                break;
+                            }
+                            let dev_l = rest_l.min(lqty);
+                            tx.execute(
+                                "UPDATE producto_lotes SET cantidad_milli = cantidad_milli + ?1 WHERE id = ?2",
+                                params![dev_l, lid],
+                            )?;
+                            if dev_l >= lqty {
+                                tx.execute("DELETE FROM venta_item_lotes WHERE id = ?1", [vil_id])?;
+                            } else {
+                                tx.execute(
+                                    "UPDATE venta_item_lotes SET cantidad_milli = cantidad_milli - ?1 WHERE id = ?2",
+                                    params![dev_l, vil_id],
+                                )?;
+                            }
+                            rest_l -= dev_l;
+                        }
+                        // BED-012: liberar hasta (qty / 1000) series vendidas asociadas.
+                        let cant_series = l.qty_milli / 1000;
+                        if cant_series > 0 {
+                            let mut stmt_sr = tx.prepare(
+                                "SELECT id FROM producto_series
+                                 WHERE venta_id = ?1 AND producto_id = ?2 AND estado = 'vendida'
+                                 ORDER BY id DESC LIMIT ?3",
+                            )?;
+                            let series_rep = stmt_sr
+                                .query_map(params![entrada.venta_id, pid, cant_series], |r| {
+                                    r.get::<_, i64>(0)
+                                })?
+                                .collect::<Result<Vec<_>, _>>()?;
+                            drop(stmt_sr);
+                            for sid in series_rep {
+                                tx.execute(
+                                    "UPDATE producto_series SET estado = 'disponible', venta_id = NULL WHERE id = ?1",
+                                    [sid],
+                                )?;
+                            }
+                        }
+
                         let nuevo = stk.saturating_add(l.qty_milli);
                         tx.execute(
                             "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
@@ -472,8 +530,11 @@ pub fn registrar_devolucion(
     // Nota de crédito automática en cola outbox ARCA si la venta original está fiscalizada (BE-18: no silenciar error)
     let cfg_arca = crate::arca::wsfe::obtener_config_arca(&tx)?;
     if cfg_arca.habilitado && cfg_arca.emitir_nc_automatica {
+        // BED-014: solo encolar NC si la venta original tiene factura efectivamente emitida con CAE.
         let tiene_factura: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM cola_arca WHERE venta_id = ?1 AND devolucion_id IS NULL",
+            "SELECT COUNT(*) FROM cola_arca
+             WHERE venta_id = ?1 AND devolucion_id IS NULL
+               AND estado = 'emitido' AND TRIM(cae) <> ''",
             [entrada.venta_id],
             |r| r.get(0),
         )?;
