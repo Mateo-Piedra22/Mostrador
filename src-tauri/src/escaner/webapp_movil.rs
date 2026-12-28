@@ -16,6 +16,8 @@ pub const HTML_VIA_A: &str = r#"<!doctype html>
       <span id="badge-modo" class="badge">Conectando…</span>
     </header>
 
+    <div id="banner-aviso" class="banner oculto" role="alert"></div>
+
     <section id="vista-espera" class="tarjeta">
       <h1 class="titulo">Emparejamiento seguro</h1>
       <p id="estado-msg" class="texto-sec">Validando enlace del escritorio…</p>
@@ -39,6 +41,10 @@ pub const HTML_VIA_A: &str = r#"<!doctype html>
           Sacar foto (QR / código)
           <input id="input-foto" class="oculto-file" type="file" accept="image/*" capture="environment" />
         </label>
+      </div>
+      <div id="wrap-cantidad-conteo" class="campo-cantidad oculto">
+        <label class="campo" for="input-cantidad">Cantidad contada (permite 0)</label>
+        <input id="input-cantidad" class="input" type="text" inputmode="decimal" value="1" placeholder="1" />
       </div>
       <div class="manual">
         <input id="input-manual" class="input" type="text" placeholder="O escribir SKU / código" />
@@ -76,6 +82,8 @@ pub const HTML_VIA_B: &str = r#"<!doctype html>
       <span id="badge-modo" class="badge">Modo foto</span>
     </header>
 
+    <div id="banner-aviso" class="banner oculto" role="alert"></div>
+
     <section id="vista-espera" class="tarjeta">
       <h1 class="titulo">Emparejamiento rápido</h1>
       <p id="estado-msg" class="texto-sec">No requiere instalar certificados.</p>
@@ -94,6 +102,10 @@ pub const HTML_VIA_B: &str = r#"<!doctype html>
         Capturar código con cámara
         <input id="input-foto" class="oculto-file" type="file" accept="image/*" capture="environment" />
       </label>
+      <div id="wrap-cantidad-conteo" class="campo-cantidad oculto">
+        <label class="campo" for="input-cantidad">Cantidad contada (permite 0)</label>
+        <input id="input-cantidad" class="input" type="text" inputmode="decimal" value="1" placeholder="1" />
+      </div>
       <div class="manual">
         <input id="input-manual" class="input" type="text" placeholder="O escribir SKU / código" />
         <button id="btn-manual" class="btn btn-sec" type="button">Enviar</button>
@@ -139,6 +151,7 @@ body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;bac
 .texto-sec,.ayuda{margin:0;color:var(--muted);font-size:.9rem;line-height:1.4}
 .ayuda{font-size:.82rem}
 .campo{font-size:.85rem;color:var(--muted)}
+.campo-cantidad{display:flex;flex-direction:column;gap:4px}
 .input{width:100%;min-height:48px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:1rem}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);font-size:.95rem;font-weight:600;cursor:pointer;text-decoration:none;text-align:center}
 .btn-primario{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
@@ -156,6 +169,7 @@ body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;bac
 .resultado.ok{border-color:var(--ok)}
 .resultado.err{border-color:var(--err)}
 .cola{font-size:.85rem;color:#fbbf24}
+.banner{padding:10px 12px;border-radius:10px;border:1px solid #fbbf24;background:#1e293b;color:#fbbf24;font-size:.9rem;line-height:1.4}
 .oculto,.oculto-file{display:none}
 .cert-box{gap:10px}
 "#;
@@ -189,6 +203,8 @@ pub const JS_MOVIL: &str = r#"
   var btnCamara = document.getElementById("btn-camara");
   var video = document.getElementById("video");
   var inputFoto = document.getElementById("input-foto");
+  var wrapCantidadConteo = document.getElementById("wrap-cantidad-conteo");
+  var inputCantidad = document.getElementById("input-cantidad");
   var inputManual = document.getElementById("input-manual");
   var btnManual = document.getElementById("btn-manual");
   var wrapFotoAlta = document.getElementById("wrap-foto-alta");
@@ -196,6 +212,7 @@ pub const JS_MOVIL: &str = r#"
   var estadoFotoProd = document.getElementById("estado-foto-prod");
   var resultado = document.getElementById("resultado");
   var colaInfo = document.getElementById("cola-info");
+  var bannerAviso = document.getElementById("banner-aviso");
 
   var modoActual = "pos_venta";
   var ultimoCodigo = "";
@@ -203,7 +220,12 @@ pub const JS_MOVIL: &str = r#"
   var streamActivo = null;
   var scanTimer = null;
   var pollTimer = null;
+  var wakeLock = null;
+  var fallosRed = 0;
+  var avisoSegundos = 0;
+  var bannerTimer = null;
   var imagenAltaBase64 = null;
+  var sesionGen = 0;
   var canvas = document.createElement("canvas");
   var ctxAudio = null;
 
@@ -242,6 +264,13 @@ pub const JS_MOVIL: &str = r#"
   function actualizarModoUi(modo) {
     modoActual = modo;
     badgeModo.textContent = ETIQUETAS_MODO[modo] || modo;
+    if (wrapCantidadConteo) {
+      if (modo === "conteo_rapido") {
+        wrapCantidadConteo.classList.remove("oculto");
+      } else {
+        wrapCantidadConteo.classList.add("oculto");
+      }
+    }
     if (modo === "alta_catalogo") {
       wrapFotoAlta.classList.remove("oculto");
     } else {
@@ -249,6 +278,29 @@ pub const JS_MOVIL: &str = r#"
       imagenAltaBase64 = null;
       estadoFotoProd.textContent = "";
     }
+  }
+
+  function parsearCantidadMilli(raw) {
+    var txt = String(raw == null ? "" : raw).trim().replace(",", ".");
+    if (!txt) return null;
+    if (!/^\d+(\.\d{1,3})?$/.test(txt)) return null;
+    var partes = txt.split(".");
+    var enteros = parseInt(partes[0], 10);
+    var decStr = (partes[1] || "") + "000";
+    var dec = parseInt(decStr.slice(0, 3), 10);
+    var total = enteros * 1000 + dec;
+    if (!isFinite(total) || total < 0 || total > 100000000) return null;
+    return total;
+  }
+
+  function formatearCantidadMilli(milli) {
+    var ent = Math.floor(milli / 1000);
+    var dec = milli % 1000;
+    if (dec === 0) return String(ent);
+    var frac = String(dec);
+    while (frac.length < 3) frac = "0" + frac;
+    frac = frac.replace(/0+$/, "");
+    return String(ent) + "," + frac;
   }
 
   function leerCola() {
@@ -278,6 +330,77 @@ pub const JS_MOVIL: &str = r#"
     return "mst-" + Date.now() + "-" + Math.floor(Math.random() * 1000000);
   }
 
+  function liberarWakeLock() {
+    if (wakeLock && wakeLock.release) {
+      try {
+        var p = wakeLock.release();
+        if (p && p.catch) p.catch(function () {});
+      } catch (_e) {}
+    }
+    wakeLock = null;
+  }
+
+  function pintarBannerAviso() {
+    if (!bannerAviso) return;
+    var seg = Math.max(0, avisoSegundos);
+    bannerAviso.textContent = "El escáner se corta en " + seg + " s. Volvé a escanear el QR o pedile a la caja que extienda la sesión.";
+  }
+
+  function mostrarBannerAviso(segundos) {
+    if (!bannerAviso) return;
+    avisoSegundos = Math.max(0, Math.floor(segundos || 0));
+    bannerAviso.classList.remove("oculto");
+    pintarBannerAviso();
+    if (!bannerTimer) {
+      bannerTimer = setInterval(function () {
+        if (avisoSegundos > 0) avisoSegundos -= 1;
+        pintarBannerAviso();
+      }, 1000);
+    }
+  }
+
+  function ocultarBannerAviso() {
+    if (bannerTimer) {
+      clearInterval(bannerTimer);
+      bannerTimer = null;
+    }
+    avisoSegundos = 0;
+    if (bannerAviso) {
+      bannerAviso.classList.add("oculto");
+      bannerAviso.textContent = "";
+    }
+  }
+
+  function detenerEscaneoYLimpiar(mensaje) {
+    sesionGen += 1;
+    if (scanTimer) {
+      clearInterval(scanTimer);
+      scanTimer = null;
+    }
+    if (streamActivo) {
+      streamActivo.getTracks().forEach(function (t) { t.stop(); });
+      streamActivo = null;
+    }
+    if (video) video.srcObject = null;
+    liberarWakeLock();
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    ocultarBannerAviso();
+    sessionStorage.removeItem(K_DEV);
+    sessionStorage.removeItem(K_ID);
+    sessionStorage.removeItem(K_PAIR);
+    localStorage.removeItem(K_DEV);
+    localStorage.removeItem(K_ID);
+    if (btnCamara) btnCamara.textContent = "Iniciar cámara";
+    if (btnEmparejar) btnEmparejar.disabled = false;
+    if (vistaEscaner) vistaEscaner.classList.add("oculto");
+    if (vistaEspera) vistaEspera.classList.remove("oculto");
+    if (sasBox) sasBox.classList.add("oculto");
+    if (estadoMsg) estadoMsg.textContent = mensaje;
+  }
+
   function authHeaders(extra) {
     var h = extra || {};
     var tok = sessionStorage.getItem(K_DEV) || "";
@@ -285,27 +408,47 @@ pub const JS_MOVIL: &str = r#"
     return h;
   }
 
-  function enviarLecturaPayload(item, desdeCola) {
-    return fetch("/api/lectura", {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(item)
-    }).then(function (resp) {
-      return resp.json().then(function (data) {
-        if (!resp.ok || !data.ok) {
-          throw new Error(data.error || ("HTTP " + resp.status));
+  function fetchApi(url, opts) {
+    var opciones = opts || {};
+    opciones.headers = authHeaders(opciones.headers || {});
+    return fetch(url, opciones).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (data) {
+        var payload = data || {};
+        if (resp.status === 401) {
+          detenerEscaneoYLimpiar("Este celular fue revocado desde Mostrador. Volvé a escanear el QR para vincularlo de nuevo.");
+        } else if (resp.status === 410 || payload.codigo === "SESION_EXPIRADA") {
+          detenerEscaneoYLimpiar("La sesión del escáner venció. Volvé a escanear el QR en Mostrador.");
+        } else if (resp.status === 503) {
+          detenerEscaneoYLimpiar("El servidor de escáner móvil se detuvo en Mostrador. Volvé a iniciarlo y escaneá el QR.");
         }
-        if (data.producto && data.producto.encontrado) {
-          var p = data.producto;
-          var pesos = (p.precio_centavos / 100).toFixed(2).replace(".", ",");
-          mostrarResultado(p.nombre + " (" + p.sku + ") — $" + pesos + " · " + p.stock_estado, true);
-        } else if (data.producto && !data.producto.encontrado) {
-          mostrarResultado("No se encontró producto para " + item.codigo, false);
-        } else if (!desdeCola) {
-          mostrarResultado(data.mensaje || ("Enviado: " + item.codigo), true);
-        }
-        return true;
+        return { status: resp.status, ok: resp.ok, data: payload };
       });
+    });
+  }
+
+  function enviarLecturaPayload(item, desdeCola) {
+    return fetchApi("/api/lectura", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(item)
+    }).then(function (res) {
+      var data = res.data;
+      if (!res.ok || !data.ok) {
+        var err = new Error(data.error || ("HTTP " + res.status));
+        err.status = res.status;
+        err.codigo = data.codigo || "";
+        throw err;
+      }
+      if (data.producto && data.producto.encontrado) {
+        var p = data.producto;
+        var pesos = (p.precio_centavos / 100).toFixed(2).replace(".", ",");
+        mostrarResultado(p.nombre + " (" + p.sku + ") — $" + pesos + " · " + p.stock_estado, true);
+      } else if (data.producto && !data.producto.encontrado) {
+        mostrarResultado("No se encontró producto para " + item.codigo, false);
+      } else if (!desdeCola) {
+        mostrarResultado(data.mensaje || ("Enviado: " + item.codigo), true);
+      }
+      return true;
     });
   }
 
@@ -317,7 +460,10 @@ pub const JS_MOVIL: &str = r#"
       var resto = leerCola().slice(1);
       guardarCola(resto);
       if (resto.length) drenarCola();
-    }).catch(function () {});
+    }).catch(function () {
+      // N-P1-18: nunca descartar lecturas offline de conteo rápido ante 401/410/503 o fallos de red.
+      // La cola se conserva intacta para reanudar luego de volver a vincular el celular.
+    });
   }
 
   function enviarCodigo(codigoRaw) {
@@ -328,24 +474,47 @@ pub const JS_MOVIL: &str = r#"
     ultimoCodigo = codigo;
     ultimoTs = ahora;
 
+    var qtyMilli = 1000;
+    if (modoActual === "conteo_rapido") {
+      qtyMilli = parsearCantidadMilli(inputCantidad ? inputCantidad.value : "1");
+      if (qtyMilli === null) {
+        mostrarResultado("Cantidad inválida. Ingresá un número mayor o igual a 0 (hasta 3 decimales).", false);
+        return;
+      }
+    }
+
     var item = {
       idempotency_key: generarClave(),
       codigo: codigo,
-      cantidad_milli: 1000,
+      cantidad_milli: qtyMilli,
       imagen_base64: modoActual === "alta_catalogo" ? imagenAltaBase64 : null
     };
     enviarLecturaPayload(item, false).then(function () {
+      if (modoActual === "conteo_rapido" && inputCantidad) {
+        inputCantidad.value = "1";
+      }
       if (modoActual === "alta_catalogo") {
         imagenAltaBase64 = null;
         estadoFotoProd.textContent = "";
       }
       drenarCola();
     }).catch(function (err) {
+      if (err && (err.status === 401 || err.status === 410 || err.status === 503)) {
+        if (err.status === 410) {
+          detenerEscaneoYLimpiar("La sesión del escáner venció. Volvé a escanear el QR en Mostrador.");
+        } else if (err.status === 401) {
+          detenerEscaneoYLimpiar("Este celular fue revocado desde Mostrador. Volvé a escanear el QR para vincularlo de nuevo.");
+        } else {
+          detenerEscaneoYLimpiar("El servidor de escáner móvil se detuvo en Mostrador. Volvé a iniciarlo y escaneá el QR.");
+        }
+        return;
+      }
       if (modoActual === "conteo_rapido" && !item.imagen_base64) {
         var cola = leerCola();
         cola.push(item);
         guardarCola(cola);
-        mostrarResultado("Guardado en cola local: " + codigo, true);
+        mostrarResultado("Guardado en cola local (" + formatearCantidadMilli(qtyMilli) + "): " + codigo, true);
+        if (inputCantidad) inputCantidad.value = "1";
       } else {
         mostrarResultado("Error: " + (err && err.message ? err.message : "sin conexión"), false);
       }
@@ -353,19 +522,19 @@ pub const JS_MOVIL: &str = r#"
   }
 
   function decodificarBlob(blob) {
-    return fetch("/api/decodificar-imagen", {
+    return fetchApi("/api/decodificar-imagen", {
       method: "POST",
-      headers: authHeaders({ "Content-Type": blob.type || "image/jpeg" }),
+      headers: { "Content-Type": blob.type || "image/jpeg" },
       body: blob
-    }).then(function (resp) {
-      return resp.json().then(function (data) {
-        if (!resp.ok || !data.ok) throw new Error(data.error || "No se pudo leer la imagen");
-        if (data.codigos && data.codigos.length > 0) {
-          enviarCodigo(data.codigos[0]);
-        } else {
-          mostrarResultado("No se detectó ningún QR o código de barras en la foto.", false);
-        }
-      });
+    }).then(function (res) {
+      if (res.status === 401 || res.status === 410 || res.status === 503) return;
+      var data = res.data;
+      if (!res.ok || !data.ok) throw new Error(data.error || "No se pudo leer la imagen");
+      if (data.codigos && data.codigos.length > 0) {
+        enviarCodigo(data.codigos[0]);
+      } else {
+        mostrarResultado("No se detectó ningún QR o código de barras en la foto.", false);
+      }
     }).catch(function (err) {
       mostrarResultado("Error decodificando foto: " + (err && err.message ? err.message : "fallo"), false);
     });
@@ -373,17 +542,24 @@ pub const JS_MOVIL: &str = r#"
 
   function solicitarEstado() {
     if (!sessionStorage.getItem(K_DEV)) return;
-    fetch("/api/estado", { headers: authHeaders() })
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+    fetchApi("/api/estado")
       .then(function (res) {
+        fallosRed = 0;
+        var codigo = res.data.codigo || "";
+        if (res.status === 401 || res.status === 410 || codigo === "SESION_EXPIRADA" || res.status === 503) {
+          return;
+        }
         if (!res.ok) {
-          sessionStorage.removeItem(K_DEV);
-          vistaEscaner.classList.add("oculto");
-          vistaEspera.classList.remove("oculto");
-          estadoMsg.textContent = "Dispositivo revocado o sesión vencida. Escaneá el QR de nuevo.";
+          estadoMsg.textContent = res.data.error || ("Error del servidor (" + res.status + ").");
           return;
         }
         actualizarModoUi(res.data.modo);
+        if (codigo === "AVISO_CORTE" || res.data.aviso_corte) {
+          var restantes = typeof res.data.segundos_restantes === "number" ? res.data.segundos_restantes : 0;
+          mostrarBannerAviso(restantes);
+        } else {
+          ocultarBannerAviso();
+        }
         if (res.data.estado === "aprobado") {
           vistaEspera.classList.add("oculto");
           vistaEscaner.classList.remove("oculto");
@@ -392,7 +568,12 @@ pub const JS_MOVIL: &str = r#"
           estadoMsg.textContent = "Esperando aprobación en la pantalla de Mostrador…";
         }
       })
-      .catch(function () {});
+      .catch(function () {
+        fallosRed += 1;
+        if (fallosRed >= 4) {
+          detenerEscaneoYLimpiar("Se perdió la conexión con Mostrador en la red Wi-Fi. Verificá la red y volvé a escanear el QR.");
+        }
+      });
   }
 
   function iniciarPolling() {
@@ -423,12 +604,14 @@ pub const JS_MOVIL: &str = r#"
         estadoMsg.textContent = res.data.error || "No se pudo emparejar.";
         return;
       }
+      sesionGen += 1;
       sessionStorage.setItem(K_DEV, res.data.dispositivo_token);
       sessionStorage.setItem(K_ID, res.data.dispositivo_id);
       sasCodigo.textContent = res.data.codigo_sas;
       sasBox.classList.remove("oculto");
       actualizarModoUi(res.data.modo);
       estadoMsg.textContent = "Aprobá este dispositivo desde Mostrador.";
+      fallosRed = 0;
       iniciarPolling();
     }).catch(function () {
       btnEmparejar.disabled = false;
@@ -440,8 +623,10 @@ pub const JS_MOVIL: &str = r#"
     btnCamara.addEventListener("click", function () {
       if (streamActivo) {
         if (scanTimer) clearInterval(scanTimer);
+        scanTimer = null;
         streamActivo.getTracks().forEach(function (t) { t.stop(); });
         streamActivo = null;
+        liberarWakeLock();
         btnCamara.textContent = "Iniciar cámara";
         return;
       }
@@ -449,14 +634,25 @@ pub const JS_MOVIL: &str = r#"
         mostrarResultado("Este navegador no permite cámara en vivo acá. Usá 'Sacar foto'.", false);
         return;
       }
+      var gen = sesionGen;
       navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: "environment" } }
       }).then(function (stream) {
+        if (gen !== sesionGen || !sessionStorage.getItem(K_DEV)) {
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          return;
+        }
         streamActivo = stream;
         video.srcObject = stream;
         btnCamara.textContent = "Detener cámara";
         if (navigator.wakeLock && navigator.wakeLock.request) {
-          navigator.wakeLock.request("screen").catch(function () {});
+          navigator.wakeLock.request("screen").then(function (wl) {
+            if (gen !== sesionGen || !sessionStorage.getItem(K_DEV)) {
+              if (wl && wl.release) wl.release().catch(function () {});
+              return;
+            }
+            wakeLock = wl;
+          }).catch(function () {});
         }
         if ("BarcodeDetector" in window) {
           var det = new window.BarcodeDetector({
@@ -482,21 +678,31 @@ pub const JS_MOVIL: &str = r#"
             if (!c) return;
             c.drawImage(video, 0, 0, w, h);
             canvas.toBlob(function (blob) {
-              if (!blob) return;
-              fetch("/api/decodificar-imagen", {
+              if (!blob || gen !== sesionGen || !sessionStorage.getItem(K_DEV)) return;
+              fetchApi("/api/decodificar-imagen", {
                 method: "POST",
-                headers: authHeaders({ "Content-Type": "image/jpeg" }),
+                headers: { "Content-Type": "image/jpeg" },
                 body: blob
-              }).then(function (r) { return r.json(); }).then(function (d) {
-                if (d && d.ok && d.codigos && d.codigos.length > 0) {
-                  enviarCodigo(d.codigos[0]);
+              }).then(function (res) {
+                if (!res.ok || !res.data || !res.data.ok) return;
+                if (res.data.codigos && res.data.codigos.length > 0) {
+                  enviarCodigo(res.data.codigos[0]);
                 }
               }).catch(function () {});
             }, "image/jpeg", 0.72);
           }, 750);
         }
-      }).catch(function () {
-        mostrarResultado("No se pudo abrir la cámara. Usá 'Sacar foto' o revisá el certificado.", false);
+      }).catch(function (err) {
+        var nombre = err && err.name ? err.name : "";
+        if (nombre === "NotAllowedError" || nombre === "PermissionDeniedError") {
+          mostrarResultado("Permiso de cámara denegado. Habilitá la cámara para este sitio en el navegador o usá 'Sacar foto'.", false);
+        } else if (nombre === "NotFoundError" || nombre === "DevicesNotFoundError") {
+          mostrarResultado("No se encontró ninguna cámara en este celular. Usá 'Sacar foto'.", false);
+        } else if (nombre === "SecurityError") {
+          mostrarResultado("El navegador bloqueó la cámara por certificado o seguridad (Vía A). Instalá la CA de Mostrador o usá la Vía B / 'Sacar foto'.", false);
+        } else {
+          mostrarResultado("No se pudo abrir la cámara (" + (nombre || "error") + "). Usá 'Sacar foto'.", false);
+        }
       });
     });
   }

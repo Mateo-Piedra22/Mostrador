@@ -125,6 +125,55 @@ fn validez_defecto() -> i64 {
     7
 }
 
+/// Busca presupuestos directamente en SQL (evita cargar todo el historial en RAM, N-P2-17).
+pub fn buscar_presupuestos(
+    conn: &Connection,
+    q: &str,
+    limite: i64,
+) -> Result<Vec<PresupuestoResumen>, ErrorMostrador> {
+    let hoy = hoy_ar_naive();
+    let limpio = q.trim().to_lowercase();
+    let patron = format!("%{limpio}%");
+    let lim = limite.clamp(1, 50);
+    let mut stmt = conn.prepare(
+        "SELECT id, fecha, valido_dias, vendedor_nombre, cliente_nombre, total_centavos,
+                estado, venta_id_convertida, nota
+         FROM presupuestos
+         WHERE (?1 = ''
+                OR CAST(id AS TEXT) LIKE ?2
+                OR LOWER(cliente_nombre) LIKE ?2
+                OR LOWER(vendedor_nombre) LIKE ?2
+                OR LOWER(nota) LIKE ?2)
+         ORDER BY id DESC
+         LIMIT ?3",
+    )?;
+    let filas = stmt.query_map(params![&limpio, &patron, lim], |r| {
+        let fecha: String = r.get(1)?;
+        let valido_dias: i64 = r.get(2)?;
+        let estado_db: String = r.get(6)?;
+        let dias_restantes = dias_hasta_vencimiento(&fecha, valido_dias, hoy);
+        let vencido = estado_db == "abierto" && dias_restantes.is_some_and(|d| d < 0);
+        Ok(PresupuestoResumen {
+            id: r.get(0)?,
+            fecha,
+            valido_dias,
+            dias_restantes,
+            vencido,
+            vendedor_nombre: r.get(3)?,
+            cliente_nombre: r.get(4)?,
+            total_centavos: r.get(5)?,
+            estado: estado_db,
+            venta_id_convertida: r.get(7)?,
+            nota: r.get(8)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for f in filas {
+        out.push(f?);
+    }
+    Ok(out)
+}
+
 /// Lista presupuestos calculando `dias_restantes` con la fecha local actual.
 pub fn listar_presupuestos(
     conn: &Connection,

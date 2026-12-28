@@ -6,8 +6,8 @@ use crate::db::BaseDatos;
 use crate::error::ErrorMostrador;
 use crate::escaner::servidor::GestorEscanerMovil;
 use crate::escaner::{
-    self, ConfigEscanerHid, ConteoMovilItem, EstadoServidorEscaner, ModoEscanerMovil,
-    ResultadoAplicarConteo, PUERTO_HTTPS_DEFECTO, PUERTO_HTTP_FALLBACK_DEFECTO,
+    self, ConfigEscanerHid, ConteoMovilItem, EstadoServidorEscaner, ModoConteoMovil,
+    ModoEscanerMovil, ResultadoAplicarConteo, PUERTO_HTTPS_DEFECTO, PUERTO_HTTP_FALLBACK_DEFECTO,
 };
 use crate::seguridad::{self, exigir_permiso};
 
@@ -94,6 +94,34 @@ pub async fn iniciar_servidor_escaner_movil(
     Ok(estado)
 }
 
+/// Extiende la sesión del escáner móvil activo, regenera el token maestro y devuelve el nuevo QR
+/// (`pos.sell`, `catalog.edit` o `config.manage`).
+#[tauri::command]
+pub fn extender_sesion_escaner_movil(
+    token: Option<String>,
+    minutos: Option<i64>,
+    bd: State<'_, BaseDatos>,
+    gestor: State<'_, GestorEscanerMovil>,
+) -> Result<EstadoServidorEscaner, ErrorMostrador> {
+    let actor = exigir_operador_escaner(&bd, token.as_deref())?;
+    let estado = gestor.extender_sesion(&bd, minutos)?;
+    let detalle = match minutos {
+        Some(m) => format!("Sesión de escáner móvil extendida por {m} minuto(s)"),
+        None => "Sesión de escáner móvil extendida con el TTL vigente".to_string(),
+    };
+    bd.con_conexion(|conn| {
+        seguridad::registrar_auditoria(
+            conn,
+            Some(&actor),
+            "escaner.extender_sesion",
+            "escaner_movil",
+            None,
+            &detalle,
+        )
+    })?;
+    Ok(estado)
+}
+
 /// Detiene el servidor LAN de escáner móvil y revoca tokens activos (`pos.sell`, `catalog.edit` o `config.manage`).
 #[tauri::command]
 pub fn detener_servidor_escaner_movil(
@@ -102,7 +130,7 @@ pub fn detener_servidor_escaner_movil(
     token: Option<String>,
 ) -> Result<EstadoServidorEscaner, ErrorMostrador> {
     let actor = exigir_operador_escaner(&bd, token.as_deref())?;
-    gestor.detener_sincrono();
+    gestor.detener_con_motivo("manual", "Detuviste el servidor del escáner móvil.");
     bd.con_conexion(|conn| {
         seguridad::registrar_auditoria(
             conn,
@@ -197,15 +225,19 @@ pub fn listar_conteos_moviles(
 }
 
 /// Aplica borradores de conteo móvil al stock real vía Kardex (requiere `catalog.edit`).
+///
+/// `modo_conteo` acepta `"sumar"` (por defecto seguro si se omite) o `"fijar"` (permite `0`).
 #[tauri::command]
 pub fn aplicar_conteo_movil(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     ids: Vec<i64>,
+    modo_conteo: Option<String>,
 ) -> Result<ResultadoAplicarConteo, ErrorMostrador> {
+    let modo = ModoConteoMovil::desde_parametro(modo_conteo.as_deref())?;
     bd.con_conexion(|conn| {
         let actor = exigir_permiso(conn, token.as_deref(), "catalog.edit")?;
-        escaner::aplicar_conteo_movil(conn, &actor, &ids)
+        escaner::aplicar_conteo_movil(conn, &actor, &ids, modo)
     })
 }
 

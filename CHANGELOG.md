@@ -3,6 +3,31 @@
 Todas las modificaciones notables de este proyecto se documentan en este archivo (generado con `git-cliff` en cada release).
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.7.0] - 2026-12-28
+
+> Remediación integral de auditoría **R1–R5**, blindaje de calidad/CI, paletas nocturnas y mejoras de accesibilidad sobre `v0.6.0`.
+> Verificado al cierre de `v0.7.0`: **`59` tablas / `545` columnas / `64/64` FKs con índice líder (`0` sin índice) / esquema `001–016`**, **`147/147` comandos IPC**, **`123/123` tests Rust (`--locked`)**, **`156/156` tests Vitest (`28/28` archivos; `57,37% lines / 55,68% stmts / 53,20% branches / 47,27% funcs`)**, **`25/25` tests E2E Playwright (`axe-core` WCAG 2.2 AA+)**, **`95` archivos limpios en `verificar-ui.mjs`** y **`0` vulnerabilidades en `pnpm audit --audit-level=high`**.
+
+### ✨ Funcionalidades
+- **Alertas y preferencias por usuario (R1–R2):** migraciones `014_alertas_descartadas.sql` (snooze `1h`/`hoy`/`24h`/`7d`/`indefinido` por `(id, clave_entidad)` con RBAC en alertas críticas) y `015_usuario_preferencias.sql` (aisladas por usuario, máx. 64 KiB, deep-merge estricto; `obtener_perfil_comercio` devuelve perfil mínimo `publico: true` pre-login).
+- **Escáner móvil y conteo rápido (R1–R3):** selector `modo_conteo` (`sumar`/`fijar`) con preview `actual → nuevo (delta)` y confirmación al fijar en `0` o cambios grandes; aviso previo de `60 s` en topbar con extensión rápida y motivos de detención (`ttl_expirado`, `sesion_cerrada`, `respaldo_restaurado`, `actualizacion`, `manual`).
+- **Diseño, paletas y componentes (R4):** variantes oscuras **Lino Noche** y **ArgenPOS Noche**, selector de **densidad** (`comoda`/`compacta`), tokens `--cat-1..--cat-8` en las 6 combinaciones `tema × paleta`, `--danger-focus-ring`, `--line-strong` AA+ en Obsidiana, `AvisoEnLinea` reutilizable, **6 posiciones de toasts** (`top/bottom × left/center/right`), `MenuUsuario` en portal (`createPortal(..., document.body)`) y `useModalAccesible` con pila `Escape` LIFO y `noModal`.
+
+### 🐛 Correcciones
+- **Aritmética monetaria:** `calcular_iva_incluido` y `calcular_margen_bps` usan redondeo *half-up* exacto para cualquier denominador (`(2*num + denom) / (2*denom)`) en `src-tauri/src/core/dinero.rs` y `src/lib/dinero.ts`, con vectores de paridad adicionales (`parsear_bps_es`, `formatear_bps_es`, `rechazos_bps_negativo`, `overflow_limites`).
+- **Redondeo comercial:** el flujo fallible (`precio_desde_markup`) devuelve `ErrorMostrador::Moneda` si el importe supera el máximo representable, sin `unwrap_or(MAX_CENTAVOS)`.
+- **Operación e integridad (R1–R5):** idempotencia `confirmarVenta` con hash canónico SHA-256 en `sessionStorage`; `guardar_preferencias_ui` con cola FIFO y rollback por campo; `verificarActualizacion` informa campo `error`; restauración de respaldos limpia sesión/idempotencia/escáner y emite evento `respaldo_restaurado`; `buscar_rapido_global` filtra presupuestos en SQL; snapshot de componentes de combos en `venta_items.componentes_snapshot_json` (`016_snapshot_y_fks.sql`); `ON DELETE RESTRICT` en `venta_item_lotes.{producto_id,lote_id}` y `cliente_movimientos.cliente_id`; `series?: string[]` en devoluciones; guardia `WHERE` anti-WAL en `012_preferencias_ui.sql`; `escapar_celda_csv` preserva números negativos; `logging.rs` con scrubbing y detección `en_onedrive`; traducción de errores `ENOSPC`/OS 28/39/112 en respaldos.
+- **Accesibilidad, limpieza y layout (R4–R5):** migrado último import de `sonner` (`FormularioImpresora.tsx`) a `notificar()`; eliminado `label-content-name-mismatch` en `MenuUsuario.tsx` (`.sr-only` + ocultación accesible en sidebar colapsada); ajustado `.panel-dos-columnas.solo-wide` de `1279px` a `1439px` para evitar colapso de tabla Ventas a tarjetas en `1366×768`; eliminados 5 comandos IPC muertos (`descartar_espera`, `encolar_venta_arca`, `generar_etiqueta_svg`, `guardar_medio_pago`, `guardar_unidad` → **`147/147`**), `Button.tsx`, `MultiSelect.tsx`, `.banner-update` y todos los `#[allow(clippy::unwrap_used|expect_used)]` en Rust.
+
+### ⚙️ CI/CD, versiones y documentación
+- **release.yml / ci.yml:** `verificar-frontend` ejecuta `pnpm test:coverage`, `pnpm docs:verificar`, `node scripts/verificar-ui.mjs`, `node scripts/verificar-ipc.mjs` y `pnpm build`; job `e2e` Playwright sube artefactos con `if: failure()`; `cargo-audit@0.23.0` fijado; `release.yml` valida estructura de `latest.json` y publica como **borrador por defecto** en tags `v*`.
+- **Herramientas y versión SSOT:** `.nvmrc`/`.node-version` (`22.22.2`), `tsconfig.e2e.json` en `pnpm typecheck`, `playwright.config.ts` (`reuseExistingServer: false`), `vite.config.ts` `manualChunks` (`index` **`225,77 kB`**, 0 warnings `> 500 kB`), `scripts/verificar-ipc.mjs` (`.ts`/`.tsx` + `fixtures/contratos.json`), `scripts/verificar-ui.mjs` multilínea/seguridad, `scripts/generar-docs.mjs` (reconstrucciones SQLite `RENAME TO` + `VERSION_APP`), `src/lib/version.ts` en `0.7.0` y documentación actualizada.
+
+### ✅ Pruebas
+- **Cobertura Vitest:** umbrales de `vitest.config.ts` elevados a **56% lines / 55% statements / 52% branches / 46% functions** (medido: **57,37% / 55,68% / 53,20% / 47,27%**, **`156/156` tests en `28/28` archivos**), sumando `ComponentesR5.test.tsx`, `TabComercioTicket.test.tsx` y los 4 nuevos vectores SSOT en `dinero.test.ts`.
+- **E2E Playwright:** nueva suite `tests/e2e/r5-blindaje.spec.ts` (**`25/25` pass**): 6 combinaciones `tema × paleta` (WCAG 2.2 AA+), `MenuUsuario` portal dentro de drawer móvil `390×844`, `@media print` en etiquetas, `PaletaComandos` sin filtrar `nav-*`, `thead th` sticky tras scroll interno, aviso `60 s` del escáner móvil en topbar + `respaldo_restaurado` y vistas clave sin overflow.
+- **Backend Rust:** **`123/123` pass** (`cargo test --locked`), `0` warnings en Clippy estricto y `0` `allow(clippy::unwrap_used|expect_used)`.
+
 ## [0.6.0] - 2026-12-28
 
 > Ciclo de calidad, ergonomía, modularización, escáneres y robustecimiento fiscal/nativo (Fases 11–16).

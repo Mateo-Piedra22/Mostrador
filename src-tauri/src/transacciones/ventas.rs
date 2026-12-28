@@ -1,7 +1,8 @@
 //! Ventas atómicas (ACID), búsqueda POS con FTS5, pagos N-mixtos y anulaciones seguras.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::catalogo::productos::construir_query_fts;
 use crate::core::dinero::{
@@ -153,6 +154,101 @@ pub struct EntradaConfirmarVenta {
     /// Lista de precios aplicada en la venta (BE-11).
     #[serde(default)]
     pub lista_precio_id: Option<i64>,
+    /// Clave única de idempotencia de la confirmación (`8..=80`, `[A-Za-z0-9_-]`).
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// Calcula el hash SHA-256 canónico del payload relevante de `confirmar_venta` (N-P0-03).
+fn calcular_payload_hash_venta(entrada: &EntradaConfirmarVenta) -> Result<String, ErrorMostrador> {
+    #[derive(Serialize)]
+    struct ItemCanon<'a> {
+        producto_id: Option<i64>,
+        variante_id: Option<i64>,
+        sku: &'a str,
+        nombre: &'a str,
+        variante: &'a str,
+        unidad: &'a str,
+        cantidad_milli: i64,
+        precio_unit_centavos: i64,
+        costo_unit_centavos: i64,
+        alicuota_iva_bps: u32,
+        nota: &'a str,
+    }
+    #[derive(Serialize)]
+    struct PagoCanon<'a> {
+        medio_pago_codigo: &'a str,
+        monto_centavos: i64,
+        cuotas: i64,
+        referencia: &'a str,
+    }
+    #[derive(Serialize)]
+    struct PayloadCanon<'a> {
+        items: Vec<ItemCanon<'a>>,
+        pagos: Vec<PagoCanon<'a>>,
+        descuento_bps: u32,
+        cliente_id: Option<i64>,
+        abonado_centavos: i64,
+        nota: &'a str,
+        presupuesto_origen_id: Option<i64>,
+        lista_precio_id: Option<i64>,
+    }
+
+    let canon = PayloadCanon {
+        items: entrada
+            .items
+            .iter()
+            .map(|it| ItemCanon {
+                producto_id: it.producto_id,
+                variante_id: it.variante_id,
+                sku: it.sku.trim(),
+                nombre: it.nombre.trim(),
+                variante: it.variante.trim(),
+                unidad: it.unidad.trim(),
+                cantidad_milli: it.cantidad_milli,
+                precio_unit_centavos: it.precio_unit_centavos,
+                costo_unit_centavos: it.costo_unit_centavos,
+                alicuota_iva_bps: it.alicuota_iva_bps,
+                nota: it.nota.trim(),
+            })
+            .collect(),
+        pagos: entrada
+            .pagos
+            .iter()
+            .map(|p| PagoCanon {
+                medio_pago_codigo: p.medio_pago_codigo.trim(),
+                monto_centavos: p.monto_centavos,
+                cuotas: p.cuotas.max(1),
+                referencia: p.referencia.trim(),
+            })
+            .collect(),
+        descuento_bps: entrada.descuento_bps,
+        cliente_id: entrada.cliente_id,
+        abonado_centavos: entrada.abonado_centavos,
+        nota: entrada.nota.trim(),
+        presupuesto_origen_id: entrada.presupuesto_origen_id,
+        lista_precio_id: entrada.lista_precio_id,
+    };
+    let json = serde_json::to_vec(&canon)?;
+    Ok(hex::encode(Sha256::digest(&json)))
+}
+
+/// Valida la clave de idempotencia recibida desde el POS (P0-C).
+fn validar_idempotency_key(clave: Option<&str>) -> Result<Option<String>, ErrorMostrador> {
+    let Some(raw) = clave else {
+        return Ok(None);
+    };
+    let limpia = raw.trim();
+    if !(8..=80).contains(&limpia.len())
+        || !limpia
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(ErrorMostrador::Validacion(
+            "La clave de idempotencia debe tener entre 8 y 80 caracteres y solo letras, números, guiones o guiones bajos.".to_string(),
+        ));
+    }
+    Ok(Some(limpia.to_string()))
 }
 
 /// Línea persistida de una venta.
@@ -483,8 +579,42 @@ pub fn confirmar_venta(
             "El descuento no puede superar el 100%.".to_string(),
         ));
     }
+    let idempotency_key = validar_idempotency_key(entrada.idempotency_key.as_deref())?;
+    let payload_hash = if idempotency_key.is_some() {
+        calcular_payload_hash_venta(entrada)?
+    } else {
+        String::new()
+    };
 
-    let tx = conn.transaction()?;
+    // BEGIN IMMEDIATE serializa confirmaciones concurrentes con la misma clave (P0-C).
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    if let Some(ref clave) = idempotency_key {
+        let existente: Option<(i64, Option<i64>, String)> = tx
+            .query_row(
+                "SELECT venta_id, usuario_id, payload_hash FROM ventas_idempotencia WHERE clave = ?1",
+                [clave],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((venta_existente, uid_guardado, hash_guardado)) = existente {
+            if let Some(uid) = uid_guardado {
+                if uid != actor.usuario_id {
+                    return Err(ErrorMostrador::Conflicto(
+                        "La clave de idempotencia ya fue utilizada por otro usuario.".to_string(),
+                    ));
+                }
+            }
+            if !hash_guardado.is_empty() && hash_guardado != payload_hash {
+                return Err(ErrorMostrador::Conflicto(
+                    "La clave de idempotencia ya fue utilizada para una venta con datos diferentes."
+                        .to_string(),
+                ));
+            }
+            // Replay idempotente válido: devolver el detalle original sin mutar stock ni pagos.
+            return obtener_venta_detalle(&tx, actor, venta_existente);
+        }
+    }
 
     // BE-04: nunca confiar en un booleano del cliente; validar/consumir token CSPRNG single-use.
     let mut token_desc_usado = false;
@@ -559,7 +689,6 @@ pub fn confirmar_venta(
         total_linea_centavos: i64,
         controla_stock: bool,
         es_combo: bool,
-        stock_actual: i64,
         nota: String,
     }
 
@@ -582,158 +711,156 @@ pub fn confirmar_venta(
             )));
         }
 
-        let (costo_u, iva_bps, controla_stock, es_combo, stock_actual, precio_catalogo) =
-            if let Some(pid) = it.producto_id {
-                let row: Option<(i64, i64, i64, i64, i64, i64, i64)> = tx
-                    .query_row(
-                        "SELECT p.costo_centavos, p.precio_centavos, p.stock_milli, p.controla_stock,
+        let (costo_u, iva_bps, controla_stock, es_combo, precio_catalogo) = if let Some(pid) =
+            it.producto_id
+        {
+            let row: Option<(i64, i64, i64, i64, i64, i64, i64)> = tx
+                .query_row(
+                    "SELECT p.costo_centavos, p.precio_centavos, p.stock_milli, p.controla_stock,
                                 p.es_combo, p.activo, COALESCE(a.tasa_bps, 2100)
                          FROM productos p
                          LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
                          WHERE p.id = ?1",
-                        [pid],
-                        |r| {
-                            Ok((
-                                r.get(0)?,
-                                r.get(1)?,
-                                r.get(2)?,
-                                r.get(3)?,
-                                r.get(4)?,
-                                r.get(5)?,
-                                r.get(6)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let Some((c_u, p_base, stk, ctrl, combo_i, act, iva)) = row else {
-                    return Err(ErrorMostrador::NoEncontrado(format!("Producto #{pid}")));
-                };
-                if act == 0 {
-                    return Err(ErrorMostrador::Validacion(format!(
-                        "El producto '{}' está dado de baja.",
-                        it.nombre
-                    )));
-                }
-                let es_c = combo_i != 0;
-                if !es_c && ctrl != 0 && !permitir_negativo && stk < it.cantidad_milli {
-                    return Err(ErrorMostrador::Validacion(format!(
-                        "Stock insuficiente para '{}'.",
-                        it.nombre
-                    )));
-                }
-                // Resolver precio por lista de precios (override específico o ajuste_bps)
-                let mut p_resuelto = if let Some(lid) = entrada.lista_precio_id {
-                    let especifico: Option<i64> = tx
+                    [pid],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((c_u, p_base, stk, ctrl, combo_i, act, iva)) = row else {
+                return Err(ErrorMostrador::NoEncontrado(format!("Producto #{pid}")));
+            };
+            if act == 0 {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "El producto '{}' está dado de baja.",
+                    it.nombre
+                )));
+            }
+            let es_c = combo_i != 0;
+            if !es_c && ctrl != 0 && !permitir_negativo && stk < it.cantidad_milli {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "Stock insuficiente para '{}'.",
+                    it.nombre
+                )));
+            }
+            // Resolver precio por lista de precios (override específico o ajuste_bps)
+            let mut p_resuelto = if let Some(lid) = entrada.lista_precio_id {
+                let especifico: Option<i64> = tx
                         .query_row(
                             "SELECT precio_centavos FROM producto_precios_lista WHERE producto_id = ?1 AND lista_id = ?2",
                             params![pid, lid],
                             |r| r.get(0),
                         )
                         .optional()?;
-                    if let Some(p_esp) = especifico {
-                        p_esp
-                    } else if ajuste_lista_bps != 0 {
-                        let mag = u32::try_from(ajuste_lista_bps.unsigned_abs()).unwrap_or(0);
-                        let delta = aplicar_bps_half_up(p_base, mag)?;
-                        if ajuste_lista_bps < 0 {
-                            p_base.saturating_sub(delta).max(0)
-                        } else {
-                            p_base.saturating_add(delta)
-                        }
+                if let Some(p_esp) = especifico {
+                    p_esp
+                } else if ajuste_lista_bps != 0 {
+                    let mag = u32::try_from(ajuste_lista_bps.unsigned_abs()).unwrap_or(0);
+                    let delta = aplicar_bps_half_up(p_base, mag)?;
+                    if ajuste_lista_bps < 0 {
+                        p_base.saturating_sub(delta).max(0)
                     } else {
-                        p_base
+                        p_base.saturating_add(delta)
                     }
                 } else {
                     p_base
-                };
-                // Sumar extra de variante si se seleccionó variante_id
-                if let Some(var_id) = it.variante_id {
-                    let var_row: Option<(i64, i64, i64)> = tx
-                        .query_row(
-                            "SELECT stock_milli, precio_extra_centavos, activa
-                             FROM producto_variantes WHERE id = ?1 AND producto_id = ?2",
-                            params![var_id, pid],
-                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                        )
-                        .optional()?;
-                    let Some((v_stk, v_extra, v_act)) = var_row else {
-                        return Err(ErrorMostrador::Validacion(format!(
-                            "La variante #{var_id} no pertenece a '{}'.",
-                            it.nombre
-                        )));
-                    };
-                    if v_act == 0 {
-                        return Err(ErrorMostrador::Validacion(format!(
-                            "La variante de '{}' está inactiva.",
-                            it.nombre
-                        )));
-                    }
-                    if ctrl != 0 && !permitir_negativo && v_stk < it.cantidad_milli {
-                        return Err(ErrorMostrador::Validacion(format!(
-                            "Stock insuficiente en variante de '{}'.",
-                            it.nombre
-                        )));
-                    }
-                    p_resuelto = p_resuelto.saturating_add(v_extra).max(0);
                 }
-                // Aplicar promoción vigente más favorable al cliente (BE-11)
-                let mut precio_promo = p_resuelto;
-                for (tipo_pr, reglas) in &promos_activas {
-                    let prod_obj = reglas.get("producto_id").and_then(|v| v.as_i64());
-                    if prod_obj.is_some() && prod_obj != Some(pid) {
-                        continue;
-                    }
-                    match tipo_pr.as_str() {
-                        "precio_fijo" => {
-                            if let Some(pf) = reglas.get("precio_centavos").and_then(|v| v.as_i64())
-                            {
-                                if pf >= 0 {
-                                    precio_promo = precio_promo.min(pf);
-                                }
-                            }
-                        }
-                        "descuento_pct" => {
-                            if let Some(bps) = reglas.get("bps").and_then(|v| v.as_u64()) {
-                                let d = aplicar_bps_half_up(
-                                    p_resuelto,
-                                    u32::try_from(bps).unwrap_or(0).min(10_000),
-                                )?;
-                                precio_promo = precio_promo.min(p_resuelto.saturating_sub(d));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                (
-                    c_u,
-                    u32::try_from(iva).unwrap_or(2100),
-                    ctrl != 0,
-                    es_c,
-                    stk,
-                    Some((p_resuelto, precio_promo)),
-                )
             } else {
-                // BE-37: validar alícuota IVA contra alícuotas activas para ítems libres
-                let iva_ok: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM alicuotas_iva WHERE tasa_bps = ?1 AND activa = 1",
-                    [i64::from(it.alicuota_iva_bps)],
-                    |r| r.get(0),
-                )?;
-                if iva_ok == 0 {
+                p_base
+            };
+            // Sumar extra de variante si se seleccionó variante_id
+            if let Some(var_id) = it.variante_id {
+                let var_row: Option<(i64, i64, i64)> = tx
+                    .query_row(
+                        "SELECT stock_milli, precio_extra_centavos, activa
+                             FROM producto_variantes WHERE id = ?1 AND producto_id = ?2",
+                        params![var_id, pid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((v_stk, v_extra, v_act)) = var_row else {
                     return Err(ErrorMostrador::Validacion(format!(
-                        "Alícuota de IVA inválida ({} bps) en ítem libre '{}'.",
-                        it.alicuota_iva_bps, it.nombre
+                        "La variante #{var_id} no pertenece a '{}'.",
+                        it.nombre
+                    )));
+                };
+                if v_act == 0 {
+                    return Err(ErrorMostrador::Validacion(format!(
+                        "La variante de '{}' está inactiva.",
+                        it.nombre
                     )));
                 }
-                (
-                    it.costo_unit_centavos.max(0),
-                    it.alicuota_iva_bps,
-                    false,
-                    false,
-                    0,
-                    None,
-                )
-            };
+                if ctrl != 0 && !permitir_negativo && v_stk < it.cantidad_milli {
+                    return Err(ErrorMostrador::Validacion(format!(
+                        "Stock insuficiente en variante de '{}'.",
+                        it.nombre
+                    )));
+                }
+                p_resuelto = p_resuelto.saturating_add(v_extra).max(0);
+            }
+            // Aplicar promoción vigente más favorable al cliente (BE-11)
+            let mut precio_promo = p_resuelto;
+            for (tipo_pr, reglas) in &promos_activas {
+                let prod_obj = reglas.get("producto_id").and_then(|v| v.as_i64());
+                if prod_obj.is_some() && prod_obj != Some(pid) {
+                    continue;
+                }
+                match tipo_pr.as_str() {
+                    "precio_fijo" => {
+                        if let Some(pf) = reglas.get("precio_centavos").and_then(|v| v.as_i64()) {
+                            if pf >= 0 {
+                                precio_promo = precio_promo.min(pf);
+                            }
+                        }
+                    }
+                    "descuento_pct" => {
+                        if let Some(bps) = reglas.get("bps").and_then(|v| v.as_u64()) {
+                            let d = aplicar_bps_half_up(
+                                p_resuelto,
+                                u32::try_from(bps).unwrap_or(0).min(10_000),
+                            )?;
+                            precio_promo = precio_promo.min(p_resuelto.saturating_sub(d));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (
+                c_u,
+                u32::try_from(iva).unwrap_or(2100),
+                ctrl != 0,
+                es_c,
+                Some((p_resuelto, precio_promo)),
+            )
+        } else {
+            // BE-37: validar alícuota IVA contra alícuotas activas para ítems libres
+            let iva_ok: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM alicuotas_iva WHERE tasa_bps = ?1 AND activa = 1",
+                [i64::from(it.alicuota_iva_bps)],
+                |r| r.get(0),
+            )?;
+            if iva_ok == 0 {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "Alícuota de IVA inválida ({} bps) en ítem libre '{}'.",
+                    it.alicuota_iva_bps, it.nombre
+                )));
+            }
+            (
+                it.costo_unit_centavos.max(0),
+                it.alicuota_iva_bps,
+                false,
+                false,
+                None,
+            )
+        };
 
         if let Some((p_lista, p_promo)) = precio_catalogo {
             if it.precio_unit_centavos != p_lista && it.precio_unit_centavos != p_promo {
@@ -765,7 +892,6 @@ pub fn confirmar_venta(
             total_linea_centavos: total_linea,
             controla_stock,
             es_combo,
-            stock_actual,
             nota: it.nota.trim().to_string(),
         });
     }
@@ -818,9 +944,12 @@ pub fn confirmar_venta(
                         if cctrl == 0 {
                             continue;
                         }
-                        let c_uso = i64::try_from(
-                            (i128::from(cant_comp) * i128::from(l.cantidad_milli) + 500) / 1000,
+                        let c_uso = crate::core::dinero::div_redondear_half_up_i128(
+                            i128::from(cant_comp) * i128::from(l.cantidad_milli),
+                            1000,
                         )
+                        .ok()
+                        .and_then(|v| i64::try_from(v).ok())
                         .unwrap_or(0);
                         let e = consumo_prod.entry(cid).or_insert(0);
                         *e = e.saturating_add(c_uso);
@@ -921,7 +1050,10 @@ pub fn confirmar_venta(
                     medio.nombre
                 )));
             }
-            let base_i128 = (i128::from(p.monto_centavos) * 10_000 + denom / 2) / denom;
+            let base_i128 = crate::core::dinero::div_redondear_half_up_i128(
+                i128::from(p.monto_centavos) * 10_000,
+                denom,
+            )?;
             let base_i = i64::try_from(base_i128).unwrap_or(p.monto_centavos);
             let aj_i = p.monto_centavos.saturating_sub(base_i);
             suma_base_neta = suma_base_neta.saturating_add(base_i);
@@ -931,12 +1063,10 @@ pub fn confirmar_venta(
         }
     }
 
-    // BE-05: Rechazar pagos que no cubran (o excedan) el total esperado fuera de tolerancia de redondeo comercial
-    let tolerancia_centavos = if redondeo_pesos > 0 {
-        (redondeo_pesos * 100) / 2 + 100
-    } else {
-        100
-    };
+    // BE-05 / N-P1-27: tolerancia estricta (no admitir subpagos de hasta $51 ARS).
+    // `total_esperado` ya incorpora `redondear_comercial`, por lo que solo se admite
+    // hasta 1 centavo por tramo de pago para absorber diferencias mínimas de prorrateo.
+    let tolerancia_centavos = i64::try_from(entrada.pagos.len()).unwrap_or(1).max(1);
     let total_esperado = if entrada.pagos.len() == 1 {
         let base_1 = neto_desc.saturating_add(ajuste_pago_total);
         // Recálculo exacto para pago único desde neto_desc (BE-12)
@@ -979,7 +1109,12 @@ pub fn confirmar_venta(
         .saturating_sub(neto_desc)
         .saturating_sub(ajuste_pago_centavos);
 
-    // 3. Vuelto en efectivo (BE-37: si omite abonado/0 en efectivo, normaliza al monto efectivo)
+    // 3. Vuelto en efectivo (rechaza abonado negativo; 0 en efectivo normaliza al monto efectivo)
+    if entrada.abonado_centavos < 0 {
+        return Err(ErrorMostrador::Validacion(
+            "El efectivo abonado no puede ser negativo.".to_string(),
+        ));
+    }
     let (abonado, vuelto) = if monto_efectivo > 0 {
         if entrada.abonado_centavos > 0 {
             if entrada.abonado_centavos < monto_efectivo {
@@ -1040,8 +1175,8 @@ pub fn confirmar_venta(
     for l in &calculadas {
         let base_linea = if subtotal > 0 {
             let prop = i128::from(total_final) * i128::from(l.total_linea_centavos);
-            i64::try_from((prop + i128::from(subtotal) / 2) / i128::from(subtotal))
-                .unwrap_or(l.total_linea_centavos)
+            let red = crate::core::dinero::div_redondear_half_up_i128(prop, i128::from(subtotal))?;
+            i64::try_from(red).unwrap_or(l.total_linea_centavos)
         } else {
             l.total_linea_centavos
         };
@@ -1101,12 +1236,66 @@ pub fn confirmar_venta(
     )?;
     let venta_id = tx.last_insert_rowid();
 
+    // P0-C: reservar la clave antes de cualquier mutación de stock o pagos.
+    // Si la transacción revierte, la reserva también se revierte.
+    if let Some(ref clave) = idempotency_key {
+        tx.execute(
+            "INSERT INTO ventas_idempotencia (clave, venta_id, usuario_id, payload_hash, creado_en)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![clave, venta_id, actor.usuario_id, payload_hash, ahora],
+        )?;
+    }
+
     for l in &calculadas {
+        let mut componentes_snapshot_json: Option<String> = None;
+        let comps_combo: Vec<(i64, i64, String, String, i64, i64)> = if let (true, Some(pid)) =
+            (l.es_combo, l.producto_id)
+        {
+            let mut stmt_cc = tx.prepare(
+                    "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.stock_milli, p.controla_stock
+                     FROM combo_componentes cc
+                     JOIN productos p ON p.id = cc.componente_producto_id
+                     WHERE cc.combo_producto_id = ?1",
+                )?;
+            let filas = stmt_cc
+                .query_map([pid], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt_cc);
+            if !filas.is_empty() {
+                let snap: Vec<serde_json::Value> = filas
+                    .iter()
+                    .map(|(cid, cant_comp, csku, cnom, _, cctrl)| {
+                        serde_json::json!({
+                            "producto_id": cid,
+                            "cantidad_milli": cant_comp,
+                            "sku": csku,
+                            "nombre": cnom,
+                            "controla_stock": *cctrl != 0,
+                        })
+                    })
+                    .collect();
+                componentes_snapshot_json = Some(serde_json::to_string(&snap)?);
+            }
+            filas
+        } else {
+            Vec::new()
+        };
+
         tx.execute(
             "INSERT INTO venta_items
                 (venta_id, producto_id, variante_id, sku, nombre, variante, unidad, cantidad_milli,
-                 precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps, total_linea_centavos, nota)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps, total_linea_centavos,
+                 nota, componentes_snapshot_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 venta_id,
                 l.producto_id,
@@ -1120,7 +1309,8 @@ pub fn confirmar_venta(
                 l.costo_unit_centavos,
                 i64::from(l.alicuota_iva_bps),
                 l.total_linea_centavos,
-                l.nota
+                l.nota,
+                componentes_snapshot_json
             ],
         )?;
         if let Some(var_id) = l.variante_id {
@@ -1132,32 +1322,16 @@ pub fn confirmar_venta(
         if let Some(pid) = l.producto_id {
             if l.es_combo {
                 // BE-11: descontar componentes de combo en stock y kardex
-                let mut stmt_cc = tx.prepare(
-                    "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.stock_milli, p.controla_stock
-                     FROM combo_componentes cc
-                     JOIN productos p ON p.id = cc.componente_producto_id
-                     WHERE cc.combo_producto_id = ?1",
-                )?;
-                let comps = stmt_cc
-                    .query_map([pid], |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, i64>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, i64>(4)?,
-                            r.get::<_, i64>(5)?,
-                        ))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(stmt_cc);
-                for (cid, cant_comp, csku, cnom, cstk, cctrl) in comps {
+                for (cid, cant_comp, csku, cnom, cstk, cctrl) in comps_combo {
                     if cctrl == 0 {
                         continue;
                     }
-                    let consumo = i64::try_from(
-                        (i128::from(cant_comp) * i128::from(l.cantidad_milli) + 500) / 1000,
+                    let consumo = crate::core::dinero::div_redondear_half_up_i128(
+                        i128::from(cant_comp) * i128::from(l.cantidad_milli),
+                        1000,
                     )
+                    .ok()
+                    .and_then(|v| i64::try_from(v).ok())
                     .unwrap_or(0);
                     if consumo <= 0 {
                         continue;
@@ -1168,10 +1342,13 @@ pub fn confirmar_venta(
                             l.nombre
                         )));
                     }
-                    let nuevo_c = cstk.saturating_sub(consumo);
-                    tx.execute(
-                        "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
-                        params![nuevo_c, ahora, cid],
+                    // P0-B: descuento relativo para no pisar stock de líneas previas del mismo ticket.
+                    let stock_resultante: i64 = tx.query_row(
+                        "UPDATE productos
+                         SET stock_milli = stock_milli - ?1, actualizado_en = ?2
+                         WHERE id = ?3 RETURNING stock_milli",
+                        params![consumo, ahora, cid],
+                        |r| r.get(0),
                     )?;
                     tx.execute(
                         "INSERT INTO movimientos_stock
@@ -1184,7 +1361,7 @@ pub fn confirmar_venta(
                             csku,
                             cnom,
                             -consumo,
-                            nuevo_c,
+                            stock_resultante,
                             format!("Venta #{venta_id} (combo '{}')", l.sku),
                             venta_id,
                             actor.usuario_id
@@ -1192,10 +1369,13 @@ pub fn confirmar_venta(
                     )?;
                 }
             } else if l.controla_stock {
-                let nuevo_stock = l.stock_actual.saturating_sub(l.cantidad_milli);
-                tx.execute(
-                    "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
-                    params![nuevo_stock, ahora, pid],
+                // P0-B: descuento relativo + RETURNING para kardex coherente con líneas repetidas.
+                let stock_resultante: i64 = tx.query_row(
+                    "UPDATE productos
+                     SET stock_milli = stock_milli - ?1, actualizado_en = ?2
+                     WHERE id = ?3 RETURNING stock_milli",
+                    params![l.cantidad_milli, ahora, pid],
+                    |r| r.get(0),
                 )?;
                 // BE-11: descontar lotes no vencidos por orden FEFO si el producto tiene lotes cargados
                 let mut restante = l.cantidad_milli;
@@ -1227,6 +1407,21 @@ pub fn confirmar_venta(
                         params![venta_id, pid, lid, tomar],
                     )?;
                     restante -= tomar;
+                }
+                if restante > 0 {
+                    // P1-16: si el producto usa lotes y no alcanzan los vigentes, abortar la venta
+                    // (la transacción revierte el descuento de stock ya aplicado).
+                    let total_lotes: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM producto_lotes WHERE producto_id = ?1",
+                        [pid],
+                        |r| r.get(0),
+                    )?;
+                    if total_lotes > 0 && !permitir_negativo {
+                        return Err(ErrorMostrador::Validacion(format!(
+                            "Stock insuficiente en lotes vigentes para '{}': faltan {} milésimas por cubrir.",
+                            l.nombre, restante
+                        )));
+                    }
                 }
                 // BED-012: marcar series disponibles como vendidas (coincidencia en nota o FIFO si hay unidades enteras).
                 let nota_limpia = l.nota.trim();
@@ -1268,7 +1463,7 @@ pub fn confirmar_venta(
                         l.sku,
                         l.nombre,
                         -l.cantidad_milli,
-                        nuevo_stock,
+                        stock_resultante,
                         format!("Venta #{venta_id}"),
                         venta_id,
                         actor.usuario_id
@@ -1605,6 +1800,33 @@ pub fn listar_ventas(
     Ok(out)
 }
 
+/// Tupla con los campos persistidos en el snapshot JSON de un componente de combo.
+pub(crate) type ComponenteSnapshot = (i64, i64, String, String, i64);
+
+/// Parsea el snapshot JSON de componentes de un combo guardado en `venta_items`.
+pub(crate) fn parsear_snapshot_combo(json: &str) -> Option<Vec<ComponenteSnapshot>> {
+    let val: serde_json::Value = serde_json::from_str(json).ok()?;
+    let arr = val.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let cid = item.get("producto_id")?.as_i64()?;
+        let cant_comp = item.get("cantidad_milli")?.as_i64()?;
+        let csku = item.get("sku")?.as_str()?.to_string();
+        let cnom = item.get("nombre")?.as_str()?.to_string();
+        let cctrl = i64::from(
+            item.get("controla_stock")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+        );
+        out.push((cid, cant_comp, csku, cnom, cctrl));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 /// Anula una venta de forma atómica; **bloquea anular ventas con devoluciones parciales (`FIN-02`)**.
 pub fn anular_venta(
     conn: &mut Connection,
@@ -1647,9 +1869,10 @@ pub fn anular_venta(
         params![ahora, venta_id],
     )?;
 
-    // Restaura stock (productos, variantes y componentes de combos)
+    // Restaura stock (productos, variantes y receta vendida de combos — N-P2-18).
     let mut stmt_it = tx.prepare(
-        "SELECT producto_id, variante_id, sku, nombre, cantidad_milli FROM venta_items WHERE venta_id = ?1",
+        "SELECT producto_id, variante_id, sku, nombre, cantidad_milli, componentes_snapshot_json
+         FROM venta_items WHERE venta_id = ?1",
     )?;
     let items_rows = stmt_it.query_map([venta_id], |r| {
         Ok((
@@ -1658,6 +1881,7 @@ pub fn anular_venta(
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, i64>(4)?,
+            r.get::<_, Option<String>>(5)?,
         ))
     })?;
     let mut items_vec = Vec::new();
@@ -1666,25 +1890,75 @@ pub fn anular_venta(
     }
     drop(stmt_it);
 
-    for (pid_opt, var_opt, sku, nombre, qty) in items_vec {
+    for (pid_opt, var_opt, sku, nombre, qty, snapshot_opt) in items_vec {
         if let Some(var_id) = var_opt {
             tx.execute(
                 "UPDATE producto_variantes SET stock_milli = stock_milli + ?1 WHERE id = ?2",
                 params![qty, var_id],
             )?;
         }
+        // Si la venta guardó snapshot de componentes (migración 016), restaurar exactamente esa receta.
+        let comps_snapshot = snapshot_opt.as_deref().and_then(parsear_snapshot_combo);
+
+        if let Some(comps) = comps_snapshot {
+            for (cid, cant_comp, csku, cnom, cctrl) in comps {
+                if cctrl == 0 {
+                    continue;
+                }
+                let delta_c = crate::core::dinero::div_redondear_half_up_i128(
+                    i128::from(cant_comp) * i128::from(qty),
+                    1000,
+                )
+                .ok()
+                .and_then(|v| i64::try_from(v).ok())
+                .unwrap_or(0);
+                if delta_c <= 0 {
+                    continue;
+                }
+                let stock_resultante_opt: Option<i64> = tx
+                    .query_row(
+                        "UPDATE productos
+                         SET stock_milli = stock_milli + ?1, actualizado_en = ?2
+                         WHERE id = ?3 RETURNING stock_milli",
+                        params![delta_c, ahora, cid],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(stock_resultante) = stock_resultante_opt {
+                    tx.execute(
+                        "INSERT INTO movimientos_stock
+                            (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
+                             stock_resultante_milli, motivo, referencia_id, usuario_id)
+                         VALUES (?1, ?2, ?3, ?4, 'anulacion', ?5, ?6, ?7, ?8, ?9)",
+                        params![
+                            ahora,
+                            cid,
+                            csku,
+                            cnom,
+                            delta_c,
+                            stock_resultante,
+                            format!("Anulación venta #{venta_id} (combo '{sku}')"),
+                            venta_id,
+                            actor.usuario_id
+                        ],
+                    )?;
+                }
+            }
+            continue;
+        }
+
         if let Some(pid) = pid_opt {
-            let stk_opt: Option<(i64, i64, i64)> = tx
+            let ctrl_combo: Option<(i64, i64)> = tx
                 .query_row(
-                    "SELECT stock_milli, controla_stock, es_combo FROM productos WHERE id = ?1",
+                    "SELECT controla_stock, es_combo FROM productos WHERE id = ?1",
                     [pid],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            if let Some((stk, ctrl, es_combo)) = stk_opt {
+            if let Some((ctrl, es_combo)) = ctrl_combo {
                 if es_combo != 0 {
                     let mut stmt_cc = tx.prepare(
-                        "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.stock_milli, p.controla_stock
+                        "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.controla_stock
                          FROM combo_componentes cc
                          JOIN productos p ON p.id = cc.componente_producto_id
                          WHERE cc.combo_producto_id = ?1",
@@ -1697,25 +1971,31 @@ pub fn anular_venta(
                                 r.get::<_, String>(2)?,
                                 r.get::<_, String>(3)?,
                                 r.get::<_, i64>(4)?,
-                                r.get::<_, i64>(5)?,
                             ))
                         })?
                         .collect::<Result<Vec<_>, _>>()?;
                     drop(stmt_cc);
-                    for (cid, cant_comp, csku, cnom, cstk, cctrl) in comps {
+                    for (cid, cant_comp, csku, cnom, cctrl) in comps {
                         if cctrl == 0 {
                             continue;
                         }
-                        let delta_c =
-                            i64::try_from((i128::from(cant_comp) * i128::from(qty) + 500) / 1000)
-                                .unwrap_or(0);
+                        let delta_c = crate::core::dinero::div_redondear_half_up_i128(
+                            i128::from(cant_comp) * i128::from(qty),
+                            1000,
+                        )
+                        .ok()
+                        .and_then(|v| i64::try_from(v).ok())
+                        .unwrap_or(0);
                         if delta_c <= 0 {
                             continue;
                         }
-                        let nuevo_c = cstk.saturating_add(delta_c);
-                        tx.execute(
-                            "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
-                            params![nuevo_c, ahora, cid],
+                        // P0-B: reposición relativa + RETURNING para kardex coherente.
+                        let stock_resultante: i64 = tx.query_row(
+                            "UPDATE productos
+                             SET stock_milli = stock_milli + ?1, actualizado_en = ?2
+                             WHERE id = ?3 RETURNING stock_milli",
+                            params![delta_c, ahora, cid],
+                            |r| r.get(0),
                         )?;
                         tx.execute(
                             "INSERT INTO movimientos_stock
@@ -1728,7 +2008,7 @@ pub fn anular_venta(
                                 csku,
                                 cnom,
                                 delta_c,
-                                nuevo_c,
+                                stock_resultante,
                                 format!("Anulación venta #{venta_id} (combo '{sku}')"),
                                 venta_id,
                                 actor.usuario_id
@@ -1736,10 +2016,13 @@ pub fn anular_venta(
                         )?;
                     }
                 } else if ctrl != 0 {
-                    let nuevo = stk.saturating_add(qty);
-                    tx.execute(
-                        "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
-                        params![nuevo, ahora, pid],
+                    // P0-B: reposición relativa + RETURNING para kardex coherente.
+                    let stock_resultante: i64 = tx.query_row(
+                        "UPDATE productos
+                         SET stock_milli = stock_milli + ?1, actualizado_en = ?2
+                         WHERE id = ?3 RETURNING stock_milli",
+                        params![qty, ahora, pid],
+                        |r| r.get(0),
                     )?;
                     tx.execute(
                         "INSERT INTO movimientos_stock
@@ -1752,7 +2035,7 @@ pub fn anular_venta(
                             sku,
                             nombre,
                             qty,
-                            nuevo,
+                            stock_resultante,
                             format!("Anulación venta #{venta_id}"),
                             venta_id,
                             actor.usuario_id

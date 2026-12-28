@@ -254,65 +254,60 @@ pub fn validar_pin(raw: &str) -> Result<String, ErrorMostrador> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
+    type TestRes = Result<(), Box<dyn std::error::Error>>;
+
     #[test]
-    fn valida_cuit_argentino_modulo_11() {
-        assert_eq!(
-            validar_cuit_argentino("20111111112").unwrap(),
-            "20-11111111-2"
-        );
+    fn valida_cuit_argentino_modulo_11() -> TestRes {
+        assert_eq!(validar_cuit_argentino("20111111112")?, "20-11111111-2");
         assert!(validar_cuit_argentino("30-71122334-5").is_err());
-        assert_eq!(
-            validar_cuit_argentino("20-11111111-2").unwrap(),
-            "20-11111111-2"
-        );
+        assert_eq!(validar_cuit_argentino("20-11111111-2")?, "20-11111111-2");
         assert!(validar_cuit_argentino("20-11111111-9").is_err());
         assert!(validar_cuit_argentino("123").is_err());
+        Ok(())
     }
 
     #[test]
-    fn valida_ean13_gs1() {
-        assert_eq!(validar_ean13("7790895000997").unwrap(), "7790895000997");
+    fn valida_ean13_gs1() -> TestRes {
+        assert_eq!(validar_ean13("7790895000997")?, "7790895000997");
         assert!(validar_ean13("7790895000998").is_err());
         assert!(validar_ean13("77908950009").is_err());
+        Ok(())
     }
 
     #[test]
-    fn valida_telefono_email_sku_pin() {
-        assert_eq!(validar_telefono("").unwrap(), "");
-        assert_eq!(
-            validar_telefono("+54 11 5555-0100").unwrap(),
-            "+54 11 5555-0100"
-        );
+    fn valida_telefono_email_sku_pin() -> TestRes {
+        assert_eq!(validar_telefono("")?, "");
+        assert_eq!(validar_telefono("+54 11 5555-0100")?, "+54 11 5555-0100");
         assert!(validar_telefono("------").is_err());
         assert!(validar_telefono("11.5555.0100").is_err());
 
-        assert_eq!(
-            validar_email("ventas@local.com.ar").unwrap(),
-            "ventas@local.com.ar"
-        );
+        assert_eq!(validar_email("ventas@local.com.ar")?, "ventas@local.com.ar");
         assert!(validar_email("mal@").is_err());
         assert!(validar_email("sin-arroba.com").is_err());
 
-        assert_eq!(validar_sku("FER-012/A").unwrap(), "FER-012/A");
+        assert_eq!(validar_sku("FER-012/A")?, "FER-012/A");
         assert!(validar_sku("mal sku").is_err());
 
-        assert_eq!(validar_pin("1234").unwrap(), "1234");
+        assert_eq!(validar_pin("1234")?, "1234");
         assert!(validar_pin("123").is_err());
         assert!(validar_pin("12ab").is_err());
+        Ok(())
     }
 
     #[test]
-    fn cumple_vectores_paridad_ssot_validacion() {
+    fn cumple_vectores_paridad_ssot_validacion() -> TestRes {
         let raw = include_str!("../../../fixtures/vectores_paridad.json");
-        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(raw)?;
         let v = &doc["validacion"];
 
-        for caso in v["validar_cuit_argentino"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_cuit_argentino"]
+            .as_array()
+            .ok_or("falta array")?
+        {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             let got = validar_cuit_argentino(ent).ok();
             assert_eq!(
                 got.as_deref(),
@@ -320,8 +315,8 @@ mod tests {
                 "validar_cuit_argentino({ent})"
             );
         }
-        for caso in v["validar_cbu_cvu"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_cbu_cvu"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             let got = validar_cbu_cvu(ent).ok().map(|(t, _)| t);
             assert_eq!(
                 got,
@@ -329,8 +324,8 @@ mod tests {
                 "validar_cbu_cvu({ent})"
             );
         }
-        for caso in v["validar_dni_argentino"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_dni_argentino"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             let got = validar_dni_argentino(ent).ok();
             assert_eq!(
                 got.as_deref(),
@@ -338,53 +333,54 @@ mod tests {
                 "validar_dni_argentino({ent})"
             );
         }
-        for caso in v["validar_ean13"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_ean13"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             assert_eq!(
                 validar_ean13(ent).is_ok(),
-                caso["esperado"].as_bool().unwrap(),
+                caso["esperado"].as_bool().ok_or("falta esperado")?,
                 "validar_ean13({ent})"
             );
         }
-        for caso in v["validar_ean8"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_ean8"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             assert_eq!(
                 validar_ean8(ent).is_ok(),
-                caso["esperado"].as_bool().unwrap(),
+                caso["esperado"].as_bool().ok_or("falta esperado")?,
                 "validar_ean8({ent})"
             );
         }
-        for caso in v["validar_telefono"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_telefono"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             assert_eq!(
                 validar_telefono(ent).is_ok(),
-                caso["esperado"].as_bool().unwrap(),
+                caso["esperado"].as_bool().ok_or("falta esperado")?,
                 "validar_telefono({ent})"
             );
         }
-        for caso in v["validar_email"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_email"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             assert_eq!(
                 validar_email(ent).is_ok(),
-                caso["esperado"].as_bool().unwrap(),
+                caso["esperado"].as_bool().ok_or("falta esperado")?,
                 "validar_email({ent})"
             );
         }
-        for caso in v["validar_sku"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_sku"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             assert_eq!(
                 validar_sku(ent).is_ok(),
-                caso["esperado"].as_bool().unwrap(),
+                caso["esperado"].as_bool().ok_or("falta esperado")?,
                 "validar_sku({ent})"
             );
         }
-        for caso in v["validar_pin"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in v["validar_pin"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             assert_eq!(
                 validar_pin(ent).is_ok(),
-                caso["esperado"].as_bool().unwrap(),
+                caso["esperado"].as_bool().ok_or("falta esperado")?,
                 "validar_pin({ent})"
             );
         }
+        Ok(())
     }
 }

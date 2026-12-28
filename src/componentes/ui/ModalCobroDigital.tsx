@@ -5,15 +5,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { toast } from "sonner";
 import { BadgeEstado } from "./BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "./CodigoQr";
+import { useModalAccesible } from "./useModalAccesible";
 import {
   cancelarCobroDigital,
   consultarEstadoCobroDigital,
   type CobroDigital,
   type EstadoCobroDigital,
 } from "../../lib/arca";
+import { notificar } from "../../lib/avisos";
 import { formatearCentavosEs } from "../../lib/dinero";
 import { extraerMensajeError } from "../../lib/ipc";
 
@@ -46,10 +47,21 @@ export function ModalCobroDigital({
   const ref = useRef<HTMLDialogElement>(null);
   const onAprobadoRef = useRef(onAprobado);
   onAprobadoRef.current = onAprobado;
+  const enCursoRef = useRef(false);
+  const mountedRef = useRef(true);
+  const aprobadoRef = useRef(false);
   const [cobro, setCobro] = useState<CobroDigital | null>(cobroInicial);
   const [cancelando, setCancelando] = useState(false);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    aprobadoRef.current = false;
     setCobro(cobroInicial);
   }, [cobroInicial]);
 
@@ -61,23 +73,45 @@ export function ModalCobroDigital({
   }, [abierto]);
 
   useEffect(() => {
-    if (!abierto || !cobro || cobro.estado !== "pendiente") return;
+    const dlg = ref.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
+
+  useModalAccesible({ abierto, contenedor: ref, alEscape: onCerrar });
+
+  useEffect(() => {
+    if (!abierto || !cobro || cobro.estado !== "pendiente" || aprobadoRef.current) return;
     const id = cobro.id;
     const timer = window.setInterval(() => {
+      if (enCursoRef.current || !mountedRef.current) return;
+      enCursoRef.current = true;
       void consultarEstadoCobroDigital(id)
         .then((actual) => {
+          if (!mountedRef.current) return;
           setCobro(actual);
           if (actual.estado === "aprobado") {
-            toast.success("Cobro aprobado.");
+            window.clearInterval(timer);
+            if (aprobadoRef.current) return;
+            aprobadoRef.current = true;
+            notificar({ id: "cobro-aprobado", tono: "exito", texto: "Cobro aprobado." });
             onAprobadoRef.current?.(actual);
           } else if (actual.estado === "rechazado") {
-            toast.error("El cobro fue rechazado.");
+            notificar({ id: "cobro-rechazado", tono: "error", texto: "El cobro fue rechazado." });
           } else if (actual.estado === "vencido") {
-            toast.warning("El cobro venció sin acreditarse.");
+            notificar({
+              id: "cobro-vencido",
+              tono: "aviso",
+              texto: "El cobro venció sin acreditarse.",
+            });
           }
         })
         .catch(() => {
           // Reintenta en el próximo ciclo sin interrumpir al cliente frente al QR.
+        })
+        .finally(() => {
+          enCursoRef.current = false;
         });
     }, 3000);
     return () => window.clearInterval(timer);
@@ -91,13 +125,21 @@ export function ModalCobroDigital({
     setCancelando(true);
     try {
       const res = await cancelarCobroDigital(cobro.id);
-      setCobro(res);
-      toast.info("Cobro cancelado.");
+      if (mountedRef.current) {
+        setCobro(res);
+        notificar({ id: "cobro-cancelado", tono: "info", texto: "Cobro cancelado." });
+      }
       onCerrar();
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo cancelar el cobro."));
+      if (mountedRef.current) {
+        notificar({
+          id: "cobro-cancelar-error",
+          tono: "error",
+          texto: extraerMensajeError(err, "No se pudo cancelar el cobro."),
+        });
+      }
     } finally {
-      setCancelando(false);
+      if (mountedRef.current) setCancelando(false);
     }
   }
 

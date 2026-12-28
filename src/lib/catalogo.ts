@@ -598,8 +598,8 @@ export async function guardarImagenProducto(
 ): Promise<ResultadoImagenProducto> {
   return invocarSeguro<ResultadoImagenProducto>("guardar_imagen_producto", {
     token: obtenerTokenSesion(),
-    producto_id: productoId,
-    bytes_base64: bytesBase64,
+    productoId,
+    bytesBase64,
     alt: alt || null,
   });
 }
@@ -611,8 +611,8 @@ export async function guardarImagenVariante(
 ): Promise<ResultadoImagenProducto> {
   return invocarSeguro<ResultadoImagenProducto>("guardar_imagen_variante", {
     token: obtenerTokenSesion(),
-    variante_id: varianteId,
-    bytes_base64: bytesBase64,
+    varianteId,
+    bytesBase64,
     alt: alt || null,
   });
 }
@@ -620,14 +620,14 @@ export async function guardarImagenVariante(
 export async function eliminarImagenProducto(productoId: number): Promise<void> {
   await invocarSeguro<unknown>("eliminar_imagen_producto", {
     token: obtenerTokenSesion(),
-    producto_id: productoId,
+    productoId,
   });
 }
 
 export async function eliminarImagenVariante(varianteId: number): Promise<void> {
   await invocarSeguro<unknown>("eliminar_imagen_variante", {
     token: obtenerTokenSesion(),
-    variante_id: varianteId,
+    varianteId,
   });
 }
 
@@ -661,12 +661,12 @@ export async function previsualizarProximoSku(params: {
   if (!enEntornoTauri()) return "ART-0001";
   return invocarSeguro<string>("previsualizar_proximo_sku", {
     token: obtenerTokenSesion(),
-    categoria_id: params.categoria_id ?? null,
+    categoriaId: params.categoria_id ?? null,
     nombre: params.nombre ?? null,
     marca: params.marca ?? null,
     talle: params.talle ?? null,
     color: params.color ?? null,
-    codigo_barras: params.codigo_barras ?? null,
+    codigoBarras: params.codigo_barras ?? null,
   });
 }
 
@@ -682,7 +682,7 @@ export async function previsualizarImportacionCsv(
 ): Promise<PreviewImportacionCsv> {
   return invocarSeguro<PreviewImportacionCsv>("previsualizar_importacion_csv", {
     token: obtenerTokenSesion(),
-    contenido_csv: contenidoCsv,
+    contenidoCsv,
   });
 }
 
@@ -692,8 +692,8 @@ export async function importarProductosCsv(
 ): Promise<ResultadoImportacionCsv> {
   return invocarSeguro<ResultadoImportacionCsv>("importar_productos_csv", {
     token: obtenerTokenSesion(),
-    contenido_csv: contenidoCsv,
-    actualizar_existentes: actualizarExistentes,
+    contenidoCsv,
+    actualizarExistentes,
   });
 }
 
@@ -701,7 +701,7 @@ export async function listarSeriesProducto(productoId: number): Promise<SeriePro
   if (!enEntornoTauri()) return [];
   return invocarSeguro<SerieProducto[]>("listar_series_producto", {
     token: obtenerTokenSesion(),
-    producto_id: productoId,
+    productoId,
   });
 }
 
@@ -736,6 +736,6 @@ export async function obtenerUltimoCostoProducto(
   if (!enEntornoTauri()) return null;
   return invocarSeguro<UltimoCostoProducto>("obtener_ultimo_costo_producto", {
     token: obtenerTokenSesion(),
-    producto_id: productoId,
+    productoId,
   });
 }

@@ -115,7 +115,8 @@ pub fn parsear_ean13_balanza(codigo: &str, cfg: &ConfigBalanza) -> Option<Lectur
 
     if modo == "peso" {
         let factor = 10_i128.pow(cfg.decimales_peso);
-        let milli = (valor_raw * 1000 + factor / 2) / factor;
+        let milli =
+            crate::core::dinero::div_redondear_half_up_i128(valor_raw * 1000, factor).ok()?;
         Some(LecturaBalanza {
             modo: "peso".to_string(),
             codigo_plu,
@@ -126,7 +127,8 @@ pub fn parsear_ean13_balanza(codigo: &str, cfg: &ConfigBalanza) -> Option<Lectur
         })
     } else {
         let factor = 10_i128.pow(cfg.decimales_precio);
-        let centavos = (valor_raw * 100 + factor / 2) / factor;
+        let centavos =
+            crate::core::dinero::div_redondear_half_up_i128(valor_raw * 100, factor).ok()?;
         Some(LecturaBalanza {
             modo: "precio".to_string(),
             codigo_plu,

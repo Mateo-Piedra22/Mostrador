@@ -4,16 +4,17 @@
  * o saltar en cualquier momento con `"Completar después"`.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
-import { toast } from "sonner";
 import { usePerfil } from "../../lib/ContextoPerfil";
+import { notificar } from "../../lib/avisos";
 import { extraerMensajeError } from "../../lib/ipc";
 import {
   guardarPerfilComercio,
   type AnchoTicketPerfil,
 } from "../../lib/perfil";
 import { actualizarModulosRubro, obtenerPresetRubro } from "../../lib/tauri";
+import { useModalAccesible } from "./useModalAccesible";
 
 const RUBROS = [
   { id: "general", etiqueta: "Comercio general" },
@@ -33,6 +34,17 @@ export function AsistenteInicial({ onTerminar }: { onTerminar: () => void }) {
   const [direccion, setDireccion] = useState(perfil.direccion || "");
   const [ancho, setAncho] = useState<AnchoTicketPerfil>(perfil.ancho_ticket || "80mm");
   const [guardando, setGuardando] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const montadoRef = useRef(true);
+
+  useEffect(() => {
+    montadoRef.current = true;
+    return () => {
+      montadoRef.current = false;
+    };
+  }, []);
+
+  useModalAccesible({ abierto: true, contenedor: cardRef, noModal: true });
 
   async function finalizar(saltar: boolean) {
     setGuardando(true);
@@ -50,7 +62,7 @@ export function AsistenteInicial({ onTerminar }: { onTerminar: () => void }) {
           onboarding_completado: true,
         });
         actualizarPerfilLocal(guardado);
-        toast.success("Todo listo para empezar a vender.");
+        notificar({ id: "onboarding-listo", tono: "exito", texto: "Todo listo para empezar a vender." });
       } else {
         const guardado = await guardarPerfilComercio({
           ...perfil,
@@ -58,17 +70,23 @@ export function AsistenteInicial({ onTerminar }: { onTerminar: () => void }) {
         });
         actualizarPerfilLocal(guardado);
       }
-      onTerminar();
+      if (montadoRef.current) onTerminar();
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo guardar la configuración inicial."));
+      if (montadoRef.current) {
+        notificar({
+          id: "onboarding-error",
+          tono: "error",
+          texto: extraerMensajeError(err, "No se pudo guardar la configuración inicial."),
+        });
+      }
     } finally {
-      setGuardando(false);
+      if (montadoRef.current) setGuardando(false);
     }
   }
 
   return (
     <div className="login-wrap">
-      <div className="card login-card" style={{ maxWidth: 520 }}>
+      <div ref={cardRef} className="card login-card" style={{ maxWidth: 520 }}>
         <div className="card-head">
           <h1 style={{ margin: 0, fontSize: "1.3rem" }}>Bienvenido a Mostrador</h1>
           <span className="chip info">Paso {paso} de 3</span>

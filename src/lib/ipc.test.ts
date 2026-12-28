@@ -111,4 +111,40 @@ describe("lib/ipc (SSOT de comunicación Tauri v2)", () => {
     expect(onSesionInvalida).not.toHaveBeenCalled();
     expect(mock.llamadas()).toHaveLength(4);
   });
+
+  it("registra errores no tipados en registrar_error_front sin alterar el error original ni recursar", async () => {
+    const errorCrudo = new Error("Fallo inesperado en bridge");
+    const mock = instalarMockTauri({
+      operacion_fallida: () => {
+        throw errorCrudo;
+      },
+      registrar_error_front: () => undefined,
+    });
+
+    guardarTokenSesion("tok-ipc-err");
+    await expect(invocarSeguro("operacion_fallida")).rejects.toBe(errorCrudo);
+
+    const reportes = mock.llamadasDe("registrar_error_front");
+    expect(reportes).toHaveLength(1);
+    expect(reportes[0]?.args).toMatchObject({
+      token: "tok-ipc-err",
+      codigo: "IPC_ERROR",
+      mensaje: "Fallo inesperado en bridge",
+      modulo: "ipc",
+    });
+    expect(String(reportes[0]?.args?.["stack"] ?? "")).toContain("Fallo inesperado en bridge");
+
+    // Si registrar_error_front falla al reportar, la rama .catch absorbe el error silenciosamente
+    mock.limpiarLlamadas();
+    mock.cuando("registrar_error_front", () => {
+      throw new Error("Log local inaccesible");
+    });
+    await expect(invocarSeguro("operacion_fallida")).rejects.toBe(errorCrudo);
+    expect(mock.llamadasDe("registrar_error_front")).toHaveLength(1);
+
+    // Si registrar_error_front es el comando invocado directamente, no debe recursar
+    mock.limpiarLlamadas();
+    await expect(invocarSeguro("registrar_error_front")).rejects.toThrow("Log local inaccesible");
+    expect(mock.llamadasDe("registrar_error_front")).toHaveLength(1);
+  });
 });

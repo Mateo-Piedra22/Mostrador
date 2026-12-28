@@ -93,7 +93,10 @@ describe("CodigoQr", () => {
 
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(payload);
-      expect(toastSuccessMock).toHaveBeenCalledWith("Código copiado al portapapeles.");
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "Código copiado al portapapeles.",
+        expect.any(Object),
+      );
     });
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
@@ -110,7 +113,10 @@ describe("CodigoQr", () => {
     fireEvent.click(screen.getByRole("button", { name: /Copiar código/i }));
 
     await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalledWith("No se pudo copiar el código.");
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "No se pudo copiar el código.",
+        expect.any(Object),
+      );
     });
     expect(toastSuccessMock).not.toHaveBeenCalled();
   });

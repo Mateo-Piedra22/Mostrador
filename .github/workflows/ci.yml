@@ -52,6 +52,9 @@ jobs:
       - name: Verificar diseño, tokens y copy humano (UI gate)
         run: node scripts/verificar-ui.mjs
 
+      - name: Verificar contrato IPC (camelCase)
+        run: node scripts/verificar-ipc.mjs
+
   e2e:
     name: Pruebas E2E, Visual, Responsive y WCAG (Playwright)
     runs-on: ubuntu-latest
@@ -72,6 +75,9 @@ jobs:
       - name: Instalar dependencias
         run: pnpm install --frozen-lockfile
 
+      - name: Verificar contrato IPC (camelCase)
+        run: node scripts/verificar-ipc.mjs
+
       - name: Instalar Chromium para Playwright
         run: pnpm exec playwright install --with-deps chromium
 
@@ -82,6 +88,17 @@ jobs:
         env:
           PW_SCREENSHOT_DIR: test-results
         run: pnpm exec playwright test
+
+      - name: Subir artefactos Playwright ante fallo
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-ci-fallos
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   rust:
     name: Backend Rust (Fmt, Clippy y Tests)
@@ -131,10 +148,10 @@ jobs:
       - name: Auditar dependencias npm/pnpm (bloqueante)
         run: pnpm audit --audit-level=high
 
-      - name: Instalar cargo-audit precompilado
+      - name: Instalar cargo-audit precompilado (versión fijada)
         uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11 (composite)
         with:
-          tool: cargo-audit
+          tool: cargo-audit@0.23.0
 
       - name: Auditar dependencias Cargo (bloqueante)
         run: cargo audit --file src-tauri/Cargo.lock

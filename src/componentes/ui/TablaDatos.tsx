@@ -2,7 +2,7 @@
  * Tabla operativa estandarizada con cabecera fija y modo tarjeta en contenedores `< 600px`.
  */
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export interface ColumnaTabla<T> {
   clave: string;
@@ -17,15 +17,40 @@ export function TablaDatos<T>({
   columnas,
   obtenerClave,
   vacio = "Sin registros para mostrar.",
+  alturaMaxima,
 }: {
   ariaLabel: string;
   filas: T[];
   columnas: Array<ColumnaTabla<T>>;
   obtenerClave: (fila: T, idx: number) => string | number;
   vacio?: ReactNode | undefined;
+  alturaMaxima?: string | number | undefined;
 }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [esScrollable, setEsScrollable] = useState(false);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const evaluar = () => {
+      setEsScrollable(el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+    };
+    evaluar();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(evaluar);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [filas.length, columnas.length, alturaMaxima]);
+
   return (
-    <div className="table-wrap" tabIndex={0} role="region" aria-label={ariaLabel}>
+    <div
+      ref={wrapRef}
+      className="table-wrap"
+      tabIndex={esScrollable ? 0 : undefined}
+      role="region"
+      aria-label={ariaLabel}
+      style={alturaMaxima !== undefined ? { maxHeight: alturaMaxima } : undefined}
+    >
       <table className="data tabla-responsiva">
         <thead>
           <tr>

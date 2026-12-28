@@ -68,17 +68,6 @@ pub fn listar_unidades(
     bd.con_conexion(|conn| auxiliares::listar_unidades(conn))
 }
 
-/// Crea o actualiza una unidad de medida.
-#[tauri::command]
-pub fn guardar_unidad(
-    bd: State<'_, BaseDatos>,
-    token: Option<String>,
-    entrada: UnidadMedida,
-) -> Result<UnidadMedida, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
-    bd.con_conexion(|conn| auxiliares::guardar_unidad(conn, &entrada))
-}
-
 /// Lista alícuotas de IVA oficiales ARCA.
 #[tauri::command]
 pub fn listar_alicuotas_iva(

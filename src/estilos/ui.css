@@ -80,8 +80,11 @@
   position: fixed;
   left: 12px;
   bottom: 62px;
-  width: 248px;
-  z-index: 60;
+  width: 256px;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: 90;
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line-strong);
@@ -144,6 +147,7 @@ dialog.drawer {
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-lg);
+  overscroll-behavior: contain;
   transform: translateX(0);
   transition: transform 240ms var(--ease-drawer);
 }
@@ -167,7 +171,48 @@ dialog.drawer.drawer-amplio {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px 16px;
+}
+
+/* Pie sticky de drawers con acciones siempre a la vista (P1-18 / N-P2-04) */
+.drawer-footer {
+  position: sticky;
+  bottom: -14px;
+  margin: 14px -16px -14px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding: 10px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  z-index: 3;
+}
+
+.drawer-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.drawer-grid-responsive {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+@media (max-width: 639px) {
+  .drawer-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 519px) {
+  .drawer-grid-responsive {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @starting-style {
@@ -268,6 +313,7 @@ dialog.drawer::backdrop {
   z-index: 50;
   max-height: 240px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -440,6 +486,7 @@ dialog.modal-paleta::backdrop {
 .paleta-lista {
   max-height: 360px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -519,6 +566,7 @@ dialog.modal-paleta::backdrop {
   gap: 8px;
 }
 
+/* Tarjeta uniforme: el estado de stock se comunica por .pos-stk-pill, sin franja lateral (P1-03) */
 .pos-prod-card {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr);
@@ -526,22 +574,13 @@ dialog.modal-paleta::backdrop {
   gap: 8px;
   padding: 8px 9px;
   border: 1px solid var(--line);
-  border-left: 3px solid var(--ok);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
   text-align: left;
   cursor: pointer;
   min-width: 0;
-  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms var(--ease-out);
-}
-
-.pos-prod-card.estado-warn {
-  border-left-color: var(--warn);
-}
-
-.pos-prod-card.estado-err {
-  border-left-color: var(--err);
+  transition: background-color 140ms ease, box-shadow 140ms ease, transform 140ms var(--ease-out);
 }
 
 .pos-prod-card:active:not(:disabled) {
@@ -550,8 +589,8 @@ dialog.modal-paleta::backdrop {
 
 @media (hover: hover) and (pointer: fine) {
   .pos-prod-card:hover:not(:disabled) {
-    border-color: var(--accent);
     background: var(--surface-hover);
+    box-shadow: var(--shadow-sm);
   }
 }
 
@@ -771,19 +810,6 @@ kbd {
   font-size: 1rem;
 }
 
-/* Alertas contextuales discretas sobre el contenido */
-.franja-alerta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 14px;
-  font-size: 0.84rem;
-  border-bottom: 1px solid var(--line);
-  background: var(--warn-soft);
-  color: var(--warn-text);
-}
-
 @media (max-width: 1279px) {
   .pos-shell {
     grid-template-columns: minmax(0, 1fr) minmax(320px, 360px);
@@ -854,8 +880,10 @@ kbd {
 
 /* Lista virtualizada */
 .lista-virtual-contenedor {
+  container-type: inline-size;
   max-height: 62dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
 }
@@ -885,6 +913,34 @@ kbd {
   top: 0;
   z-index: 2;
   min-height: 36px;
+}
+
+@container (min-width: 640px) {
+  .lista-virtual-contenedor .virtual-fila-grid {
+    grid-template-columns: minmax(56px, 76px) minmax(0, 1.8fr) minmax(60px, 76px) minmax(40px, 48px) minmax(76px, 88px) minmax(56px, 72px) minmax(84px, 98px);
+  }
+  .lista-virtual-contenedor .virtual-fila-grid.sin-acciones {
+    grid-template-columns: minmax(56px, 76px) minmax(0, 1.9fr) minmax(60px, 76px) minmax(40px, 48px) minmax(76px, 88px) minmax(56px, 72px);
+  }
+  .lista-virtual-contenedor .virtual-col-desktop {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@container (max-width: 639px) {
+  .lista-virtual-contenedor .virtual-fila-grid {
+    grid-template-columns: minmax(64px, 0.6fr) minmax(0, 1.4fr) minmax(76px, auto) auto;
+  }
+  .lista-virtual-contenedor .virtual-fila-grid.sin-acciones {
+    grid-template-columns: minmax(64px, 0.6fr) minmax(0, 1.4fr) minmax(76px, auto);
+  }
+  .lista-virtual-contenedor .virtual-col-desktop {
+    display: none;
+  }
 }
 
 @media (max-width: 900px) {
@@ -1024,8 +1080,8 @@ kbd {
 }
 
 .pos-prod-card:disabled:hover {
-  border-color: var(--line);
   background: var(--surface-sub);
+  box-shadow: none;
 }
 
 .pos-linea-row.con-error-stock {
@@ -1054,9 +1110,9 @@ kbd {
 }
 
 .btn-alertas-trigger.tono-warn {
-  border-color: var(--warn);
-  color: var(--warn-text);
-  background: var(--warn-soft);
+  border-color: var(--line-strong);
+  color: var(--warn-badge-ink);
+  background: var(--warn-badge-bg);
 }
 
 .btn-alertas-trigger.tono-info {
@@ -1081,13 +1137,20 @@ kbd {
 }
 
 .alerta-badge-count.tono-err {
-  background: var(--err);
+  background: var(--danger-bg);
   color: var(--danger-ink);
 }
 
-.alerta-badge-count.tono-warn {
-  background: var(--warn);
-  color: var(--danger-ink);
+/* En Obsidiana el badge rojo necesita borde claro para distinguirse del fondo (≥ 3:1) */
+:root[data-theme="obsidiana"] .alerta-badge-count.tono-err {
+  border: 1px solid var(--danger-focus-ring);
+}
+
+.alerta-badge-count.tono-warn,
+.badge-warn {
+  background: var(--warn-badge-bg);
+  color: var(--warn-badge-ink);
+  border: 1px solid var(--line-strong);
 }
 
 .popover-alertas {
@@ -1105,6 +1168,7 @@ kbd {
   box-shadow: var(--shadow-lg);
   z-index: 60;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .popover-alertas-head {
@@ -1119,6 +1183,7 @@ kbd {
 .popover-alertas-body {
   padding: 8px 10px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1141,9 +1206,9 @@ kbd {
 }
 
 .alerta-popover-item.tono-warn {
-  background: var(--warn-soft);
-  border-color: var(--warn);
-  color: var(--warn-text);
+  background: var(--warn-badge-bg);
+  border-color: var(--line-strong);
+  color: var(--warn-badge-ink);
 }
 
 .alerta-popover-item.tono-info {
@@ -1156,6 +1221,121 @@ kbd {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+}
+
+.popover-alertas-descartadas {
+  border-top: 1px solid var(--line);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface-sub);
+}
+
+.popover-alertas-descartadas summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.popover-alertas-descartadas .lista-editable {
+  max-height: 150px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 6px;
+}
+
+.popover-alertas-snooze {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.popover-alertas-snooze select {
+  min-height: 28px;
+  padding: 0 6px;
+  font-size: 0.78rem;
+}
+
+/* Toasts unificados SSOT (.aviso-toast*) */
+.aviso-toast {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-md);
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+}
+
+.aviso-toast-titulo {
+  font-weight: 600;
+}
+
+.aviso-toast-detalle {
+  color: var(--ink-muted);
+  font-size: 0.82rem;
+}
+
+.aviso-toast-accion {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+}
+
+.aviso-toast-cerrar {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.aviso-toast-exito {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+  border-color: var(--ok);
+}
+
+.aviso-toast-info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+.aviso-toast-aviso {
+  background: var(--warn-badge-bg);
+  color: var(--warn-badge-ink);
+  border-color: var(--line-strong);
+}
+
+.aviso-toast-error {
+  background: var(--err-soft);
+  color: var(--err-text);
+  border-color: var(--err);
+}
+
+/* Aviso breve de foco por atajo (sin colisión con campana ni toasts) */
+.foco-atajo-badge {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 55;
+  padding: 5px 12px;
+  border-radius: var(--radius-full);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+  box-shadow: var(--shadow-sm);
+  font-size: 0.82rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+@media (max-width: 1023px) {
+  .foco-atajo-badge {
+    bottom: calc(var(--pos-mobile-bar-h) + 12px);
+  }
 }
 
 /* Barras HTML/CSS responsivas para Reportes (nunca recortan montos) */
@@ -1198,4 +1378,42 @@ kbd {
   white-space: nowrap;
   text-align: right;
   font-weight: 600;
+}
+
+/* Indicador compacto del escáner móvil en cabecera superior */
+.btn-escaner-topbar {
+  position: relative;
+}
+
+.escaner-topbar-punto {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--ok);
+  flex-shrink: 0;
+}
+
+.escaner-topbar-indicador {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-badge-bg);
+  color: var(--warn-badge-ink);
+  border: 1px solid var(--line-strong);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.escaner-topbar-indicador .btn {
+  min-height: 24px;
+  padding: 0 8px;
+}
+
+@media (max-width: 639px) {
+  .escaner-topbar-indicador-etiqueta {
+    display: none;
+  }
 }

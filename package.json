@@ -1,7 +1,7 @@
 {
   "name": "mostrador",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Mostrador — ArgenPOS Lite: sistema de punto de venta y gestión comercial local-first para comercios minoristas de Argentina.",
   "type": "module",
   "packageManager": "pnpm@11.22.0",
@@ -12,7 +12,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
     "test": "vitest run",
@@ -21,13 +21,13 @@
     "iconos:generar": "python scripts/generar-iconos.py",
     "docs:generar": "node scripts/generar-docs.mjs",
     "docs:verificar": "node scripts/generar-docs.mjs --check",
+    "verificar:ipc": "node scripts/verificar-ipc.mjs",
     "tauri": "tauri",
-    "verificar:todo": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm docs:verificar && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml"
+    "verificar:todo": "pnpm typecheck && pnpm lint && pnpm test:coverage && pnpm build && pnpm docs:verificar && node scripts/verificar-ui.mjs && node scripts/verificar-ipc.mjs && pnpm exec playwright test && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --locked"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.15.4",
     "@tauri-apps/api": "^2.5.0",
-    "@tauri-apps/plugin-dialog": "^2.2.2",
     "@tauri-apps/plugin-process": "^2.2.1",
     "@tauri-apps/plugin-updater": "^2.7.1",
     "lucide-react": "^0.511.0",

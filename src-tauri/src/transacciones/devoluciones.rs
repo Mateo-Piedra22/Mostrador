@@ -26,6 +26,9 @@ pub struct EntradaItemDevolucion {
     pub venta_item_id: i64,
     /// Cantidad a devolver en milésimas (`> 0`).
     pub cantidad_milli: i64,
+    /// Números de serie específicos a reponer (requerido cuando la devolución parcial es ambigua).
+    #[serde(default)]
+    pub series: Vec<String>,
 }
 
 /// Solicitud para registrar una devolución parcial o total.
@@ -83,7 +86,10 @@ fn prorratear_i64(total: i64, parte: i64, base: i64) -> i64 {
     }
     let num = i128::from(total) * i128::from(parte);
     let den = i128::from(base);
-    i64::try_from((num + den / 2) / den).unwrap_or(total)
+    crate::core::dinero::div_redondear_half_up_i128(num, den)
+        .ok()
+        .and_then(|v| i64::try_from(v).ok())
+        .unwrap_or(total)
 }
 
 /// Registra una devolución parcial/total en una transacción ACID.
@@ -153,6 +159,7 @@ pub fn registrar_devolucion(
         bruto_centavos: i64,
         costo_centavos: i64,
         alicuota_iva_bps: u32,
+        componentes_snapshot_json: Option<String>,
     }
 
     // BE-10: Consolidar cantidades si entrada.items repite el mismo venta_item_id
@@ -179,14 +186,25 @@ pub fn registrar_devolucion(
     let mut costo_total = 0_i64;
     let mut milli_total = 0_i64;
 
-    type FilaVentaItemDev = (Option<i64>, Option<i64>, String, String, i64, i64, i64, i64);
+    type FilaVentaItemDev = (
+        Option<i64>,
+        Option<i64>,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<String>,
+    );
 
     for vi_id in orden_items {
         let qty_req = agrupado.get(&vi_id).copied().unwrap_or(0);
         let fila_vi: Option<FilaVentaItemDev> = tx
             .query_row(
                 "SELECT producto_id, variante_id, sku, nombre, cantidad_milli,
-                        precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps
+                        precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps,
+                        componentes_snapshot_json
                  FROM venta_items
                  WHERE id = ?1 AND venta_id = ?2",
                 params![vi_id, entrada.venta_id],
@@ -200,11 +218,22 @@ pub fn registrar_devolucion(
                         r.get(5)?,
                         r.get(6)?,
                         r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((pid, var_id, sku, nombre, qty_vendida, precio_u, costo_u, iva_bps)) = fila_vi
+        let Some((
+            pid,
+            var_id,
+            sku,
+            nombre,
+            qty_vendida,
+            precio_u,
+            costo_u,
+            iva_bps,
+            componentes_snapshot_json,
+        )) = fila_vi
         else {
             return Err(ErrorMostrador::NoEncontrado(format!(
                 "Línea de venta #{vi_id}"
@@ -238,6 +267,7 @@ pub fn registrar_devolucion(
             bruto_centavos: bruto_linea,
             costo_centavos: costo_linea,
             alicuota_iva_bps: u32::try_from(iva_bps).unwrap_or(2100),
+            componentes_snapshot_json,
         });
     }
 
@@ -338,50 +368,64 @@ pub fn registrar_devolucion(
                 )?;
             }
             if let Some(pid) = l.producto_id {
-                let stk_opt: Option<(i64, i64, i64)> = tx
+                let stk_opt: Option<(i64, i64)> = tx
                     .query_row(
-                        "SELECT stock_milli, controla_stock, es_combo FROM productos WHERE id = ?1",
+                        "SELECT controla_stock, es_combo FROM productos WHERE id = ?1",
                         [pid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
-                if let Some((stk, ctrl, es_combo)) = stk_opt {
+                if let Some((ctrl, es_combo)) = stk_opt {
                     if es_combo != 0 {
-                        // BE-11: reponer componentes de combos devueltos
-                        let mut stmt_cc = tx.prepare(
-                            "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.stock_milli, p.controla_stock
-                             FROM combo_componentes cc
-                             JOIN productos p ON p.id = cc.componente_producto_id
-                             WHERE cc.combo_producto_id = ?1",
-                        )?;
-                        let comps = stmt_cc
-                            .query_map([pid], |r| {
-                                Ok((
-                                    r.get::<_, i64>(0)?,
-                                    r.get::<_, i64>(1)?,
-                                    r.get::<_, String>(2)?,
-                                    r.get::<_, String>(3)?,
-                                    r.get::<_, i64>(4)?,
-                                    r.get::<_, i64>(5)?,
-                                ))
-                            })?
-                            .collect::<Result<Vec<_>, _>>()?;
-                        drop(stmt_cc);
-                        for (cid, cant_comp, csku, cnom, cstk, cctrl) in comps {
+                        // BE-11 / N-P2-18: reponer receta snapshot de la venta original (fallback legacy a `combo_componentes`).
+                        let comps = match l
+                            .componentes_snapshot_json
+                            .as_deref()
+                            .and_then(crate::transacciones::ventas::parsear_snapshot_combo)
+                        {
+                            Some(snap) => snap,
+                            None => {
+                                let mut stmt_cc = tx.prepare(
+                                    "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.controla_stock
+                                     FROM combo_componentes cc
+                                     JOIN productos p ON p.id = cc.componente_producto_id
+                                     WHERE cc.combo_producto_id = ?1",
+                                )?;
+                                let filas = stmt_cc
+                                    .query_map([pid], |r| {
+                                        Ok((
+                                            r.get::<_, i64>(0)?,
+                                            r.get::<_, i64>(1)?,
+                                            r.get::<_, String>(2)?,
+                                            r.get::<_, String>(3)?,
+                                            r.get::<_, i64>(4)?,
+                                        ))
+                                    })?
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                drop(stmt_cc);
+                                filas
+                            }
+                        };
+                        for (cid, cant_comp, csku, cnom, cctrl) in comps {
                             if cctrl == 0 {
                                 continue;
                             }
-                            let delta_comp = i64::try_from(
-                                (i128::from(cant_comp) * i128::from(l.qty_milli) + 500) / 1000,
+                            let delta_comp = crate::core::dinero::div_redondear_half_up_i128(
+                                i128::from(cant_comp) * i128::from(l.qty_milli),
+                                1000,
                             )
+                            .ok()
+                            .and_then(|v| i64::try_from(v).ok())
                             .unwrap_or(0);
                             if delta_comp <= 0 {
                                 continue;
                             }
-                            let nuevo_c = cstk.saturating_add(delta_comp);
-                            tx.execute(
-                                "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
-                                params![nuevo_c, ahora, cid],
+                            let nuevo_c: i64 = tx.query_row(
+                                "UPDATE productos
+                                 SET stock_milli = stock_milli + ?1, actualizado_en = ?2
+                                 WHERE id = ?3 RETURNING stock_milli",
+                                params![delta_comp, ahora, cid],
+                                |r| r.get(0),
                             )?;
                             tx.execute(
                                 "INSERT INTO movimientos_stock
@@ -438,32 +482,91 @@ pub fn registrar_devolucion(
                             }
                             rest_l -= dev_l;
                         }
-                        // BED-012: liberar hasta (qty / 1000) series vendidas asociadas.
+                        // BED-012 / N-P2-18: liberar series exactas indicadas; en devolución parcial ambigua exigir selección explícita.
                         let cant_series = l.qty_milli / 1000;
                         if cant_series > 0 {
-                            let mut stmt_sr = tx.prepare(
-                                "SELECT id FROM producto_series
-                                 WHERE venta_id = ?1 AND producto_id = ?2 AND estado = 'vendida'
-                                 ORDER BY id DESC LIMIT ?3",
-                            )?;
-                            let series_rep = stmt_sr
-                                .query_map(params![entrada.venta_id, pid, cant_series], |r| {
-                                    r.get::<_, i64>(0)
-                                })?
-                                .collect::<Result<Vec<_>, _>>()?;
-                            drop(stmt_sr);
-                            for sid in series_rep {
-                                tx.execute(
-                                    "UPDATE producto_series SET estado = 'disponible', venta_id = NULL WHERE id = ?1",
-                                    [sid],
+                            let series_pedidas: Vec<String> = entrada
+                                .items
+                                .iter()
+                                .filter(|it| it.venta_item_id == l.venta_item_id)
+                                .flat_map(|it| it.series.iter())
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if !series_pedidas.is_empty() {
+                                if i64::try_from(series_pedidas.len()).unwrap_or(i64::MAX)
+                                    != cant_series
+                                {
+                                    return Err(ErrorMostrador::Validacion(format!(
+                                        "Indicá exactamente {cant_series} número(s) de serie para devolver '{}'.",
+                                        l.nombre
+                                    )));
+                                }
+                                for serie_txt in series_pedidas {
+                                    let sid_opt: Option<i64> = tx
+                                        .query_row(
+                                            "SELECT id FROM producto_series
+                                             WHERE venta_id = ?1 AND producto_id = ?2
+                                               AND estado = 'vendida' AND LOWER(serie) = LOWER(?3)
+                                             LIMIT 1",
+                                            params![entrada.venta_id, pid, serie_txt],
+                                            |r| r.get(0),
+                                        )
+                                        .optional()?;
+                                    let Some(sid) = sid_opt else {
+                                        return Err(ErrorMostrador::Validacion(format!(
+                                            "La serie '{serie_txt}' no figura como vendida en la venta #{}.",
+                                            entrada.venta_id
+                                        )));
+                                    };
+                                    tx.execute(
+                                        "UPDATE producto_series SET estado = 'disponible', venta_id = NULL WHERE id = ?1",
+                                        [sid],
+                                    )?;
+                                }
+                            } else {
+                                let mut stmt_sr = tx.prepare(
+                                    "SELECT id, serie FROM producto_series
+                                     WHERE venta_id = ?1 AND producto_id = ?2 AND estado = 'vendida'
+                                     ORDER BY id ASC",
                                 )?;
+                                let vendidas = stmt_sr
+                                    .query_map(params![entrada.venta_id, pid], |r| {
+                                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                                    })?
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                drop(stmt_sr);
+                                let total_vendidas =
+                                    i64::try_from(vendidas.len()).unwrap_or(i64::MAX);
+                                if total_vendidas > cant_series && total_vendidas > 1 {
+                                    let lista = vendidas
+                                        .iter()
+                                        .map(|(_, s)| s.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    return Err(ErrorMostrador::Validacion(format!(
+                                        "Devolución parcial ambigua para '{}': indicá qué serie(s) vuelven ({lista}).",
+                                        l.nombre
+                                    )));
+                                }
+                                for (sid, _) in vendidas
+                                    .into_iter()
+                                    .take(usize::try_from(cant_series).unwrap_or(0))
+                                {
+                                    tx.execute(
+                                        "UPDATE producto_series SET estado = 'disponible', venta_id = NULL WHERE id = ?1",
+                                        [sid],
+                                    )?;
+                                }
                             }
                         }
 
-                        let nuevo = stk.saturating_add(l.qty_milli);
-                        tx.execute(
-                            "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
-                            params![nuevo, ahora, pid],
+                        let nuevo: i64 = tx.query_row(
+                            "UPDATE productos
+                             SET stock_milli = stock_milli + ?1, actualizado_en = ?2
+                             WHERE id = ?3 RETURNING stock_milli",
+                            params![l.qty_milli, ahora, pid],
+                            |r| r.get(0),
                         )?;
                         tx.execute(
                             "INSERT INTO movimientos_stock

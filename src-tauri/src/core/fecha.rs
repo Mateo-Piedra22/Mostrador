@@ -215,23 +215,25 @@ pub fn formatear_corta_es(ymd: &str) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
+    type TestRes = Result<(), Box<dyn std::error::Error>>;
+
     #[test]
-    fn calcula_vencimiento_con_timestamp_completo() {
-        let hoy = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+    fn calcula_vencimiento_con_timestamp_completo() -> TestRes {
+        let hoy = NaiveDate::from_ymd_opt(2026, 12, 27).ok_or("fecha inválida")?;
         assert_eq!(dias_hasta_vencimiento("2026-12-25 14:30", 7, hoy), Some(5));
         assert_eq!(dias_hasta_vencimiento("2026-12-20 09:00", 7, hoy), Some(0));
         assert_eq!(dias_hasta_vencimiento("2026-12-18 18:15", 7, hoy), Some(-2));
         assert_eq!(dias_hasta_vencimiento("2026-12-27", 10, hoy), Some(10));
         assert_eq!(dias_hasta_vencimiento("invalida", 7, hoy), None);
+        Ok(())
     }
 
     #[test]
-    fn resuelve_rangos_y_corrige_invertidos() {
-        let hoy = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+    fn resuelve_rangos_y_corrige_invertidos() -> TestRes {
+        let hoy = NaiveDate::from_ymd_opt(2026, 12, 27).ok_or("fecha inválida")?;
         let inv = resolver_rango_fechas("", "2026-12-20", "2026-12-10", hoy);
         assert_eq!(inv.desde, "2026-12-10");
         assert_eq!(inv.hasta, "2026-12-20");
@@ -240,6 +242,7 @@ mod tests {
         let mes = resolver_rango_fechas("mes", "", "", hoy);
         assert_eq!(mes.desde, "2026-12-01");
         assert_eq!(mes.hasta, "2026-12-27");
+        Ok(())
     }
 
     #[test]

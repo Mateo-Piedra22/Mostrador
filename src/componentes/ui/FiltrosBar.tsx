@@ -4,8 +4,10 @@
  * opcional (recordable en `localStorage`) y resume solo los filtros activos en una línea.
  */
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { SlidersHorizontal, X } from "lucide-react";
+import { usePerfil } from "../../lib/ContextoPerfil";
+import { enEntornoTauri } from "../../lib/ipc";
 
 export interface FiltroActivoResumen {
   clave: string;
@@ -72,18 +74,31 @@ export function FiltrosColapsables({
   maxEtiquetasVisibles = 3,
 }: FiltrosColapsablesProps) {
   const panelId = useId();
-  const [abierto, setAbierto] = useState<boolean>(() =>
+  const { preferenciasUi, guardarPreferenciasUi } = usePerfil();
+  const valorEnPerfil =
+    claveStorage && typeof preferenciasUi.filtros[claveStorage] === "boolean"
+      ? (preferenciasUi.filtros[claveStorage] as boolean)
+      : undefined;
+  const [abiertoLocal, setAbiertoLocal] = useState<boolean>(() =>
     leerAbiertoInicial(claveStorage, abiertoPorDefecto),
   );
+  const abierto = enEntornoTauri() && valorEnPerfil !== undefined ? valorEnPerfil : abiertoLocal;
 
-  useEffect(() => {
+  function cambiarAbierto(siguiente: boolean) {
+    setAbiertoLocal(siguiente);
     if (!claveStorage) return;
+    if (enEntornoTauri()) {
+      void guardarPreferenciasUi({
+        filtros: { ...preferenciasUi.filtros, [claveStorage]: siguiente },
+      });
+      return;
+    }
     try {
-      window.localStorage.setItem(claveStorage, abierto ? "1" : "0");
+      window.localStorage.setItem(claveStorage, siguiente ? "1" : "0");
     } catch {
       // Ignorar errores de cuota/sandbox.
     }
-  }, [abierto, claveStorage]);
+  }
 
   const visibles = filtrosActivos.slice(0, maxEtiquetasVisibles);
   const extras = Math.max(0, filtrosActivos.length - visibles.length);
@@ -98,7 +113,7 @@ export function FiltrosColapsables({
             className={`btn btn-sm ${filtrosActivos.length > 0 && !abierto ? "btn-filtros-con-activos" : ""}`}
             aria-expanded={abierto}
             aria-controls={panelId}
-            onClick={() => setAbierto((v) => !v)}
+            onClick={() => cambiarAbierto(!abierto)}
           >
             <SlidersHorizontal size={14} aria-hidden="true" />
             <span>
@@ -145,7 +160,7 @@ export function FiltrosColapsables({
             <button
               type="button"
               className="filtro-activo-mas"
-              onClick={() => setAbierto(true)}
+              onClick={() => cambiarAbierto(true)}
             >
               +{extras} más
             </button>

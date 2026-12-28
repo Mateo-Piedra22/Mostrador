@@ -3,20 +3,21 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
 use chrono::{Duration, NaiveDate, Utc};
 use quick_xml::escape::escape;
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::arca::certificados;
 use crate::arca::qr_matriz::{self, QrGeometria};
 use crate::arca::transporte::TransporteHttp;
 use crate::arca::wsaa;
-use crate::core::fecha::{ahora_ar_iso8601, ahora_local_iso, hoy_ar_naive};
+use crate::core::fecha::{ahora_local_iso, hoy_ar_naive};
 use crate::core::validacion::{validar_cuit_argentino, validar_dni_argentino};
 use crate::error::ErrorMostrador;
 
@@ -24,6 +25,28 @@ use crate::error::ErrorMostrador;
 pub const URL_WSFE_HOMOLOGACION: &str = "https://wswhomo.afip.gov.ar/wsfev1/service.asmx";
 /// Endpoint oficial WSFEv1 de producción.
 pub const URL_WSFE_PRODUCCION: &str = "https://servicios1.afip.gov.ar/wsfev1/service.asmx";
+
+/// Duración del lease atómico de un ítem en `cola_arca` (minutos).
+const LEASE_ARCA_MINUTOS: i64 = 10;
+
+/// Contador interno para distinguir reclamos concurrentes del mismo proceso.
+static CONTADOR_PROCESO_ARCA: AtomicU64 = AtomicU64::new(1);
+
+/// Fecha actual en UTC RFC 3339, mismo formato que `proximo_reintento_en` y `lease_expira_en`.
+fn ahora_utc_rfc3339() -> String {
+    Utc::now().to_rfc3339()
+}
+
+/// Identificador único del reclamo que posee el lease de un ítem de la cola.
+fn nuevo_proceso_id() -> String {
+    let seq = CONTADOR_PROCESO_ARCA.fetch_add(1, AtomicOrdering::Relaxed);
+    format!(
+        "pid-{}-t{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        seq
+    )
+}
 
 /// Configuración persistente de ARCA (ex-AFIP). Nunca expone la clave privada al frontend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -718,8 +741,9 @@ pub fn agrupar_alicuotas_exacto(
     for &(bps, total_linea) in lineas {
         let base_linea = if subtotal_base > 0 {
             let prop = i128::from(total_final) * i128::from(total_linea);
-            i64::try_from((prop + i128::from(subtotal_base) / 2) / i128::from(subtotal_base))
-                .unwrap_or(total_linea)
+            let red =
+                crate::core::dinero::div_redondear_half_up_i128(prop, i128::from(subtotal_base))?;
+            i64::try_from(red).unwrap_or(total_linea)
         } else {
             total_linea
         };
@@ -1199,6 +1223,9 @@ pub fn encolar_nota_credito_devolucion(
     Ok(conn.last_insert_rowid())
 }
 
+/// Columnas de `cola_arca` en el orden exacto de [`FilaItemCola`].
+const COLUMNAS_COLA_ARCA: &str = "id, venta_id, devolucion_id, tipo_comprobante, punto_venta, numero_comprobante, estado, cae, cae_vencimiento, qr_payload, error_ultimo, intentos, creado_en, proximo_reintento_en, condicion_iva_receptor_id, doc_tipo, doc_nro, cbte_asoc_tipo, cbte_asoc_pto_vta, cbte_asoc_nro, observaciones_json";
+
 type FilaItemCola = (
     i64,
     Option<i64>,
@@ -1370,36 +1397,40 @@ fn registrar_error_con_backoff(
     intentos_prev: i64,
     mensaje: &str,
     obs_json: &str,
+    proceso_id: &str,
 ) -> Result<(), ErrorMostrador> {
     let nuevos_intentos = intentos_prev + 1;
     let mins = backoff_reintento_minutos(nuevos_intentos);
     let proximo = (Utc::now() + Duration::minutes(mins)).to_rfc3339();
+    // Solo el proceso dueño del lease puede devolver el ítem a 'error' (P0-D).
     conn.execute(
         "UPDATE cola_arca
          SET estado = 'error', error_ultimo = ?1, intentos = ?2,
-             proximo_reintento_en = ?3, observaciones_json = ?4, actualizado_en = ?5
-         WHERE id = ?6",
+             proximo_reintento_en = ?3, observaciones_json = ?4,
+             proceso_id = NULL, lease_expira_en = NULL, actualizado_en = ?5
+         WHERE id = ?6 AND proceso_id = ?7 AND estado = 'en_proceso'",
         params![
             mensaje,
             nuevos_intentos,
             proximo,
             obs_json,
-            ahora_ar_iso8601(),
-            id
+            ahora_utc_rfc3339(),
+            id,
+            proceso_id
         ],
     )?;
     Ok(())
 }
 
-struct ItemWsfePreparado {
-    item: ItemColaArca,
+pub(crate) struct ItemWsfePreparado {
+    pub(crate) item: ItemColaArca,
     total_centavos: i64,
     iva_centavos: i64,
     alicuotas: Vec<AlicuotaIvaWsfe>,
     cbtes_asoc: Vec<ComprobanteAsociadoWsfe>,
 }
 
-enum ResultadoItemWsfe {
+pub(crate) enum ResultadoItemWsfe {
     Emitido {
         nro_cmp: i64,
         cae: String,
@@ -1493,16 +1524,32 @@ fn construir_qr_emitido(
     })
 }
 
-fn reservar_numero_comprobante_sql(conn: &Connection, id: i64, nro_cmp: i64) {
-    if let Err(err) = conn.execute(
-        "UPDATE cola_arca SET numero_comprobante = ?1, actualizado_en = ?2 WHERE id = ?3",
-        params![nro_cmp, ahora_ar_iso8601(), id],
-    ) {
-        eprintln!("No se pudo persistir reserva de comprobante ARCA #{id}: {err}");
+/// Persiste la reserva del número de comprobante e incrementa `intentos` antes de enviar
+/// `FECAESolicitar`, acotada al dueño actual del lease (`proceso_id` y `estado = 'en_proceso'`).
+pub(crate) fn reservar_numero_comprobante_sql(
+    conn: &Connection,
+    id: i64,
+    nro_cmp: i64,
+    proceso_id: &str,
+) -> Result<(), ErrorMostrador> {
+    let actualizadas = conn.execute(
+        "UPDATE cola_arca
+         SET numero_comprobante = ?1,
+             intentos = intentos + 1,
+             actualizado_en = ?2
+         WHERE id = ?3 AND proceso_id = ?4 AND estado = 'en_proceso'",
+        params![nro_cmp, ahora_utc_rfc3339(), id, proceso_id],
+    )?;
+    if actualizadas != 1 {
+        return Err(ErrorMostrador::Conflicto(
+            "Se perdió el lease de procesamiento del comprobante ARCA antes de reservar el número."
+                .to_string(),
+        ));
     }
+    Ok(())
 }
 
-fn ejecutar_item_wsfe_http<F>(
+pub(crate) fn ejecutar_item_wsfe_http<F>(
     transporte: &dyn TransporteHttp,
     url_wsfe: &str,
     ta: &wsaa::TicketAccesoWsaa,
@@ -1511,50 +1558,45 @@ fn ejecutar_item_wsfe_http<F>(
     mut guardar_reserva: F,
 ) -> Result<ResultadoItemWsfe, ErrorMostrador>
 where
-    F: FnMut(i64, i64),
+    F: FnMut(i64, i64) -> Result<(), ErrorMostrador>,
 {
     let it = &prep.item;
     let hoy = hoy_ar_naive();
     let fecha_ymd = hoy.format("%Y%m%d").to_string();
     let fecha_iso = hoy.format("%Y-%m-%d").to_string();
 
-    // BED-005: si existía número reservado de un intento previo/incierto, verificar con
-    // FECompConsultar antes de pedir un nuevo número o reenviar FECAESolicitar.
+    // BED-005 / N-P0-04: siempre que exista número reservado previo (incluso con intentos = 0
+    // tras un timeout o cierre abrupto), consultar FECompConsultar antes de pedir un número nuevo.
     if let Some(nro_prev) = it.numero_comprobante {
-        if it.intentos > 0 {
-            let soap_cons = construir_soap_fe_comp_consultar(
-                &ta.token,
-                &ta.sign,
+        let soap_cons = construir_soap_fe_comp_consultar(
+            &ta.token,
+            &ta.sign,
+            cuit_digitos,
+            it.punto_venta,
+            it.tipo_comprobante,
+            nro_prev,
+        );
+        let resp_cons = transporte.post_soap(
+            url_wsfe,
+            "http://ar.gov.afip.dif.FEV1/FECompConsultar",
+            &soap_cons,
+        )?;
+        if let Some((cae_ok, cae_vto_ok)) = parsear_respuesta_fe_comp_consultar(&resp_cons.cuerpo) {
+            let qr_url = construir_qr_emitido(
                 cuit_digitos,
-                it.punto_venta,
-                it.tipo_comprobante,
+                it,
                 nro_prev,
-            );
-            if let Ok(resp_cons) = transporte.post_soap(
-                url_wsfe,
-                "http://ar.gov.afip.dif.FEV1/FECompConsultar",
-                &soap_cons,
-            ) {
-                if let Some((cae_ok, cae_vto_ok)) =
-                    parsear_respuesta_fe_comp_consultar(&resp_cons.cuerpo)
-                {
-                    let qr_url = construir_qr_emitido(
-                        cuit_digitos,
-                        it,
-                        nro_prev,
-                        prep.total_centavos,
-                        &cae_ok,
-                        &fecha_iso,
-                    )?;
-                    return Ok(ResultadoItemWsfe::Emitido {
-                        nro_cmp: nro_prev,
-                        cae: cae_ok,
-                        cae_vto: cae_vto_ok,
-                        qr_url,
-                        obs_json: "[]".to_string(),
-                    });
-                }
-            }
+                prep.total_centavos,
+                &cae_ok,
+                &fecha_iso,
+            )?;
+            return Ok(ResultadoItemWsfe::Emitido {
+                nro_cmp: nro_prev,
+                cae: cae_ok,
+                cae_vto: cae_vto_ok,
+                qr_url,
+                obs_json: "[]".to_string(),
+            });
         }
     }
 
@@ -1581,7 +1623,7 @@ where
     };
     let nro_cmp = ultimo_nro + 1;
     // Persistir reserva ANTES de enviar FECAESolicitar para garantizar idempotencia ante timeout.
-    guardar_reserva(it.id, nro_cmp);
+    guardar_reserva(it.id, nro_cmp)?;
 
     // 2. Enviar FECAESolicitar con CondicionIVAReceptorId (RG 5616), AlicIva y CbtesAsoc
     let soap_cae = construir_soap_fecae(&SolicitudFecae {
@@ -1636,10 +1678,12 @@ where
     }
 }
 
-fn persistir_resultado_item_wsfe(
+pub(crate) fn persistir_resultado_item_wsfe(
     conn: &Connection,
     id: i64,
     intentos_prev: i64,
+    ya_incremento_intento: bool,
+    proceso_id: &str,
     res: ResultadoItemWsfe,
 ) -> Result<bool, ErrorMostrador> {
     match res {
@@ -1650,30 +1694,56 @@ fn persistir_resultado_item_wsfe(
             qr_url,
             obs_json,
         } => {
-            conn.execute(
-                "UPDATE cola_arca
-                 SET estado = 'emitido', numero_comprobante = ?1, cae = ?2, cae_vencimiento = ?3,
-                     qr_payload = ?4, error_ultimo = '', intentos = intentos + 1,
-                     proximo_reintento_en = NULL, observaciones_json = ?5, actualizado_en = ?6
-                 WHERE id = ?7",
-                params![
-                    nro_cmp,
-                    cae,
-                    cae_vto,
-                    qr_url,
-                    obs_json,
-                    ahora_ar_iso8601(),
-                    id
-                ],
-            )?;
-            Ok(true)
+            let nuevos_intentos = intentos_prev + 1;
+            let n = if ya_incremento_intento {
+                conn.execute(
+                    "UPDATE cola_arca
+                     SET estado = 'emitido', numero_comprobante = ?1, cae = ?2, cae_vencimiento = ?3,
+                         qr_payload = ?4, error_ultimo = '', intentos = MAX(intentos, ?5),
+                         proximo_reintento_en = NULL, observaciones_json = ?6,
+                         proceso_id = NULL, lease_expira_en = NULL, actualizado_en = ?7
+                     WHERE id = ?8 AND proceso_id = ?9 AND estado = 'en_proceso'",
+                    params![
+                        nro_cmp,
+                        cae,
+                        cae_vto,
+                        qr_url,
+                        nuevos_intentos,
+                        obs_json,
+                        ahora_utc_rfc3339(),
+                        id,
+                        proceso_id
+                    ],
+                )?
+            } else {
+                conn.execute(
+                    "UPDATE cola_arca
+                     SET estado = 'emitido', numero_comprobante = ?1, cae = ?2, cae_vencimiento = ?3,
+                         qr_payload = ?4, error_ultimo = '', intentos = ?5,
+                         proximo_reintento_en = NULL, observaciones_json = ?6,
+                         proceso_id = NULL, lease_expira_en = NULL, actualizado_en = ?7
+                     WHERE id = ?8 AND proceso_id = ?9 AND estado = 'en_proceso'",
+                    params![
+                        nro_cmp,
+                        cae,
+                        cae_vto,
+                        qr_url,
+                        nuevos_intentos,
+                        obs_json,
+                        ahora_utc_rfc3339(),
+                        id,
+                        proceso_id
+                    ],
+                )?
+            };
+            Ok(n > 0)
         }
         ResultadoItemWsfe::Rechazado { mensaje, obs_json } => {
-            registrar_error_con_backoff(conn, id, intentos_prev, &mensaje, &obs_json)?;
+            registrar_error_con_backoff(conn, id, intentos_prev, &mensaje, &obs_json, proceso_id)?;
             Ok(false)
         }
         ResultadoItemWsfe::ErrorUltimoAut { mensaje } => {
-            registrar_error_con_backoff(conn, id, intentos_prev, &mensaje, "[]")?;
+            registrar_error_con_backoff(conn, id, intentos_prev, &mensaje, "[]", proceso_id)?;
             Ok(false)
         }
     }
@@ -1720,44 +1790,141 @@ fn guardar_cache_condiciones_iva(conn: &Connection, json: &str) {
     }
 }
 
-fn listar_candidatos_cola_arca(
+/// Recupera leases vencidos al iniciar un ciclo de procesamiento de `cola_arca` (P0-D).
+pub(crate) fn recuperar_leases_vencidos_cola_arca(
+    conn: &Connection,
+) -> Result<usize, ErrorMostrador> {
+    let ahora = ahora_utc_rfc3339();
+    let n = conn.execute(
+        "UPDATE cola_arca
+         SET estado = CASE WHEN intentos > 0 THEN 'error' ELSE 'pendiente' END,
+             proceso_id = NULL, lease_expira_en = NULL, actualizado_en = ?1
+         WHERE estado = 'en_proceso'
+           AND lease_expira_en IS NOT NULL AND lease_expira_en <= ?1",
+        [ahora],
+    )?;
+    Ok(n)
+}
+
+/// Lista los IDs candidatos del ciclo; el reclamo efectivo se hace después con CAS/lease (P0-D).
+fn listar_ids_candidatos_cola_arca(
     conn: &Connection,
     forzar_reintento_id: Option<i64>,
-) -> Result<Vec<ItemWsfePreparado>, ErrorMostrador> {
+) -> Result<Vec<i64>, ErrorMostrador> {
     let ahora = Utc::now();
-    let candidatos: Vec<ItemColaArca> = if let Some(target_id) = forzar_reintento_id {
+    if let Some(target_id) = forzar_reintento_id {
         let item = obtener_item_cola_arca(conn, target_id)?;
         if item.estado == "emitido" || item.estado == "anulado" {
             return Err(ErrorMostrador::Validacion(
                 "Solo se pueden reintentar comprobantes pendientes o con error.".to_string(),
             ));
         }
-        vec![item]
-    } else {
-        listar_cola_arca(conn, 100)?
-            .into_iter()
-            .filter(|it| {
-                if it.estado == "pendiente" {
-                    return true;
-                }
-                if it.estado == "error" {
-                    let Some(ref prox) = it.proximo_reintento_en else {
-                        return true;
-                    };
-                    return chrono::DateTime::parse_from_rfc3339(prox)
-                        .map(|d| d.with_timezone(&Utc) <= ahora)
-                        .unwrap_or(true);
-                }
-                false
-            })
-            .collect()
-    };
-
-    let mut preparados = Vec::with_capacity(candidatos.len());
-    for it in candidatos {
-        preparados.push(preparar_item_wsfe(conn, it)?);
+        return Ok(vec![item.id]);
     }
-    Ok(preparados)
+    let mut stmt = conn.prepare(
+        "SELECT id, estado, proximo_reintento_en FROM cola_arca
+         WHERE estado IN ('pendiente', 'error')
+         ORDER BY id ASC LIMIT 100",
+    )?;
+    let filas = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut ids = Vec::new();
+    for f in filas {
+        let (id, estado, prox) = f?;
+        if estado == "pendiente" {
+            ids.push(id);
+        } else {
+            let vencido = prox.as_deref().is_none_or(|p| {
+                chrono::DateTime::parse_from_rfc3339(p)
+                    .map(|d| d.with_timezone(&Utc) <= ahora)
+                    .unwrap_or(true)
+            });
+            if vencido {
+                ids.push(id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// Reclama un ítem en una única transacción `UPDATE ... RETURNING` y lo prepara para WSFE.
+/// Devuelve `None` si otro proceso ya tomó el lease o el ítem no está disponible (P0-D).
+pub(crate) fn reclamar_y_preparar_item_cola_arca(
+    conn: &mut Connection,
+    id: i64,
+    forzar: bool,
+    proceso_id: &str,
+) -> Result<Option<ItemWsfePreparado>, ErrorMostrador> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let ahora = ahora_utc_rfc3339();
+    let expira = (Utc::now() + Duration::minutes(LEASE_ARCA_MINUTOS)).to_rfc3339();
+    let sql = format!(
+        "UPDATE cola_arca
+         SET estado = 'en_proceso', proceso_id = ?2, lease_expira_en = ?3, actualizado_en = ?4
+         WHERE id = ?1
+           AND estado IN ('pendiente', 'error')
+           AND (?5 = 1 OR proximo_reintento_en IS NULL OR proximo_reintento_en <= ?4)
+         RETURNING {COLUMNAS_COLA_ARCA}"
+    );
+    let reclamado: Option<FilaItemCola> = tx
+        .query_row(
+            &sql,
+            params![id, proceso_id, expira, ahora, i64::from(forzar)],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                    r.get(15)?,
+                    r.get(16)?,
+                    r.get(17)?,
+                    r.get(18)?,
+                    r.get(19)?,
+                    r.get(20)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some(fila) = reclamado else {
+        return Ok(None);
+    };
+    let prep = preparar_item_wsfe(&tx, mapear_item_cola(fila))?;
+    tx.commit()?;
+    Ok(Some(prep))
+}
+
+/// Libera el lease de un ítem devolviéndolo a `'pendiente'` o `'error'` si el dueño sigue siéndolo.
+#[cfg(test)]
+pub(crate) fn liberar_lease_cola_arca(
+    conn: &Connection,
+    id: i64,
+    proceso_id: &str,
+    estado_final: &str,
+) -> Result<(), ErrorMostrador> {
+    conn.execute(
+        "UPDATE cola_arca
+         SET estado = ?3, proceso_id = NULL, lease_expira_en = NULL, actualizado_en = ?4
+         WHERE id = ?1 AND proceso_id = ?2 AND estado = 'en_proceso'",
+        params![id, proceso_id, estado_final, ahora_utc_rfc3339()],
+    )?;
+    Ok(())
 }
 
 fn validar_cuit_config(cfg: &ConfigArca) -> Result<String, ErrorMostrador> {
@@ -1827,11 +1994,12 @@ pub fn procesar_cola_arca_sin_lock(
         URL_WSFE_HOMOLOGACION
     };
 
-    // Fase 2 (lock breve): chequear caché de condiciones IVA y preparar ítems candidatos.
-    let (falta_cache_iva, preparados) = bd.con_conexion(|conn| {
+    // Fase 2 (lock breve): chequear caché IVA, recuperar leases vencidos y listar candidatos.
+    let (falta_cache_iva, candidatos) = bd.con_conexion(|conn| {
+        recuperar_leases_vencidos_cola_arca(conn)?;
         Ok((
             necesita_cache_condiciones_iva(conn),
-            listar_candidatos_cola_arca(conn, forzar_reintento_id)?,
+            listar_ids_candidatos_cola_arca(conn, forzar_reintento_id)?,
         ))
     })?;
 
@@ -1849,27 +2017,69 @@ pub fn procesar_cola_arca_sin_lock(
         }
     }
 
-    // Fase 3: ejecutar HTTPS por cada ítem SIN sostener el lock y persistir con lock breve.
+    // Fase 3: reclamar cada ítem con lease atómico, ejecutar HTTPS sin lock y liberar al terminar.
     let mut emitidos = 0_usize;
-    for prep in &preparados {
+    for id_candidato in candidatos {
+        let proceso_id = nuevo_proceso_id();
+        let Some(prep) = bd.con_conexion(|conn| {
+            reclamar_y_preparar_item_cola_arca(
+                conn,
+                id_candidato,
+                forzar_reintento_id == Some(id_candidato),
+                &proceso_id,
+            )
+        })?
+        else {
+            continue;
+        };
+        let mut ya_incremento_intento = false;
         let res_http = ejecutar_item_wsfe_http(
             transporte,
             url_wsfe,
             &ta,
             &cuit_digitos,
-            prep,
+            &prep,
             |id_res, nro_res| {
-                if let Err(err) = bd.con_conexion(|conn| {
-                    reservar_numero_comprobante_sql(conn, id_res, nro_res);
-                    Ok(())
-                }) {
-                    eprintln!("Error reservando número comprobante ARCA #{id_res}: {err}");
-                }
+                bd.con_conexion(|conn| {
+                    reservar_numero_comprobante_sql(conn, id_res, nro_res, &proceso_id)
+                })?;
+                ya_incremento_intento = true;
+                Ok(())
             },
-        )?;
-        let fue_emitido = bd.con_conexion(|conn| {
-            persistir_resultado_item_wsfe(conn, prep.item.id, prep.item.intentos, res_http)
-        })?;
+        );
+        let fue_emitido = match res_http {
+            Ok(res) => bd.con_conexion(|conn| {
+                persistir_resultado_item_wsfe(
+                    conn,
+                    prep.item.id,
+                    prep.item.intentos,
+                    ya_incremento_intento,
+                    &proceso_id,
+                    res,
+                )
+            })?,
+            Err(err) => {
+                let mensaje = err.to_string();
+                bd.con_conexion(|conn| {
+                    registrar_error_con_backoff(
+                        conn,
+                        prep.item.id,
+                        prep.item.intentos,
+                        &mensaje,
+                        "[]",
+                        &proceso_id,
+                    )
+                })?;
+                if forzar_reintento_id == Some(id_candidato) {
+                    return Err(err);
+                }
+                eprintln!(
+                    "Error transitorio en cola ARCA #{}: {mensaje} (se aplicó backoff y continúa el lote)",
+                    prep.item.id
+                );
+                continue;
+            }
+        };
         if fue_emitido {
             emitidos += 1;
         }
@@ -1880,11 +2090,12 @@ pub fn procesar_cola_arca_sin_lock(
 /// Ejecuta el flujo **real** WSAA + WSFEv1 tanto en `homologacion` como en `produccion`
 /// (si faltan certificado, clave cifrada o CUIT válido, falla explícitamente y **nunca** fabrica CAE).
 pub fn procesar_cola_arca_con_transporte(
-    conn: &Connection,
+    conn: &mut Connection,
     dir_datos: &Path,
     transporte: &dyn TransporteHttp,
     forzar_reintento_id: Option<i64>,
 ) -> Result<usize, ErrorMostrador> {
+    recuperar_leases_vencidos_cola_arca(conn)?;
     let cfg = obtener_config_arca(conn)?;
     let cuit_digitos = validar_cuit_config(&cfg)?;
     let (cert_pem, key_pem) = certificados::cargar_credenciales_arca(dir_datos)?;
@@ -1911,18 +2122,84 @@ pub fn procesar_cola_arca_con_transporte(
         }
     }
 
-    let preparados = listar_candidatos_cola_arca(conn, forzar_reintento_id)?;
+    let candidatos = listar_ids_candidatos_cola_arca(conn, forzar_reintento_id)?;
+    procesar_lote_wsfe_con_ta(
+        conn,
+        transporte,
+        url_wsfe,
+        &ta,
+        &cuit_digitos,
+        &candidatos,
+        forzar_reintento_id,
+    )
+}
+
+/// Procesa un lote de candidatos `cola_arca` con lease atómico, backoff por ítem y continuación
+/// del resto del lote ante errores transitorios (salvo si se forzó un único comprobante).
+pub(crate) fn procesar_lote_wsfe_con_ta(
+    conn: &mut Connection,
+    transporte: &dyn TransporteHttp,
+    url_wsfe: &str,
+    ta: &wsaa::TicketAccesoWsaa,
+    cuit_digitos: &str,
+    candidatos: &[i64],
+    forzar_reintento_id: Option<i64>,
+) -> Result<usize, ErrorMostrador> {
     let mut emitidos = 0_usize;
-    for prep in &preparados {
+    for &id_candidato in candidatos {
+        let proceso_id = nuevo_proceso_id();
+        let Some(prep) = reclamar_y_preparar_item_cola_arca(
+            conn,
+            id_candidato,
+            forzar_reintento_id == Some(id_candidato),
+            &proceso_id,
+        )?
+        else {
+            continue;
+        };
+        let mut ya_incremento_intento = false;
         let res_http = ejecutar_item_wsfe_http(
             transporte,
             url_wsfe,
-            &ta,
-            &cuit_digitos,
-            prep,
-            |id_res, nro_res| reservar_numero_comprobante_sql(conn, id_res, nro_res),
-        )?;
-        if persistir_resultado_item_wsfe(conn, prep.item.id, prep.item.intentos, res_http)? {
+            ta,
+            cuit_digitos,
+            &prep,
+            |id_res, nro_res| {
+                reservar_numero_comprobante_sql(conn, id_res, nro_res, &proceso_id)?;
+                ya_incremento_intento = true;
+                Ok(())
+            },
+        );
+        let fue_emitido = match res_http {
+            Ok(res) => persistir_resultado_item_wsfe(
+                conn,
+                prep.item.id,
+                prep.item.intentos,
+                ya_incremento_intento,
+                &proceso_id,
+                res,
+            )?,
+            Err(err) => {
+                let mensaje = err.to_string();
+                registrar_error_con_backoff(
+                    conn,
+                    prep.item.id,
+                    prep.item.intentos,
+                    &mensaje,
+                    "[]",
+                    &proceso_id,
+                )?;
+                if forzar_reintento_id == Some(id_candidato) {
+                    return Err(err);
+                }
+                eprintln!(
+                    "Error transitorio en cola ARCA #{}: {mensaje} (se aplicó backoff y continúa el lote)",
+                    prep.item.id
+                );
+                continue;
+            }
+        };
+        if fue_emitido {
             emitidos += 1;
         }
     }

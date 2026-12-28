@@ -7,6 +7,7 @@
 
 import { CLAVE_TOKEN_SESION } from "../lib/ipc";
 import type { ContextoSesion } from "../lib/seguridad";
+import { esAlertaIdBackend, esAlertaIdCritica } from "../lib/soporte";
 
 export type CodigoErrorMostrador =
   | "BASE_DATOS"
@@ -105,6 +106,65 @@ let sesionActiva: ContextoSesion | null = null;
 let teniaTauriInternals = false;
 let valorPrevioInternals: unknown = undefined;
 
+/**
+ * Handlers base para comandos transversales que el frontend puede invocar aunque
+ * la prueba no los registre explícitamente (reporte de errores, avisos, preferencias).
+ */
+function tienePermisoAlertaCritica(sesion: ContextoSesion | null): boolean {
+  if (!sesion || !sesion.seguridad_activa) return true;
+  return sesion.permisos.includes("config.manage") || sesion.permisos.includes("reports.view");
+}
+
+const MANEJADORES_BASE: Record<string, ManejadorIpc> = {
+  descartar_alerta: (args, sesion) => {
+    const id = typeof args?.["id"] === "string" ? args["id"] : "";
+    if (!esAlertaIdBackend(id)) {
+      throw errorMostrador(
+        "VALIDACION",
+        `Identificador de alerta inválido: '${id}'.`,
+      );
+    }
+    if (esAlertaIdCritica(id) && !tienePermisoAlertaCritica(sesion)) {
+      throw errorMostrador(
+        "PERMISO_DENEGADO",
+        "Solo usuarios con permiso de configuración o reportes pueden descartar esta alerta crítica.",
+      );
+    }
+    return undefined;
+  },
+  restaurar_alertas_descartadas: (args, sesion) => {
+    const id = typeof args?.["id"] === "string" ? args["id"] : "";
+    if (id && !esAlertaIdBackend(id)) {
+      throw errorMostrador(
+        "VALIDACION",
+        `Identificador de alerta inválido: '${id}'.`,
+      );
+    }
+    if (id && esAlertaIdCritica(id) && !tienePermisoAlertaCritica(sesion)) {
+      throw errorMostrador(
+        "PERMISO_DENEGADO",
+        "Solo usuarios con permiso de configuración o reportes pueden restaurar esta alerta crítica.",
+      );
+    }
+    return 0;
+  },
+  registrar_error_front: () => undefined,
+  guardar_preferencias_ui: () => ({}),
+  obtener_alertas_operativas: () => ({
+    turno_dia_anterior: false,
+    turno_abierto_desde: null,
+    productos_stock_bajo: 0,
+    productos_sin_stock: 0,
+    lotes_por_vencer_30d: 0,
+    lotes_vencidos: 0,
+    respaldo_atrasado_horas: null,
+    comprobantes_arca_error: 0,
+    cert_arca_vence_dias: null,
+    turnos_abiertos_duplicados: 0,
+    descartadas: [],
+  }),
+};
+
 /** Despachador global invocado desde `vi.mock("@tauri-apps/api/core", ...)`. */
 export async function invocarMock(
   comando: string,
@@ -115,7 +175,7 @@ export async function invocarMock(
   if (!manejador) {
     throw errorMostrador(
       "NO_ENCONTRADO",
-      `Comando IPC no configurado en mock de prueba: ${comando}`,
+      `Comando no registrado en el mock: ${comando}`,
     );
   }
   return await manejador(args, sesionActiva);
@@ -165,7 +225,7 @@ export function instalarMockTauri(
   }
   win["__TAURI_INTERNALS__"] = { mock: true };
 
-  manejadoresActivos = new Map(Object.entries(handlersIniciales));
+  manejadoresActivos = new Map(Object.entries({ ...MANEJADORES_BASE, ...handlersIniciales }));
   llamadasRegistradas = [];
 
   const sesionInicial = opciones?.sesion ?? null;

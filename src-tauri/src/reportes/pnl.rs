@@ -118,7 +118,7 @@ fn calcular_bps(numerador: i64, denominador: i64) -> i64 {
     let neg = numerador < 0;
     let num = i128::from(numerador.unsigned_abs()) * 10_000;
     let den = i128::from(denominador);
-    let res = (num + den / 2) / den;
+    let res = crate::core::dinero::div_redondear_half_up_i128(num, den).unwrap_or(0);
     let val = i64::try_from(res).unwrap_or(0);
     if neg {
         -val
@@ -184,7 +184,7 @@ pub fn generar_reporte_pnl(
     let ticket_promedio_centavos = if cantidad_ventas > 0 {
         let den = i128::from(cantidad_ventas);
         let num = i128::from(ventas_brutas_centavos.unsigned_abs());
-        let res = (num + den / 2) / den;
+        let res = crate::core::dinero::div_redondear_half_up_i128(num, den).unwrap_or(0);
         let mag = i64::try_from(res).unwrap_or(0);
         if ventas_brutas_centavos < 0 {
             -mag
@@ -214,8 +214,14 @@ pub fn generar_reporte_pnl(
     let mut inv_venta_i128 = 0_i128;
     for f in filas_inv {
         let (stk, costo, precio) = f?;
-        inv_costo_i128 += (i128::from(stk) * i128::from(costo.max(0)) + 500) / 1000;
-        inv_venta_i128 += (i128::from(stk) * i128::from(precio.max(0)) + 500) / 1000;
+        inv_costo_i128 += crate::core::dinero::div_redondear_half_up_i128(
+            i128::from(stk) * i128::from(costo.max(0)),
+            1000,
+        )?;
+        inv_venta_i128 += crate::core::dinero::div_redondear_half_up_i128(
+            i128::from(stk) * i128::from(precio.max(0)),
+            1000,
+        )?;
     }
     let inventario_costo_centavos = i64::try_from(inv_costo_i128).unwrap_or(i64::MAX);
     let inventario_venta_centavos = i64::try_from(inv_venta_i128).unwrap_or(i64::MAX);

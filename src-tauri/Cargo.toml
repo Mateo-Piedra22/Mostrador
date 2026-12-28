@@ -1,6 +1,6 @@
 [package]
 name = "mostrador"
-version = "0.6.0"
+version = "0.7.0"
 description = "Mostrador — ArgenPOS Lite: sistema POS y gestión comercial local-first para Argentina."
 authors = ["Mostrador"]
 edition = "2021"
@@ -17,7 +17,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-tauri-plugin-dialog = "2"
 rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

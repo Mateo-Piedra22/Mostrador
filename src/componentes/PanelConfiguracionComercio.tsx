@@ -10,7 +10,7 @@
  * - Avanzado y diagnóstico local.
  */
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { QrCode } from "lucide-react";
 import { FormularioImpresora } from "./compartidos/FormularioImpresora";
 import { ModalEscanerMovil } from "./compartidos/ModalEscanerMovil";
@@ -25,6 +25,7 @@ import {
 } from "./configuracion/TabModulosSku";
 import { PanelArcaCobros } from "./PanelArcaCobros";
 import { PanelSeguridad } from "./PanelSeguridad";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { Tabs } from "./ui/Tabs";
 import { usePerfil, type ClaveModuloRubro } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
@@ -33,8 +34,9 @@ import {
   limpiarImagenesHuerfanas,
   previsualizarProximoSku,
 } from "../lib/catalogo";
-import { parsearBpsEs } from "../lib/dinero";
+import { formatearBpsEs, parsearBpsEs } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
+import { emitirDatosActualizados } from "../lib/navegacion";
 import { guardarPerfilComercio, type PerfilComercio } from "../lib/perfil";
 import {
   actualizarModulosRubro,
@@ -55,13 +57,24 @@ type TabConfig =
   | "usuarios"
   | "avanzado";
 
+function formatearBpsParaInput(bps: number): string {
+  const sinPorcentaje = formatearBpsEs(bps, 2).replace(/%$/, "");
+  return sinPorcentaje.includes(",")
+    ? sinPorcentaje.replace(/0+$/, "").replace(/,$/, "")
+    : sinPorcentaje;
+}
+
 export function PanelConfiguracionComercio() {
   const {
     perfil: perfilCtx,
     modulos: modulosCtx,
+    paletaPreferida,
+    preferenciasUi,
     actualizarPerfilLocal,
     actualizarModulosLocal,
     cambiarTema,
+    cambiarPaleta,
+    guardarPreferenciasUi,
   } = usePerfil();
   const { puede } = useSesion();
   const puedeConfig = puede("config.manage");
@@ -72,18 +85,37 @@ export function PanelConfiguracionComercio() {
   const [form, setForm] = useState<PerfilComercio>(perfilCtx);
   const [previewAncho, setPreviewAncho] = useState<AnchoComprobante>(perfilCtx.ancho_ticket);
   const [alertaSubaTexto, setAlertaSubaTexto] = useState(() =>
-    String(perfilCtx.alerta_suba_costo_bps / 100).replace(".", ","),
+    formatearBpsParaInput(perfilCtx.alerta_suba_costo_bps),
   );
   const [skuPreview, setSkuPreview] = useState("ART-0001");
   const [estadoSistema, setEstadoSistema] = useState<EstadoSistema | null>(null);
   const [procesando, setProcesando] = useState(false);
   const [escanerAbierto, setEscanerAbierto] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
+  const perfilBaseRef = useRef(perfilCtx);
 
   useEffect(() => {
+    const prevBase = perfilBaseRef.current;
+    perfilBaseRef.current = perfilCtx;
+    const soloPreferencias =
+      prevBase.actualizado_en === perfilCtx.actualizado_en &&
+      prevBase.nombre_comercio === perfilCtx.nombre_comercio &&
+      prevBase.razon_social === perfilCtx.razon_social &&
+      prevBase.cuit === perfilCtx.cuit &&
+      prevBase.ancho_ticket === perfilCtx.ancho_ticket &&
+      prevBase.alerta_suba_costo_bps === perfilCtx.alerta_suba_costo_bps;
+    if (soloPreferencias) {
+      setForm((prev) => ({
+        ...prev,
+        tema: perfilCtx.tema,
+        preferencias_json: perfilCtx.preferencias_json,
+        tema_guardado_en: perfilCtx.tema_guardado_en,
+      }));
+      return;
+    }
     setForm(perfilCtx);
     setPreviewAncho(perfilCtx.ancho_ticket);
-    setAlertaSubaTexto(String(perfilCtx.alerta_suba_costo_bps / 100).replace(".", ","));
+    setAlertaSubaTexto(formatearBpsParaInput(perfilCtx.alerta_suba_costo_bps));
   }, [perfilCtx]);
 
   const cargarEstadoSistema = useCallback(async () => {
@@ -151,12 +183,32 @@ export function PanelConfiguracionComercio() {
     }
     setProcesando(true);
     try {
+      let prefsBase: Record<string, unknown> = {};
+      if (perfilCtx.preferencias_json) {
+        try {
+          const parsed: unknown = JSON.parse(perfilCtx.preferencias_json);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            prefsBase = parsed as Record<string, unknown>;
+          }
+        } catch {
+          prefsBase = {};
+        }
+      }
+      const preferenciasActualizadas = JSON.stringify({
+        ...prefsBase,
+        tema: form.tema,
+        paleta: paletaPreferida,
+        densidad: preferenciasUi.densidad,
+        toast_posicion: preferenciasUi.toast_posicion,
+      });
       const guardado = await guardarPerfilComercio({
         ...form,
         alerta_suba_costo_bps: bpsAlerta,
+        preferencias_json: preferenciasActualizadas,
       });
+      // `guardarPerfilComercio` y `actualizarPerfilLocal` ya sincronizan tema/paleta/caché sin doble escritura IPC.
       actualizarPerfilLocal(guardado);
-      cambiarTema(guardado.tema);
+      emitirDatosActualizados();
       setAviso({ tipo: "ok", texto: "Configuración del comercio guardada." });
     } catch (err) {
       setAviso({
@@ -175,6 +227,7 @@ export function PanelConfiguracionComercio() {
       const guardado = await actualizarModulosRubro(preset);
       actualizarModulosLocal(guardado);
       setForm((prev) => ({ ...prev, ...guardado }));
+      emitirDatosActualizados();
       setAviso({
         tipo: "ok",
         texto: `Perfil multirubro aplicado: ${PERFILES_RUBRO.find((r) => r.id === rubroId)?.etiqueta ?? rubroId}.`,
@@ -193,6 +246,7 @@ export function PanelConfiguracionComercio() {
       const guardado = await actualizarModulosRubro(actualizado);
       actualizarModulosLocal(guardado);
       setForm((prev) => ({ ...prev, ...guardado }));
+      emitirDatosActualizados();
       setAviso({ tipo: "ok", texto: "Módulo actualizado." });
     } catch (err) {
       setAviso({
@@ -255,9 +309,9 @@ export function PanelConfiguracionComercio() {
       </div>
 
       {aviso && (
-        <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-          <span>{aviso.texto}</span>
-        </div>
+        <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
+          {aviso.texto}
+        </AvisoEnLinea>
       )}
 
       <Tabs<TabConfig>
@@ -274,93 +328,99 @@ export function PanelConfiguracionComercio() {
           { id: "usuarios", etiqueta: "Usuarios y Permisos" },
           ...(puedeConfig ? [{ id: "avanzado" as const, etiqueta: "Avanzado" }] : []),
         ]}
-      />
-
-      {tab === "comercio" && (
-        <TabComercioTicket
-          form={form}
-          setForm={setForm}
-          alertaSubaTexto={alertaSubaTexto}
-          onChangeAlertaSuba={setAlertaSubaTexto}
-          previewAncho={previewAncho}
-          onChangePreviewAncho={setPreviewAncho}
-          skuPreview={skuPreview}
-          puedeConfig={puedeConfig}
-          procesando={procesando}
-          onCambiarTema={cambiarTema}
-          onGuardar={(e) => void manejarGuardarPerfil(e)}
-        />
-      )}
-
-      {tab === "modulos" && (
-        <TabModulosRubro
-          modulosCtx={modulosCtx}
-          puedeConfig={puedeConfig}
-          onPresetRubro={(id) => void manejarPresetRubro(id)}
-          onToggleModulo={(clave) => void manejarToggleModulo(clave)}
-        />
-      )}
-
-      {tab === "sku" && (
-        <TabFormatoSku
-          form={form}
-          setForm={setForm}
-          skuPreview={skuPreview}
-          puedeConfig={puedeConfig}
-          puedeEditarCatalogo={puede("catalog.edit")}
-          procesando={procesando}
-          onGuardar={(e) => void manejarGuardarPerfil(e)}
-          onGenerarSkus={() => void manejarGenerarSkus()}
-          onLimpiarHuerfanas={() => void manejarLimpiarHuerfanas()}
-        />
-      )}
-
-      {tab === "impresora" && (
-        <div className="form-stack">
-          <div className="card acciones-fila" style={{ justifyContent: "space-between" }}>
-            <div>
-              <strong>Escáner móvil y pistola USB</strong>
-              <p className="texto-suave">
-                Emparejá tu teléfono por QR o calibrá la pistola de código de barras.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setEscanerAbierto(true)}
-            >
-              <QrCode size={14} aria-hidden="true" />
-              <span>Abrir escáner y calibrador</span>
-            </button>
-          </div>
-          <FormularioImpresora
-            puedeImprimir={puedeImprimir}
+      >
+        {tab === "comercio" && (
+          <TabComercioTicket
+            form={form}
+            setForm={setForm}
+            alertaSubaTexto={alertaSubaTexto}
+            onChangeAlertaSuba={setAlertaSubaTexto}
+            previewAncho={previewAncho}
+            onChangePreviewAncho={setPreviewAncho}
+            skuPreview={skuPreview}
             puedeConfig={puedeConfig}
-            impresionAutomatica={form.impresion_automatica}
-            onChangeImpresionAutomatica={(v) => setForm((p) => ({ ...p, impresion_automatica: v }))}
-            onGuardarExtra={persistirImpresionAutomatica}
+            procesando={procesando}
+            paleta={paletaPreferida}
+            densidad={preferenciasUi.densidad}
+            toastPosicion={preferenciasUi.toast_posicion}
+            onCambiarTema={(t) => void cambiarTema(t)}
+            onCambiarPaleta={(p) => void cambiarPaleta(p)}
+            onCambiarDensidad={(d) => void guardarPreferenciasUi({ densidad: d })}
+            onCambiarToastPosicion={(pos) => void guardarPreferenciasUi({ toast_posicion: pos })}
+            onGuardar={(e) => void manejarGuardarPerfil(e)}
           />
-        </div>
-      )}
+        )}
 
-      {tab === "respaldos" && (
-        <SeccionRespaldos
-          puedeBackup={puedeBackup}
-          subtitulo="Programación automática, copias comprimidas y restauración verificada."
-        />
-      )}
+        {tab === "modulos" && (
+          <TabModulosRubro
+            modulosCtx={modulosCtx}
+            puedeConfig={puedeConfig}
+            onPresetRubro={(id) => void manejarPresetRubro(id)}
+            onToggleModulo={(clave) => void manejarToggleModulo(clave)}
+          />
+        )}
 
-      {tab === "cobros" && <PanelArcaCobros ocultarEncabezado />}
+        {tab === "sku" && (
+          <TabFormatoSku
+            form={form}
+            setForm={setForm}
+            skuPreview={skuPreview}
+            puedeConfig={puedeConfig}
+            puedeEditarCatalogo={puede("catalog.edit")}
+            procesando={procesando}
+            onGuardar={(e) => void manejarGuardarPerfil(e)}
+            onGenerarSkus={() => void manejarGenerarSkus()}
+            onLimpiarHuerfanas={() => void manejarLimpiarHuerfanas()}
+          />
+        )}
 
-      {tab === "usuarios" && <PanelSeguridad ocultarEncabezado />}
+        {tab === "impresora" && (
+          <div className="form-stack">
+            <div className="card acciones-fila" style={{ justifyContent: "space-between" }}>
+              <div>
+                <strong>Escáner móvil y pistola USB</strong>
+                <p className="texto-suave">
+                  Emparejá tu teléfono por QR o calibrá la pistola de código de barras.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setEscanerAbierto(true)}
+              >
+                <QrCode size={14} aria-hidden="true" />
+                <span>Abrir escáner y calibrador</span>
+              </button>
+            </div>
+            <FormularioImpresora
+              puedeImprimir={puedeImprimir}
+              puedeConfig={puedeConfig}
+              impresionAutomatica={form.impresion_automatica}
+              onChangeImpresionAutomatica={(v) => setForm((p) => ({ ...p, impresion_automatica: v }))}
+              onGuardarExtra={persistirImpresionAutomatica}
+            />
+          </div>
+        )}
 
-      {tab === "avanzado" && puedeConfig && (
-        <TabAvanzado
-          estadoSistema={estadoSistema}
-          onLimpiarHuerfanas={() => void manejarLimpiarHuerfanas()}
-          onRecargarEstado={cargarEstadoSistema}
-        />
-      )}
+        {tab === "respaldos" && (
+          <SeccionRespaldos
+            puedeBackup={puedeBackup}
+            subtitulo="Programación automática, copias comprimidas y restauración verificada."
+          />
+        )}
+
+        {tab === "cobros" && <PanelArcaCobros ocultarEncabezado />}
+
+        {tab === "usuarios" && <PanelSeguridad ocultarEncabezado />}
+
+        {tab === "avanzado" && puedeConfig && (
+          <TabAvanzado
+            estadoSistema={estadoSistema}
+            onLimpiarHuerfanas={() => void manejarLimpiarHuerfanas()}
+            onRecargarEstado={cargarEstadoSistema}
+          />
+        )}
+      </Tabs>
 
       <ModalEscanerMovil
         abierto={escanerAbierto}

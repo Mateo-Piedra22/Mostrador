@@ -1,6 +1,6 @@
 # Sistema de Diseño — Mostrador (Modo *Operate*)
 
-Documentación del sistema visual vigente en **`v0.6.0`** ([src/estilos/tokens.css](src/estilos/tokens.css), [src/estilos/base.css](src/estilos/base.css), [src/estilos/ui.css](src/estilos/ui.css), [src/estilos/impresion.css](src/estilos/impresion.css)), la biblioteca `src/componentes/ui/` y los gates automáticos de calidad visual y accesibilidad WCAG 2.2 AA+.
+Documentación del sistema visual vigente en **`v0.7.0`** ([src/estilos/tokens.css](src/estilos/tokens.css), [src/estilos/base.css](src/estilos/base.css), [src/estilos/ui.css](src/estilos/ui.css), [src/estilos/impresion.css](src/estilos/impresion.css)), la biblioteca `src/componentes/ui/` y los gates automáticos de calidad visual y accesibilidad WCAG 2.2 AA+.
 
 ---
 
@@ -14,15 +14,19 @@ Todos los colores viven exclusivamente en `src/estilos/tokens.css` (verificado p
 | `--surface` | `#ffffff` | `#111827` | Tarjetas, tablas y paneles |
 | `--surface-sub` | `#f8fafc` | `#172033` | Subsecciones y encabezados |
 | `--surface-hover` | `#eef2f6` | `#1f293d` | Hover de superficies y botones |
-| `--line` / `--line-strong` | `#b6c2d2` / `#64748b` | `#384761` / `#64748b` | Separadores reforzados y bordes de controles |
+| `--line` / `--line-strong` | `#b6c2d2` / `#64748b` | `#384761` / `#7c8fa8` | Separadores reforzados y bordes de controles (AA+ en Obsidiana) |
 | `--ink` / `--ink-muted` | `#0f172a` / `#475569` | `#f8fafc` / `#cbd5e1` | Texto principal y secundario |
 | `--sidebar-bg` | `#0f172a` | `#080b12` | Navegación lateral |
 | `--sidebar-ink` / `--sidebar-muted` | `#e2e8f0` / `#94a3b8` | `#e2e8f0` / `#94a3b8` | Texto y etiquetas de menú |
 | `--sidebar-active` | `#1d4ed8` | `#2563eb` | Ítem activo del menú |
 | `--accent` / `--accent-ink` | `#1d4ed8` / `#ffffff` | `#2563eb` / `#ffffff` | Acción primaria (Cobalto) |
 | `--accent-soft` / `--accent-text` | `#dbeafe` / `#1e3a8a` | `#172554` / `#93c5fd` | Superficie y texto informativo (incluye `.btn-filtros-con-activos` con contraste AA+ en Obsidiana) |
+| `--danger-focus-ring` | `#020617` | `#f8fafc` | Anillo de foco de alto contraste sobre acciones destructivas |
 | `--ok` / `--warn` / `--err` | `#0f6e49` / `#92400e` / `#b91c1c` | `#10b981` / `#f59e0b` / `#ef4444` | Estados semánticos, stock, urgencia de certificados y diferencias de caja |
+| `--cat-1..--cat-8` | Definidos en las 6 combinaciones `tema × paleta` | Definidos en las 6 combinaciones `tema × paleta` | Colores categóricos consistentes y accesibles en gráficos/etiquetas |
 | `--paper-pure-bg` / `--paper-pure-ink` | blanco / negro puro | blanco / negro puro | Render de `<CodigoQr />` apto para cámara/escáner incluso en Obsidiana |
+
+- **Paletas y densidad**: **Predeterminada**, **Lino** (claro) / **Lino Noche** (oscuro) y **ArgenPOS Cobalto** (claro) / **ArgenPOS Noche** (oscuro), más selector de **densidad** (`comoda` / `compacta` vía `data-densidad`) y **6 posiciones de avisos** (`top/bottom × left/center/right`). Todas las 6 combinaciones `tema × paleta` se verifican con `axe-core` en Playwright.
 
 ---
 
@@ -50,7 +54,7 @@ Todos los colores viven exclusivamente en `src/estilos/tokens.css` (verificado p
 
 ## 4. POS de mostrador (Fases 12–13)
 - **Layout `100dvh`**: `.workspace-pos` + `.pos-shell` con `flex: 1; min-height: 0; overflow: hidden;` — `Confirmar venta (F12)` permanece sobre el fold en `1366×768` y `1024×768` incluso con alertas y filtros abiertos.
-- **`.pos-prod-card` compactas y uniformes**: grid `36px minmax(0, 1fr)` con borde izquierdo semántico (`estado-ok` / `estado-warn` / `estado-err`), altura uniforme (`diff <= 4px` en la misma fila), SKU + stock en 1 línea y pill compacto (`Bajo` / `Sin stock` / `Tope N`) en **la misma fila del precio**.
+- **`.pos-prod-card` compactas y uniformes**: grid `36px minmax(0, 1fr)` con borde uniforme `1px solid var(--line)` (sin franja lateral de color), altura uniforme (`diff <= 4px` en la misma fila), SKU + stock en 1 línea y el estado de stock comunicado únicamente por `.pos-stk-pill` (`Bajo` / `Sin stock` / `Tope N`) en **la misma fila del precio**.
 - **`FiltrosColapsables` flotantes**: en `>= 1024px`, `.pos-izq .filtros-panel-desplegable` flota sobre la grilla (`position: absolute`) para no comprimir el catálogo ni desplazar `Confirmar venta (F12)`.
 - **Móvil `390×844`**: selector de pestañas **`Catálogo` / `Ticket (N)`** y barra inferior fija con `Total` + **`Ver ticket / Cobrar`**.
 - **Ticket rápido**: `Ticket (N)` · `Nota` (con punto indicador) · `Vaciar` (con `DialogoConfirmacion`) · `Espera` · `Presup.`; controles `−` / input inline editable / `+` usando `paso_milli` real del producto; recálculo en vivo de lista de precios y validación de pagos mixtos (`Falta asignar` / `Excede el total`).
@@ -61,7 +65,8 @@ Todos los colores viven exclusivamente en `src/estilos/tokens.css` (verificado p
 - **`Drawer` (`normal` y `amplio` `min(760px, 95dvw)`)**: todos los botones `Ver`, `Ver libro`, `Ver cta. cte.`, `+ Nuevo producto`, `Editar` (Catálogo/Clientes/Proveedores/Usuarios) abren un `Drawer` estilizado arriba/lateral con cuerpo scrollable (cero formularios gigantes fijos encima de las tablas ni detalles escondidos abajo).
 - **`ModalComprobante` (`<dialog showModal()>`)**: layout flex `max-height: calc(100dvh - 32px)` con cuerpo scrollable y footer fijo (`Imprimir / Guardar PDF (A4)` siempre visible en `58 mm`, `80 mm` y `A4`).
 - **`ModalEscanerMovil` (`<dialog showModal()>`)**: pestañas `Celular por QR` (Vía A HTTPS + Vía B HTTP + dispositivos SAS 4 dígitos + borradores de `Conteo rápido` + firewall Windows) y `Pistola USB / Calibrar` (configuración HID + prueba en vivo).
-- **Componentes SSOT (`src/componentes/compartidos/`)**: `SeccionRespaldos` (`1..720 h`, `1..200 copias`) y `FormularioImpresora`.
+- **Componentes SSOT (`src/componentes/compartidos/` y `ui/`)**: `SeccionRespaldos` (`1..720 h`, `1..200 copias`), `FormularioImpresora`, `AvisoEnLinea` (avisos en línea descartables con roles `status`/`alert` y acción opcional), `MenuUsuario` renderizado en portal (`createPortal(..., document.body)`) para no recortarse en el drawer móvil, y `ListaEditable` sin `display: contents`.
+- **Tablas y paneles responsivos**: `.panel-dos-columnas.solo-wide` se apila en 1 columna bajo `1440px` para que las tablas anchas (`Ventas`, `Devoluciones`) conserven su cabecera `thead th` fija en `1366×768` sin colapsar a tarjetas móviles (`@container (max-width: 600px)`).
 - **Gráficos sin recorte**: en `PanelReportes.tsx`, barras HTML/CSS responsivas con etiquetas humanas de `src/lib/etiquetas.ts` (reemplazando el SVG manual que cortaba montos).
 - **Controles WCAG `2.5.8`**: checkboxes nativos ampliados en wrappers táctiles cómodos, `ariaLabel` conectado en `Combobox` / `MoneyInput` / `QuantityInput`, foco `:focus-within` claro en `PaletaComandos` y `<dialog showModal()>` real en todos los modales QR (`PanelVentas`, `PanelArcaCobros`).
 - **Impresión (`src/estilos/impresion.css`)**: `@page` para `58 mm`, `80 mm` y `A4`, comprobante `X` RG 1415, ticket de cambio, Reporte `Z`, `<CodigoQr />` SVG declarativo (cero QR falso FNV-1a; si falta `qr_geometria` oficial muestra aviso honesto `"QR fiscal no disponible"`).
@@ -69,6 +74,6 @@ Todos los colores viven exclusivamente en `src/estilos/tokens.css` (verificado p
 ---
 
 ## 6. Gates automáticos de diseño y accesibilidad
-1. **`scripts/verificar-ui.mjs`** (incluido en `ci.yml`): revisa **`91` archivos en `src/`** (incluyendo strings con espacio en `src/lib/`): `0` colores literales (`#hex`, `rgb/rgba/hsl/hsla/oklch/oklab/hwb/lab/lch`) fuera de `tokens.css`, `0` `.tabla-wrap`, `0` `dangerouslySetInnerHTML`, `0` `alert/confirm/prompt`, `0` `console.log/debug/info`, `0` `target="_blank"` sin `rel="noopener noreferrer"` y `0` jerga técnica prohibida en UI estándar.
-2. **Playwright + `axe-core`** (`tests/e2e/visual-a11y.spec.ts`, ejecutado en CI y local): **13 pruebas** al cierre de Fase 15 cubriendo 11 vistas Papel y Obsidiana (`0` violaciones `axe-core` `critical`/`serious`), `pos worst` con alertas y `Filtros (1)` en Obsidiana, matriz `390×844` / `1024×768` / `1366×768` / `1920×1080`, `break-ui` (1.005 filas, RTL, XSS, `-$65.882.100,50`, RBAC `cajero`), `@media print`, presupuestos reales + footer A4, Drawer + QR `<dialog>` con `Escape`, uniformidad `.pos-prod-card`, `Vaciar`, `Drawer` de Catálogo, etiquetas humanas en Reportes, `<h1>` único en Configuración y `ModalEscanerMovil`.
+1. **`scripts/verificar-ui.mjs`** (incluido en `ci.yml`): revisa **`95` archivos en `src/`** (con limpieza segura de comentarios y chequeo multilínea): `0` colores literales fuera de `tokens.css`, `0` `.tabla-wrap`, `0` `dangerouslySetInnerHTML`/`eval`/`new Function`/`.innerHTML`/`document.write`, `0` `window.open` sin `noopener`, `0` `sonner` fuera de `AvisosToast.tsx`/`avisos.ts`, `0` `parseFloat`/`.toFixed()` en `src/componentes/` y `src/lib/`, `0` `alert/confirm/prompt`, `0` `console.log/debug/info`, `0` `target="_blank"` sin `rel="noopener noreferrer"` y `0` jerga técnica prohibida en UI estándar.
+2. **Playwright + `axe-core`** (`tests/e2e/visual-a11y.spec.ts` y `tests/e2e/r5-blindaje.spec.ts`, ejecutados en CI y local con `reuseExistingServer: false`): **25 pruebas** cubriendo 11 vistas Papel y Obsidiana, las **6 combinaciones `tema × paleta`** (`0` violaciones `axe-core` `critical`/`serious`), `MenuUsuario` portal dentro del drawer móvil `390×844`, `@media print` en etiquetas (`overflow: visible`, `max-height: none`), `PaletaComandos` sin filtrar `nav-*`, `thead th` sticky tras scroll interno, aviso de `60 s` del escáner móvil en topbar + motivo `respaldo_restaurado`, `pos worst`, matriz responsive 4 viewports, `break-ui` (1.005 filas, RTL, XSS, `-$65.882.100,50`, RBAC `cajero`), presupuestos reales + footer A4, Drawer + QR `<dialog>` con `Escape`, uniformidad `.pos-prod-card`, `Vaciar`, etiquetas humanas, `<h1>` único y `ModalEscanerMovil`.
 3. **Identidad visual**: isotipo vectorial en [assets/logo-mostrador.svg](assets/logo-mostrador.svg) y generador de iconos en [scripts/generar-iconos.py](scripts/generar-iconos.py).

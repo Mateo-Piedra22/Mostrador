@@ -21,21 +21,41 @@ pub fn obtener_config_arca(
     bd.con_conexion(|conn| wsfe::obtener_config_arca(conn))
 }
 
-/// Guarda la configuración ARCA validando el CUIT emisor (Módulo 11).
+/// Impide pasar ARCA a `produccion` cuando Mercado Pago sigue habilitado en `sandbox` (`N-P1-25`).
+pub(crate) fn validar_arca_sin_mp_sandbox(
+    conn: &rusqlite::Connection,
+    ambiente: &str,
+) -> Result<(), ErrorMostrador> {
+    if ambiente.eq_ignore_ascii_case("produccion") {
+        let cobro = cobros_digitales::obtener_config_cobro_digital(conn)?;
+        if cobro.mp_habilitado && cobro.mp_sandbox {
+            return Err(ErrorMostrador::Validacion(
+                "No podés pasar ARCA a producción mientras Mercado Pago esté habilitado en modo sandbox. Desactivá el sandbox primero."
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Guarda la configuración ARCA validando CUIT (Módulo 11) y compatibilidad con sandbox MP (`N-P1-25`).
 #[tauri::command]
 pub fn guardar_config_arca(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     cfg: ConfigArca,
 ) -> Result<ConfigArca, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
-    bd.con_conexion(|conn| wsfe::guardar_config_arca(conn, &cfg))
+    bd.con_conexion(|conn| {
+        let _actor = exigir_permiso(conn, token.as_deref(), "config.manage")?;
+        validar_arca_sin_mp_sandbox(conn, &cfg.ambiente)?;
+        wsfe::guardar_config_arca(conn, &cfg)
+    })
 }
 
 /// Carga y valida el certificado X.509 PEM (extrayendo `subject`/vencimiento real)
-/// o la clave privada PEM (cifrada con DPAPI en `secretos/`).
+/// o la clave privada PEM (cifrada con DPAPI en `secretos/`) fuera del hilo principal.
 #[tauri::command]
-pub fn cargar_credencial_arca(
+pub async fn cargar_credencial_arca(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     tipo: String,
@@ -48,33 +68,39 @@ pub fn cargar_credencial_arca(
     } else {
         "arca_cert.pem"
     };
-    let (ruta, info_cert) =
-        certificados::guardar_credencial_pem(bd.dir_datos(), nombre, &contenido_pem, es_clave)?;
-    let ahora = crate::core::fecha::ahora_local_iso();
-    bd.con_conexion(|conn| {
-        conn.execute(
-            "INSERT OR IGNORE INTO arca_config (id, actualizado_en) VALUES (1, ?1)",
-            [&ahora],
-        )?;
-        if es_clave {
+    let bd_clon = bd.inner().clone();
+    let dir = bd.dir_datos().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (ruta, info_cert) =
+            certificados::guardar_credencial_pem(&dir, nombre, &contenido_pem, es_clave)?;
+        let ahora = crate::core::fecha::ahora_local_iso();
+        bd_clon.con_conexion(|conn| {
             conn.execute(
-                "UPDATE arca_config SET ruta_clave_privada_pem = ?1, actualizado_en = ?2 WHERE id = 1",
-                rusqlite::params![ruta, ahora],
+                "INSERT OR IGNORE INTO arca_config (id, actualizado_en) VALUES (1, ?1)",
+                [&ahora],
             )?;
-        } else {
-            let (subj, vto) = match info_cert {
-                Some(i) => (i.subject, i.vence_el),
-                None => (String::new(), String::new()),
-            };
-            conn.execute(
-                "UPDATE arca_config
-                 SET ruta_certificado_pem = ?1, cert_subject = ?2, cert_vencimiento = ?3, actualizado_en = ?4
-                 WHERE id = 1",
-                rusqlite::params![ruta, subj, vto, ahora],
-            )?;
-        }
-        wsfe::obtener_config_arca(conn)
+            if es_clave {
+                conn.execute(
+                    "UPDATE arca_config SET ruta_clave_privada_pem = ?1, actualizado_en = ?2 WHERE id = 1",
+                    rusqlite::params![ruta, ahora],
+                )?;
+            } else {
+                let (subj, vto) = match info_cert {
+                    Some(i) => (i.subject, i.vence_el),
+                    None => (String::new(), String::new()),
+                };
+                conn.execute(
+                    "UPDATE arca_config
+                     SET ruta_certificado_pem = ?1, cert_subject = ?2, cert_vencimiento = ?3, actualizado_en = ?4
+                     WHERE id = 1",
+                    rusqlite::params![ruta, subj, vto, ahora],
+                )?;
+            }
+            wsfe::obtener_config_arca(conn)
+        })
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error guardando credencial ARCA: {e}")))?
 }
 
 /// Lista los comprobantes recientes en la cola outbox offline `cola_arca`.
@@ -86,17 +112,6 @@ pub fn listar_cola_arca(
 ) -> Result<Vec<ItemColaArca>, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "sales.view"))?;
     bd.con_conexion(|conn| wsfe::listar_cola_arca(conn, limite))
-}
-
-/// Encola una venta existente para facturación electrónica ARCA.
-#[tauri::command]
-pub fn encolar_venta_arca(
-    bd: State<'_, BaseDatos>,
-    token: Option<String>,
-    venta_id: i64,
-) -> Result<i64, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "pos.sell"))?;
-    bd.con_conexion(|conn| wsfe::encolar_venta_arca(conn, venta_id))
 }
 
 /// Procesa los comprobantes pendientes en `cola_arca` usando WSAA + WSFEv1 real (HTTPS/SOAP)
@@ -165,8 +180,17 @@ pub fn guardar_config_cobro_digital(
     token: Option<String>,
     cfg: ConfigCobroDigital,
 ) -> Result<ConfigCobroDigital, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
-    bd.con_conexion(|conn| cobros_digitales::guardar_config_cobro_digital(conn, &cfg))
+    bd.con_conexion(|conn| {
+        let _actor = exigir_permiso(conn, token.as_deref(), "config.manage")?;
+        let arca = wsfe::obtener_config_arca(conn)?;
+        if cfg.mp_sandbox && cfg.mp_habilitado && arca.ambiente.eq_ignore_ascii_case("produccion")
+        {
+            return Err(ErrorMostrador::Validacion(
+                "No podés habilitar Mercado Pago en modo sandbox con ARCA en producción. Desactivá el sandbox antes de guardar.".to_string(),
+            ));
+        }
+        cobros_digitales::guardar_config_cobro_digital(conn, &cfg)
+    })
 }
 
 /// Genera un QR interoperable Transferencias 3.0 EMVCo junto con su geometría SVG local.
@@ -182,27 +206,37 @@ pub fn generar_qr_cobro(
     cobros_digitales::generar_qr_cobro_con_geometria(&cfg, monto_centavos, &referencia)
 }
 
-/// Guarda el Access Token de Mercado Pago cifrado con DPAPI (`config.manage`).
+/// Guarda el Access Token de Mercado Pago cifrado con DPAPI fuera del hilo principal (`config.manage`).
 #[tauri::command]
-pub fn guardar_token_mercadopago(
+pub async fn guardar_token_mercadopago(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     access_token: String,
 ) -> Result<ConfigCobroDigital, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| mercadopago::guardar_token_mercadopago(conn, &dir, &access_token))
+    tauri::async_runtime::spawn_blocking(move || {
+        mercadopago::guardar_token_mercadopago(&bd_clon, &dir, &access_token)
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error guardando token Mercado Pago: {e}")))?
 }
 
-/// Elimina el Access Token cifrado de Mercado Pago (`config.manage`).
+/// Elimina el Access Token cifrado de Mercado Pago fuera del hilo principal (`config.manage`).
 #[tauri::command]
-pub fn eliminar_token_mercadopago(
+pub async fn eliminar_token_mercadopago(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<ConfigCobroDigital, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| mercadopago::eliminar_token_mercadopago(conn, &dir))
+    tauri::async_runtime::spawn_blocking(move || {
+        mercadopago::eliminar_token_mercadopago(&bd_clon, &dir)
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error eliminando token Mercado Pago: {e}")))?
 }
 
 /// Crea una orden QR dinámica real en Mercado Pago Orders (`pos.sell`) sin bloquear SQLite (`BED-004`).

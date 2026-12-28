@@ -4,6 +4,7 @@
 
 import type { ChangeEvent, FormEvent } from "react";
 import { RefreshCw } from "lucide-react";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import type { GeometriaQr } from "../ui/CodigoQr";
 import { Switch } from "../ui/Switch";
@@ -250,14 +251,12 @@ export function TabConfigFiscal({
           </div>
         </div>
 
-        <div className="alerta info" role="note">
-          <span>
-            Normativa vigente: las facturas a Consumidor Final por $10.000.000 o más requieren
-            identificar DNI o CUIT del comprador (RG 5700/2025), y las Facturas B incluyen el
-            bloque de transparencia fiscal de IVA y otros impuestos indirectos (RG 5614 / Ley
-            27.743).
-          </span>
-        </div>
+        <AvisoEnLinea tono="info">
+          Normativa vigente: las facturas a Consumidor Final por $10.000.000 o más requieren
+          identificar DNI o CUIT del comprador (RG 5700/2025), y las Facturas B incluyen el
+          bloque de transparencia fiscal de IVA y otros impuestos indirectos (RG 5614 / Ley
+          27.743).
+        </AvisoEnLinea>
 
         <div className="acciones-fila">
           <button

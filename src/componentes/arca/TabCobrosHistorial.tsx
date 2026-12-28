@@ -3,7 +3,6 @@
  */
 
 import { RefreshCw } from "lucide-react";
-import { toast } from "sonner";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import type { GeometriaQr } from "../ui/CodigoQr";
 import { TablaDatos } from "../ui/TablaDatos";
@@ -12,8 +11,10 @@ import {
   consultarEstadoCobroDigital,
   type CobroDigital,
 } from "../../lib/arca";
+import { notificar } from "../../lib/avisos";
 import { formatearCentavosEs } from "../../lib/dinero";
 import { extraerMensajeError } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
 import type { QrModalData } from "./TabColaArca";
 import { etiquetaProveedor, tonoCola } from "./utilidadesArca";
 
@@ -75,11 +76,16 @@ export function TabCobrosHistorial({
                       className="btn btn-sm"
                       onClick={() =>
                         void consultarEstadoCobroDigital(c.id)
-                          .then(() => onRecargar())
+                          .then(() => {
+                            emitirDatosActualizados();
+                            return onRecargar();
+                          })
                           .catch((err) =>
-                            toast.error(
-                              extraerMensajeError(err, "No se pudo consultar el estado."),
-                            ),
+                            notificar({
+                              id: `cobro-consulta-${c.id}-err`,
+                              tono: "error",
+                              texto: extraerMensajeError(err, "No se pudo consultar el estado."),
+                            }),
                           )
                       }
                     >
@@ -90,9 +96,16 @@ export function TabCobrosHistorial({
                       className="btn btn-sm"
                       onClick={() =>
                         void cancelarCobroDigital(c.id)
-                          .then(() => onRecargar())
+                          .then(() => {
+                            emitirDatosActualizados();
+                            return onRecargar();
+                          })
                           .catch((err) =>
-                            toast.error(extraerMensajeError(err, "No se pudo cancelar.")),
+                            notificar({
+                              id: `cobro-cancelar-${c.id}-err`,
+                              tono: "error",
+                              texto: extraerMensajeError(err, "No se pudo cancelar."),
+                            }),
                           )
                       }
                     >

@@ -8,7 +8,8 @@
  * - `src-tauri/src/comandos/*.rs`, `src-tauri/src/actualizador/*.rs` y
  *   `src-tauri/src/lib.rs` (`tauri::generate_handler![]`) → `docs/COMANDOS_IPC.md`
  *   (cruce 1:1 de comandos registrados y permiso/autenticación RBAC detectada).
- * - Verifica sincronización de versión entre `package.json`, `Cargo.toml` y `tauri.conf.json`.
+ * - Verifica sincronización de versión entre `package.json`, `Cargo.toml`, `tauri.conf.json`,
+ *   `src/lib/version.ts` (`VERSION_APP`) y la última versión de `CHANGELOG.md`.
  *
  * Uso:
  *   node scripts/generar-docs.mjs          # Genera/actualiza los archivos
@@ -40,9 +41,25 @@ function verificarVersiones() {
   const vPkg = pkg.version;
   const vTauri = tauriConf.version;
 
-  if (!vCargo || vPkg !== vTauri || vPkg !== vCargo) {
+  const versionTs = leerTexto("src/lib/version.ts");
+  const matchVersionTs = versionTs.match(/export\s+const\s+VERSION_APP\s*=\s*"([^"]+)"/);
+  const vVersionTs = matchVersionTs ? matchVersionTs[1] : null;
+
+  const changelog = leerTexto("CHANGELOG.md");
+  const matchChangelog = changelog.match(/^##\s+\[(\d+\.\d+\.\d+)\]/m);
+  const vChangelog = matchChangelog ? matchChangelog[1] : null;
+
+  if (
+    !vCargo ||
+    !vVersionTs ||
+    !vChangelog ||
+    vPkg !== vTauri ||
+    vPkg !== vCargo ||
+    vPkg !== vVersionTs ||
+    vPkg !== vChangelog
+  ) {
     console.error(
-      `[ERROR] Versiones desincronizadas: package.json=${vPkg}, tauri.conf.json=${vTauri}, Cargo.toml=${vCargo}`,
+      `[ERROR] Versiones desincronizadas: package.json=${vPkg}, tauri.conf.json=${vTauri}, Cargo.toml=${vCargo}, src/lib/version.ts=${vVersionTs}, CHANGELOG.md=${vChangelog}`,
     );
     process.exit(1);
   }
@@ -224,13 +241,14 @@ function generarEsquemaBd() {
     }
 
     const regexIndice =
-      /CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+ON\s+(\w+)\(([^)]+)\);/gi;
+      /CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+ON\s+(\w+)\s*\(([^)]+)\)(?:\s+WHERE\s+([^;]+))?;/gi;
     while ((m = regexIndice.exec(contenido)) !== null) {
       indices.push({
         unico: Boolean(m[1]),
         nombre: m[2],
         tabla: m[3],
         cols: m[4].trim(),
+        filtroWhere: (m[5] ?? "").replace(/\s+/g, " ").trim(),
         archivo,
       });
     }
@@ -245,6 +263,78 @@ function generarEsquemaBd() {
         tabla: m[4],
         archivo,
       });
+    }
+
+    // Reconstrucción SQLite (`DROP TABLE old; ALTER TABLE tmp RENAME TO old;`).
+    const regexRename = /ALTER\s+TABLE\s+(\w+)\s+RENAME\s+TO\s+(\w+)\s*;/gi;
+    while ((m = regexRename.exec(contenido)) !== null) {
+      const origen = m[1];
+      const destino = m[2];
+      const tablaNueva = mapaTablas.get(origen);
+      if (!tablaNueva) continue;
+      // Elimina la definición vieja de `destino` y sus FKs previas.
+      const idxVieja = tablas.findIndex((t) => t.nombre === destino);
+      if (idxVieja >= 0) tablas.splice(idxVieja, 1);
+      for (let k = clavesForaneas.length - 1; k >= 0; k -= 1) {
+        if (clavesForaneas[k].tabla === destino) clavesForaneas.splice(k, 1);
+      }
+      // Renombra `origen` -> `destino` tanto en tabla como en sus FKs.
+      mapaTablas.delete(origen);
+      tablaNueva.nombre = destino;
+      mapaTablas.set(destino, tablaNueva);
+      for (const fk of clavesForaneas) {
+        if (fk.tabla === origen) fk.tabla = destino;
+      }
+    }
+  }
+
+  // Deduplica índices por nombre conservando la última definición (reconstrucciones SQLite).
+  const indicesUnicos = new Map();
+  for (const idx of indices) {
+    indicesUnicos.set(idx.nombre, idx);
+  }
+  indices.length = 0;
+  indices.push(...indicesUnicos.values());
+
+  // Columnas idempotentes y migraciones registradas en `schema_migrations` desde `migraciones.rs`.
+  const migracionesRsFull = leerTexto("src-tauri/src/db/migraciones.rs");
+  const migracionesRs = migracionesRsFull.split("#[cfg(test)]")[0] ?? migracionesRsFull;
+  const sqlEnSchemaMigrations = new Set();
+  const regexInc = /include_str!\("sql\/([^"]+)"\)/g;
+  let inc;
+  while ((inc = regexInc.exec(migracionesRs)) !== null) {
+    sqlEnSchemaMigrations.add(inc[1]);
+  }
+  const regexRegVer = /registrar_version_migracion\([^,]+,\s*(\d+)\s*,/g;
+  let reg;
+  while ((reg = regexRegVer.exec(migracionesRs)) !== null) {
+    const prefijo = `${String(reg[1]).padStart(3, "0")}_`;
+    for (const a of archivos) {
+      if (a.startsWith(prefijo)) sqlEnSchemaMigrations.add(a);
+    }
+  }
+  // `ALTER TABLE` de `migraciones.rs`: evita duplicar columnas ya agregadas por `0XX_*.sql`.
+  const regexAlterRs =
+    /"(ALTER\s+TABLE\s+(\w+)\s+ADD\s+(?:COLUMN\s+)?([^"]+))"/gi;
+  let mRs;
+  while ((mRs = regexAlterRs.exec(migracionesRs)) !== null) {
+    const nombreTabla = mRs[2];
+    const defCol = limpiarComentariosLineaSql(mRs[3].replace(/;\s*$/, ""));
+    const tabla = mapaTablas.get(nombreTabla);
+    if (!tabla || !defCol) continue;
+    const col = parsearColumnaSql(defCol, "migraciones.rs");
+    if (!tabla.columnas.some((c) => c.nombre === col.nombre)) {
+      tabla.columnas.push(col);
+      const fkAlter = parsearReferenciaFk(col.atributos);
+      if (fkAlter) {
+        clavesForaneas.push({
+          tabla: nombreTabla,
+          cols: [col.nombre],
+          refTabla: fkAlter.refTabla,
+          refCols: fkAlter.refCols,
+          archivo: "migraciones.rs",
+        });
+      }
     }
   }
 
@@ -272,7 +362,10 @@ function generarEsquemaBd() {
     }
   }
   for (const idx of indices) {
-    agregarPrefijo(idx.tabla, idx.cols.split(","));
+    // Los índices parciales (`WHERE ...`) no cubren todas las filas para joins/FK.
+    if (!idx.filtroWhere) {
+      agregarPrefijo(idx.tabla, idx.cols.split(","));
+    }
   }
 
   const fksSinIndice = clavesForaneas.filter((fk) => {
@@ -345,7 +438,13 @@ function generarEsquemaBd() {
   md += `- **Claves foráneas declaradas**: ${clavesForaneas.length} (**${fksSinIndice.length} sin índice líder**)\n`;
   md += `- **Índices explícitos**: ${indices.length} (${totalIndicesUnicos} \`UNIQUE\`)\n`;
   md += `- **Triggers**: ${triggers.length}\n`;
-  md += `- **Migraciones**: ${archivos.map((a) => `\`${a}\``).join(", ")}\n\n`;
+  md += `- **Migraciones**: ${archivos
+    .map((a) =>
+      sqlEnSchemaMigrations.size > 0 && !sqlEnSchemaMigrations.has(a)
+        ? `\`${a}\` *(idempotente en \`migraciones.rs\`)*`
+        : `\`${a}\``,
+    )
+    .join(", ")}\n\n`;
 
   md += `## Tablas\n\n`;
   for (const t of tablas) {
@@ -368,7 +467,10 @@ function generarEsquemaBd() {
   md += `| Índice | Tipo | Tabla | Columnas | Migración |\n`;
   md += `| --- | --- | --- | --- | --- |\n`;
   for (const idx of indices) {
-    md += `| \`${idx.nombre}\` | ${idx.unico ? "UNIQUE" : "INDEX"} | \`${idx.tabla}\` | \`${escaparCeldaMd(idx.cols)}\` | \`${idx.archivo}\` |\n`;
+    const colsTexto = idx.filtroWhere
+      ? `${escaparCeldaMd(idx.cols)}\` WHERE \`${escaparCeldaMd(idx.filtroWhere)}`
+      : escaparCeldaMd(idx.cols);
+    md += `| \`${idx.nombre}\` | ${idx.unico ? "UNIQUE" : "INDEX"} | \`${idx.tabla}\` | \`${colsTexto}\` | \`${idx.archivo}\` |\n`;
   }
 
   md += `\n## Claves foráneas sin índice líder\n\n`;
@@ -542,10 +644,13 @@ function detectarAutorizacion(cuerpo, nombre, helpersAuth = new Map()) {
 
   if (/autorizar_supervisor\s*\(/.test(cuerpo)) return "PIN de supervisor";
   if (/resolver_sesion\s*\(/.test(cuerpo)) return "Sesión activa";
-  if (/iniciar_sesion\s*\(/.test(cuerpo)) return "Público (login + rate-limit)";
+  if (/iniciar_sesion(?:_sin_lock)?\s*\(/.test(cuerpo)) return "Público (login + rate-limit)";
   if (/cerrar_sesion\s*\(/.test(cuerpo)) return "Token de sesión";
   if (nombre === "obtener_preset_rubro") {
     return "Público (lectura estática de preset)";
+  }
+  if (nombre === "verificar_actualizacion") {
+    return "Público (consulta de versión)";
   }
   if (nombre === "listar_catalogo_permisos" || nombre === "listar_usuarios_login") {
     return "Público (pantalla de login)";

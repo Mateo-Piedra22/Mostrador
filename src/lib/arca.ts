@@ -180,7 +180,7 @@ export async function generarQrCobro(
 ): Promise<ResultadoQrCobro> {
   return invocarSeguro<ResultadoQrCobro>("generar_qr_cobro", {
     token: obtenerTokenSesion(),
-    monto_centavos: montoCentavos,
+    montoCentavos,
     referencia,
   });
 }
@@ -188,7 +188,7 @@ export async function generarQrCobro(
 export async function guardarTokenMercadopago(accessToken: string): Promise<ConfigCobroDigital> {
   return invocarSeguro<ConfigCobroDigital>("guardar_token_mercadopago", {
     token: obtenerTokenSesion(),
-    access_token: accessToken,
+    accessToken,
   });
 }
 
@@ -206,10 +206,10 @@ export async function crearOrdenMercadopagoQr(params: {
 }): Promise<CobroDigital> {
   return invocarSeguro<CobroDigital>("crear_orden_mercadopago_qr", {
     token: obtenerTokenSesion(),
-    monto_centavos: params.monto_centavos,
+    montoCentavos: params.monto_centavos,
     referencia: params.referencia,
     descripcion: params.descripcion,
-    venta_id: params.venta_id ?? null,
+    ventaId: params.venta_id ?? null,
   });
 }
 
@@ -221,24 +221,24 @@ export async function crearIntencionMercadopagoPoint(params: {
 }): Promise<CobroDigital> {
   return invocarSeguro<CobroDigital>("crear_intencion_mercadopago_point", {
     token: obtenerTokenSesion(),
-    monto_centavos: params.monto_centavos,
+    montoCentavos: params.monto_centavos,
     referencia: params.referencia,
     descripcion: params.descripcion,
-    venta_id: params.venta_id ?? null,
+    ventaId: params.venta_id ?? null,
   });
 }
 
 export async function consultarEstadoCobroDigital(cobroId: number): Promise<CobroDigital> {
   return invocarSeguro<CobroDigital>("consultar_estado_cobro_digital", {
     token: obtenerTokenSesion(),
-    cobro_id: cobroId,
+    cobroId,
   });
 }
 
 export async function cancelarCobroDigital(cobroId: number): Promise<CobroDigital> {
   return invocarSeguro<CobroDigital>("cancelar_cobro_digital", {
     token: obtenerTokenSesion(),
-    cobro_id: cobroId,
+    cobroId,
   });
 }
 

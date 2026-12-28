@@ -4,12 +4,14 @@
 
 import type { ChangeEvent } from "react";
 import { Download, Trash2, Upload } from "lucide-react";
-import { toast } from "sonner";
+import { notificar } from "../../lib/avisos";
 import { formatearEnteroEs } from "../../lib/dinero";
 import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
 import { descargarArchivoTexto } from "../../lib/reportes_impresion";
 import { exportarDiagnosticoSoporte } from "../../lib/soporte";
 import { migrarDesdeLegacyJson, type EstadoSistema } from "../../lib/tauri";
+import { VERSION_APP } from "../../lib/version";
 
 export function TabAvanzado({
   estadoSistema,
@@ -30,7 +32,7 @@ export function TabAvanzado({
       <div className="metric-grid">
         <div className="metric-cell">
           <div className="metric-lbl">Versión</div>
-          <div className="metric-val">{estadoSistema?.version_app ?? "0.6.0"}</div>
+          <div className="metric-val">{estadoSistema?.version_app ?? VERSION_APP}</div>
         </div>
         <div className="metric-cell">
           <div className="metric-lbl">Esquema / Journal</div>
@@ -78,10 +80,18 @@ export function TabAvanzado({
             void exportarDiagnosticoSoporte()
               .then((arch) => {
                 descargarArchivoTexto(arch.nombre_archivo, arch.contenido_json, "application/json");
-                toast.success(`Diagnóstico exportado: ${arch.nombre_archivo}`);
+                notificar({
+                  id: "diag-exportado",
+                  tono: "exito",
+                  texto: `Diagnóstico exportado: ${arch.nombre_archivo}`,
+                });
               })
               .catch((err) =>
-                toast.error(extraerMensajeError(err, "No se pudo exportar el diagnóstico.")),
+                notificar({
+                  id: "diag-error",
+                  tono: "error",
+                  texto: extraerMensajeError(err, "No se pudo exportar el diagnóstico."),
+                }),
               )
           }
         >
@@ -114,13 +124,20 @@ export function TabAvanzado({
                 .text()
                 .then((txt) => migrarDesdeLegacyJson(txt))
                 .then((res) => {
-                  toast.success(
-                    `Migración completada: ${formatearEnteroEs(res.productos)} productos y ${formatearEnteroEs(res.ventas)} ventas.`,
-                  );
+                  notificar({
+                    id: "migracion-legacy-ok",
+                    tono: "exito",
+                    texto: `Migración completada: ${formatearEnteroEs(res.productos)} productos y ${formatearEnteroEs(res.ventas)} ventas.`,
+                  });
+                  emitirDatosActualizados();
                   return onRecargarEstado();
                 })
                 .catch((err) =>
-                  toast.error(extraerMensajeError(err, "No se pudo importar mostrador.json.")),
+                  notificar({
+                    id: "migracion-legacy-err",
+                    tono: "error",
+                    texto: extraerMensajeError(err, "No se pudo importar mostrador.json."),
+                  }),
                 );
             }}
           />

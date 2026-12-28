@@ -13,55 +13,54 @@ pub mod presupuestos;
 pub mod ventas;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::db::BaseDatos;
     use crate::seguridad;
 
-    fn crear_entorno() -> (BaseDatos, i64, i64) {
-        let bd = BaseDatos::en_memoria().unwrap();
-        let (prod_id, cli_id) = bd
-            .con_conexion(|conn| {
-                let actor = seguridad::resolver_sesion(conn, None)?;
-                let _turno = caja::abrir_turno(
-                    conn,
-                    &actor,
-                    &caja::EntradaAbrirTurno {
-                        fondo_inicial_centavos: 100_000, // $1.000
-                        nota: "Turno test".to_string(),
-                    },
-                )?;
-                conn.execute(
-                    "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
-                     VALUES ('SKU-1', 'Café Test', 5_000, 10_000, 10_000, 1, '2026-12-27 10:00:00')",
-                    [],
-                )?;
-                let pid = conn.last_insert_rowid();
-                let cli = clientes::guardar_cliente(
-                    conn,
-                    &actor,
-                    &clientes::EntradaCliente {
-                        id: None,
-                        nombre: "Panadería Test".to_string(),
-                        documento: "20-11111111-2".to_string(),
-                        condicion_iva: "responsable_inscripto".to_string(),
-                        telefono: "11-5555-0100".to_string(),
-                        email: "cli@test.com".to_string(),
-                        direccion: "Calle 1".to_string(),
-                        nota: String::new(),
-                        limite_centavos: 50_000,
-                    },
-                )?;
-                Ok((pid, cli.id))
-            })
-            .unwrap();
-        (bd, prod_id, cli_id)
+    type TestRes = Result<(), Box<dyn std::error::Error>>;
+
+    fn crear_entorno() -> Result<(BaseDatos, i64, i64), Box<dyn std::error::Error>> {
+        let bd = BaseDatos::en_memoria()?;
+        let (prod_id, cli_id) = bd.con_conexion(|conn| {
+            let actor = seguridad::resolver_sesion(conn, None)?;
+            let _turno = caja::abrir_turno(
+                conn,
+                &actor,
+                &caja::EntradaAbrirTurno {
+                    fondo_inicial_centavos: 100_000, // $1.000
+                    nota: "Turno test".to_string(),
+                },
+            )?;
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
+                 VALUES ('SKU-1', 'Café Test', 5_000, 10_000, 10_000, 1, '2026-12-27 10:00:00')",
+                [],
+            )?;
+            let pid = conn.last_insert_rowid();
+            let cli = clientes::guardar_cliente(
+                conn,
+                &actor,
+                &clientes::EntradaCliente {
+                    id: None,
+                    nombre: "Panadería Test".to_string(),
+                    documento: "20-11111111-2".to_string(),
+                    condicion_iva: "responsable_inscripto".to_string(),
+                    telefono: "11-5555-0100".to_string(),
+                    email: "cli@test.com".to_string(),
+                    direccion: "Calle 1".to_string(),
+                    nota: String::new(),
+                    limite_centavos: 50_000,
+                },
+            )?;
+            Ok((pid, cli.id))
+        })?;
+        Ok((bd, prod_id, cli_id))
     }
 
     #[test]
-    fn fin01_devolucion_efectivo_descuenta_una_sola_vez_en_caja() {
-        let (bd, pid, _) = crear_entorno();
+    fn fin01_devolucion_efectivo_descuenta_una_sola_vez_en_caja() -> TestRes {
+        let (bd, pid, _) = crear_entorno()?;
         bd.con_conexion(|conn| {
             // Este test evalúa FIN-01 sin ajuste porcentual en efectivo ($200 neto exacto).
             conn.execute(
@@ -101,6 +100,7 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             )?;
             assert_eq!(v.vuelto_centavos, 30_000);
@@ -114,6 +114,7 @@ mod tests {
                     items: vec![devoluciones::EntradaItemDevolucion {
                         venta_item_id: v.items[0].id,
                         cantidad_milli: 1_000,
+                        series: Vec::new(),
                     }],
                     medio_pago_codigo: "efectivo".to_string(),
                     repone_stock: true,
@@ -122,19 +123,21 @@ mod tests {
             )?;
             assert_eq!(dev.reembolso_centavos, 10_000);
 
-            let turno = caja::obtener_turno_activo(conn, &actor)?.unwrap();
+            let turno = caja::obtener_turno_activo(conn, &actor)?.ok_or_else(|| {
+                crate::error::ErrorMostrador::NoEncontrado("turno activo".to_string())
+            })?;
             assert_eq!(turno.esperado_centavos, Some(110_000));
 
             // FIN-02: No permite anular una venta que ya tiene devoluciones parciales
             assert!(ventas::anular_venta(conn, &actor, v.id, "intento").is_err());
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn fin03_devolucion_prorratea_descuento_y_actualiza_cta_cte() {
-        let (bd, pid, cid) = crear_entorno();
+    fn fin03_devolucion_prorratea_descuento_y_actualiza_cta_cte() -> TestRes {
+        let (bd, pid, cid) = crear_entorno()?;
         bd.con_conexion(|conn| {
             let actor = seguridad::resolver_sesion(conn, None)?;
             // 2 u. x $100 = $200 con 20% dto → total pagado $160 en Cuenta Corriente
@@ -169,6 +172,7 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             )?;
             assert_eq!(v.total_centavos, 16_000);
@@ -182,6 +186,7 @@ mod tests {
                     items: vec![devoluciones::EntradaItemDevolucion {
                         venta_item_id: v.items[0].id,
                         cantidad_milli: 1_000,
+                        series: Vec::new(),
                     }],
                     medio_pago_codigo: "fiado".to_string(),
                     repone_stock: true,
@@ -192,18 +197,18 @@ mod tests {
 
             let libro = clientes::obtener_libro_cliente(conn, cid)?;
             assert_eq!(libro.cliente.saldo_centavos, 8_000);
-            assert_eq!(
-                libro.movimientos.last().unwrap().saldo_corrido_centavos,
-                8_000
-            );
+            let ultimo = libro.movimientos.last().ok_or_else(|| {
+                crate::error::ErrorMostrador::NoEncontrado("movimientos".to_string())
+            })?;
+            assert_eq!(ultimo.saldo_corrido_centavos, 8_000);
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn pago_mixto_vuelto_y_arqueo_por_billetes() {
-        let (bd, pid, _) = crear_entorno();
+    fn pago_mixto_vuelto_y_arqueo_por_billetes() -> TestRes {
+        let (bd, pid, _) = crear_entorno()?;
         bd.con_conexion(|conn| {
             // Este test evalúa pago mixto y arqueo sin ajuste porcentual en efectivo ($120 + $80 = $200).
             conn.execute(
@@ -251,6 +256,7 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             )?;
             assert_eq!(v.vuelto_centavos, 8_000);
@@ -283,13 +289,13 @@ mod tests {
             assert_eq!(cerrado.contado_centavos, 112_000);
             assert_eq!(cerrado.diferencia_centavos, Some(0));
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn fin08_anulacion_cobro_por_id_no_colisiona_y_soporta_sena() {
-        let (bd, _, cid) = crear_entorno();
+    fn fin08_anulacion_cobro_por_id_no_colisiona_y_soporta_sena() -> TestRes {
+        let (bd, _, cid) = crear_entorno()?;
         bd.con_conexion(|conn| {
             let actor = seguridad::resolver_sesion(conn, None)?;
             // Seña de $500 deja saldo en -$500 (a favor del cliente)
@@ -325,17 +331,19 @@ mod tests {
             let lib3 = clientes::anular_pago_cliente(conn, &actor, mov1_id)?;
             assert_eq!(lib3.cliente.saldo_centavos, -50_000);
 
-            let turno = caja::obtener_turno_activo(conn, &actor)?.unwrap();
+            let turno = caja::obtener_turno_activo(conn, &actor)?.ok_or_else(|| {
+                crate::error::ErrorMostrador::NoEncontrado("turno activo".to_string())
+            })?;
             // Fondo $1000 + Seña 2 $500 = $1500 (Seña 1 quedó anulada)
             assert_eq!(turno.esperado_centavos, Some(150_000));
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn fin09_presupuestos_y_carritos_persistidos() {
-        let (bd, pid, _) = crear_entorno();
+    fn fin09_presupuestos_y_carritos_persistidos() -> TestRes {
+        let (bd, pid, _) = crear_entorno()?;
         bd.con_conexion(|conn| {
             let actor = seguridad::resolver_sesion(conn, None)?;
             let det = presupuestos::guardar_presupuesto(
@@ -377,13 +385,13 @@ mod tests {
             let loaded = carritos::obtener_carrito_y_esperas(conn, "caja-1")?;
             assert_eq!(loaded.activo.lineas.len(), 1);
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn fase7_blindaje_pagos_devoluciones_ciego_combos_y_ley25326() {
-        let (bd, pid, cid) = crear_entorno();
+    fn fase7_blindaje_pagos_devoluciones_ciego_combos_y_ley25326() -> TestRes {
+        let (bd, pid, cid) = crear_entorno()?;
         bd.con_conexion(|conn| {
             let actor = seguridad::resolver_sesion(conn, None)?;
 
@@ -419,6 +427,7 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             );
             assert!(err_pago.is_err());
@@ -455,6 +464,7 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             )?;
             assert_eq!(v_ef.ajuste_pago_centavos, -1_000);
@@ -470,10 +480,12 @@ mod tests {
                         devoluciones::EntradaItemDevolucion {
                             venta_item_id: v_ef.items[0].id,
                             cantidad_milli: 1_500,
+                            series: Vec::new(),
                         },
                         devoluciones::EntradaItemDevolucion {
                             venta_item_id: v_ef.items[0].id,
                             cantidad_milli: 1_500,
+                            series: Vec::new(),
                         },
                     ],
                     medio_pago_codigo: "efectivo".to_string(),
@@ -492,13 +504,13 @@ mod tests {
             assert!(anon.documento.is_empty());
             assert!(anon.email.is_empty());
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn fase7_combos_variantes_lotes_fefo_listas_y_promos_en_venta() {
-        let (bd, _pid, _) = crear_entorno();
+    fn fase7_combos_variantes_lotes_fefo_listas_y_promos_en_venta() -> TestRes {
+        let (bd, _pid, _) = crear_entorno()?;
         bd.con_conexion(|conn| {
             let actor = seguridad::resolver_sesion(conn, None)?;
             // Componente base con 2 lotes (uno vencido y uno vigente)
@@ -573,6 +585,7 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: Some(may_id),
+                    idempotency_key: None,
                 },
             )?;
             // Lote vencido intacto (5000), FEFO-1 pasó de 3000 a 1000
@@ -621,6 +634,7 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             )?;
             let stk_comp: i64 = conn.query_row(
@@ -639,13 +653,13 @@ mod tests {
             )?;
             assert_eq!(stk_comp_post, 8_000);
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn fase7_arqueo_ciego_real_oculta_componentes_al_cajero() {
-        let (bd, pid, _) = crear_entorno();
+    fn fase7_arqueo_ciego_real_oculta_componentes_al_cajero() -> TestRes {
+        let (bd, pid, _) = crear_entorno()?;
         bd.con_conexion(|conn| {
             let admin = seguridad::resolver_sesion(conn, None)?;
             let admin_rol: i64 =
@@ -729,22 +743,25 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             )?;
-            let t = caja::obtener_turno_activo(conn, &cajero)?.unwrap();
+            let t = caja::obtener_turno_activo(conn, &cajero)?.ok_or_else(|| {
+                crate::error::ErrorMostrador::NoEncontrado("turno ciego".to_string())
+            })?;
             assert_eq!(t.esperado_centavos, None);
             assert_eq!(t.totales.ventas_efectivo_centavos, None);
             assert_eq!(t.totales.ingresos_centavos, None);
             assert_eq!(t.totales.cobros_fiado_centavos, None);
             assert_eq!(t.totales.egresos_centavos, None);
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn confirmar_venta_rechaza_lineas_duplicadas_que_superan_stock() {
-        let (bd, pid, _) = crear_entorno();
+    fn confirmar_venta_rechaza_lineas_duplicadas_que_superan_stock() -> TestRes {
+        let (bd, pid, _) = crear_entorno()?;
         bd.con_conexion(|conn| {
             let actor = seguridad::resolver_sesion(conn, None)?;
             // Stock disponible: 10 u. Dos líneas de 6 u. + 5 u. = 11 u. deben rechazarse.
@@ -794,6 +811,7 @@ mod tests {
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             );
             let err = match res {
@@ -816,13 +834,13 @@ mod tests {
             )?;
             assert_eq!(stock_actual, 10_000);
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn listar_productos_pos_filtra_categoria_y_oculta_sin_stock() {
-        let (bd, pid_con_stock, _) = crear_entorno();
+    fn listar_productos_pos_filtra_categoria_y_oculta_sin_stock() -> TestRes {
+        let (bd, pid_con_stock, _) = crear_entorno()?;
         bd.con_conexion(|conn| {
             let actor = seguridad::resolver_sesion(conn, None)?;
             conn.execute(
@@ -861,7 +879,214 @@ mod tests {
             )?;
             assert_eq!(todos.len(), 2);
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn r5_combo_snapshot_series_ambiguas_y_fk_restrict() -> TestRes {
+        let (bd, _, cid) = crear_entorno()?;
+        bd.con_conexion(|conn| {
+            let actor = seguridad::resolver_sesion(conn, None)?;
+            // 1. Combo con receta inicial 2x COMP-A; se vende 1, luego se cambia receta a 1x COMP-B.
+            // Al anular la venta, debe reponer 2x COMP-A (receta vendida), NO COMP-B.
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
+                 VALUES ('COMP-A', 'Comp A', 500, 1000, 10000, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let comp_a = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
+                 VALUES ('COMP-B', 'Comp B', 500, 1000, 10000, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let comp_b = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, es_combo, actualizado_en)
+                 VALUES ('CMB-SNAP', 'Combo Snapshot', 1000, 2000, 0, 1, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let combo_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO combo_componentes (combo_producto_id, componente_producto_id, cantidad_milli)
+                 VALUES (?1, ?2, 2000)",
+                rusqlite::params![combo_id, comp_a],
+            )?;
+
+            let v_combo = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(combo_id),
+                        variante_id: None,
+                        sku: "CMB-SNAP".to_string(),
+                        nombre: "Combo Snapshot".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 1000,
+                        precio_unit_centavos: 2000,
+                        costo_unit_centavos: 1000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "qr".to_string(),
+                        monto_centavos: 2000,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                    idempotency_key: None,
+                },
+            )?;
+            // Modificar receta del combo después de venderlo.
+            conn.execute(
+                "DELETE FROM combo_componentes WHERE combo_producto_id = ?1",
+                [combo_id],
+            )?;
+            conn.execute(
+                "INSERT INTO combo_componentes (combo_producto_id, componente_producto_id, cantidad_milli)
+                 VALUES (?1, ?2, 1000)",
+                rusqlite::params![combo_id, comp_b],
+            )?;
+            ventas::anular_venta(conn, &actor, v_combo.id, "Receta cambiada")?;
+            let stk_a: i64 = conn.query_row(
+                "SELECT stock_milli FROM productos WHERE id = ?1",
+                [comp_a],
+                |r| r.get(0),
+            )?;
+            let stk_b: i64 = conn.query_row(
+                "SELECT stock_milli FROM productos WHERE id = ?1",
+                [comp_b],
+                |r| r.get(0),
+            )?;
+            assert_eq!(stk_a, 10_000);
+            assert_eq!(stk_b, 10_000);
+
+            // 2. Devolución parcial con 2 series vendidas: sin indicar series debe rechazar; con serie exacta libera solo esa.
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
+                 VALUES ('SER-1', 'Celular Test', 50000, 100000, 2000, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let ser_prod = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO producto_series (producto_id, serie, estado, creado_en)
+                 VALUES (?1, 'IMEI-001', 'disponible', '2026-12-28 10:00:00'),
+                        (?1, 'IMEI-002', 'disponible', '2026-12-28 10:00:00')",
+                [ser_prod],
+            )?;
+            let v_ser = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(ser_prod),
+                        variante_id: None,
+                        sku: "SER-1".to_string(),
+                        nombre: "Celular Test".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 2000,
+                        precio_unit_centavos: 100000,
+                        costo_unit_centavos: 50000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "qr".to_string(),
+                        monto_centavos: 200000,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                    idempotency_key: None,
+                },
+            )?;
+            let err_amb = devoluciones::registrar_devolucion(
+                conn,
+                &actor,
+                &devoluciones::EntradaDevolucion {
+                    venta_id: v_ser.id,
+                    items: vec![devoluciones::EntradaItemDevolucion {
+                        venta_item_id: v_ser.items[0].id,
+                        cantidad_milli: 1000,
+                        series: Vec::new(),
+                    }],
+                    medio_pago_codigo: "qr".to_string(),
+                    repone_stock: true,
+                    motivo: "Sin serie".to_string(),
+                },
+            );
+            assert!(err_amb.is_err());
+
+            devoluciones::registrar_devolucion(
+                conn,
+                &actor,
+                &devoluciones::EntradaDevolucion {
+                    venta_id: v_ser.id,
+                    items: vec![devoluciones::EntradaItemDevolucion {
+                        venta_item_id: v_ser.items[0].id,
+                        cantidad_milli: 1000,
+                        series: vec!["IMEI-001".to_string()],
+                    }],
+                    medio_pago_codigo: "qr".to_string(),
+                    repone_stock: true,
+                    motivo: "Con serie exacta".to_string(),
+                },
+            )?;
+            let e1: String = conn.query_row(
+                "SELECT estado FROM producto_series WHERE serie = 'IMEI-001'",
+                [],
+                |r| r.get(0),
+            )?;
+            let e2: String = conn.query_row(
+                "SELECT estado FROM producto_series WHERE serie = 'IMEI-002'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(e1, "disponible");
+            assert_eq!(e2, "vendida");
+
+            // 3. ON DELETE RESTRICT bloquea borrar cliente con movimientos y lote con venta_item_lotes.
+            conn.execute(
+                "INSERT INTO cliente_movimientos (cliente_id, fecha, tipo, monto_centavos, nota)
+                 VALUES (?1, '2026-12-28 10:00:00', 'cobro', 1000, 'test restrict')",
+                [cid],
+            )?;
+            assert!(conn.execute("DELETE FROM clientes WHERE id = ?1", [cid]).is_err());
+
+            conn.execute(
+                "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli)
+                 VALUES (?1, 'L-REST', '2027-12-31', 5000)",
+                [comp_a],
+            )?;
+            let lid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO venta_item_lotes (venta_id, producto_id, lote_id, cantidad_milli)
+                 VALUES (?1, ?2, ?3, 1000)",
+                rusqlite::params![v_ser.id, comp_a, lid],
+            )?;
+            assert!(conn.execute("DELETE FROM producto_lotes WHERE id = ?1", [lid]).is_err());
+            assert!(conn.execute("DELETE FROM productos WHERE id = ?1", [comp_a]).is_err());
+            Ok(())
+        })?;
+        Ok(())
     }
 }

@@ -30,10 +30,11 @@ Mostrador/
         ├── catalogo/             # Auxiliares, FTS5, productos, variantes/lotes/series, WebP, CSV, balanzas, compras
         ├── comandos/             # 147 comandos #[tauri::command] con RBAC explícito (incl. comandos/escaner.rs)
         ├── core/                 # Dinero exacto (i64/i128), fechas locales AR y validaciones SSOT
-        ├── db/                   # SQLite WAL, migraciones 001–010 (55 tablas), perfil_comercio y migrador legacy
+        ├── db/                   # SQLite WAL, migraciones 001–016 (59 tablas), perfil_comercio y migrador legacy
         ├── escaner/              # Servidor LAN opt-in (mod.rs, certificados.rs, servidor.rs, webapp_movil.rs)
         ├── impresion/            # ESC/POS PC858, winspool.drv RAW Unicode, comprobante.rs y etiquetas.rs
-        ├── reportes/             # P&L, ranking ABC, diagnóstico soporte y respaldos/restauración .sqlite.gz
+        ├── logging.rs            # Registro de errores con scrubbing en `registro_errores` y archivo rotativo
+        ├── reportes/             # P&L, ranking ABC, diagnóstico soporte (en_onedrive) y respaldos/restauración .sqlite.gz
         ├── seguridad/            # Argon2id, sesiones CSPRNG, token supervisor single-use, RBAC y auditoría
         └── transacciones/        # Carritos, caja/Reporte Z, clientes (Ley 25.326), ventas, devoluciones y presupuestos
 ```
@@ -112,7 +113,13 @@ flowchart LR
   7. `007_perfil_imagenes_sku_series.sql` — Ampliaciones de `perfil_comercio`, imágenes WebP, SKU configurable y `producto_series`.
   8. `008_arca_y_mercadopago_real.sql` — `cobros_digitales`, columnas de reintento/RG 5616/certificado/Mercado Pago.
   9. `009_escaner_movil.sql` — `conteos_moviles` (borradores idempotentes con `idempotency_key UNIQUE` sin mutar stock vivo hasta `aplicar_conteo_movil`).
-  10. `010_indices_y_integridad.sql` — Índices para las 38 claves foráneas previas sin índice líder y tabla `venta_item_lotes` (**`60/60` FKs indexadas, `0` sin índice líder**).
+  10. `010_indices_y_integridad.sql` — Índices para claves foráneas previas sin índice líder y tabla `venta_item_lotes`.
+  11. `011_integridad_idempotencia.sql` — `ventas_idempotencia` (`idempotency_key` + hash canónico) y lease atómico de `cola_arca`.
+  12. `012_preferencias_ui.sql` — Preferencias visuales por defecto en `perfil_comercio` (con `WHERE` guard anti-WAL).
+  13. `013_integridad_operativa.sql` — Tabla `registro_errores` e índice parcial único de turno abierto por caja física.
+  14. `014_alertas_descartadas.sql` — Persistencia de alertas operativas descartadas/snooze por `(id, clave_entidad)`.
+  15. `015_usuario_preferencias.sql` — Preferencias UI aisladas por usuario autenticado (máx. 64 KiB, deep-merge estricto).
+  16. `016_snapshot_y_fks.sql` — `venta_items.componentes_snapshot_json` (receta de combos vendidos) y `ON DELETE RESTRICT` en `venta_item_lotes.{producto_id,lote_id}` y `cliente_movimientos.cliente_id` (**`59` tablas, `64/64` FKs indexadas, `0` sin índice líder**).
 
 *(Detalle exacto autogenerado en [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md); duplicaciones de configuración conocidas marcadas allí bajo estado SSOT.)*
 
@@ -143,6 +150,6 @@ flowchart LR
 ## Frontend modular y code-splitting
 
 - **Descomposición (Fase 14)**: los 5 monolitos principales quedaron debajo de `490 LOC` (`PanelCatalogo`: `487`, `PanelCompras`: `480`, `PanelArcaCobros`: `462`, `PanelSeguridad`: `390`, `PanelConfiguracionComercio`: `345`), extrayendo `SeccionRespaldos` y `FormularioImpresora` a `src/componentes/compartidos/` y helpers de etiquetas humanas a `src/lib/etiquetas.ts`.
-- **Carga diferida**: `React.lazy` + `<Suspense fallback={<Skeleton />}>` para paneles secundarios; `vite build` compila `1.724` módulos (`index-*.js` ~`455 kB` sin warnings `> 500 kB`).
+- **Carga diferida y chunks**: `React.lazy` + `<Suspense fallback={<Skeleton />}>` para paneles secundarios y `manualChunks` (`vendor-react`, `vendor-ui`, `vendor-tauri`, `vendor`); `vite build` compila sin warnings `> 500 kB` (`index-*.js` ~`226 kB`, `vendor-react` ~`219 kB`).
 
 Referencia autogenerada: [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md) y [docs/COMANDOS_IPC.md](docs/COMANDOS_IPC.md).

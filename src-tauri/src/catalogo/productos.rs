@@ -1170,8 +1170,10 @@ pub fn resolver_codigo_barras_pos(
             } else {
                 let imp = lec.importe_centavos.unwrap_or(0).max(0);
                 let cant = if res.precio_centavos > 0 {
-                    let c = (i128::from(imp) * 1000 + i128::from(res.precio_centavos) / 2)
-                        / i128::from(res.precio_centavos);
+                    let c = crate::core::dinero::div_redondear_half_up_i128(
+                        i128::from(imp) * 1000,
+                        i128::from(res.precio_centavos),
+                    )?;
                     i64::try_from(c).unwrap_or(1000).max(1)
                 } else {
                     1000

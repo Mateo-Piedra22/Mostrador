@@ -24,7 +24,7 @@ pub fn obtener_perfil_comercio(
 ) -> Result<PerfilComercio, ErrorMostrador> {
     bd.con_conexion(
         |conn| match svc_seg::resolver_sesion(conn, token.as_deref()) {
-            Ok(_) => perfil::obtener_perfil_completo(conn),
+            Ok(actor) => perfil::obtener_perfil_para_actor(conn, &actor),
             Err(_) => perfil::obtener_perfil_publico(conn),
         },
     )
@@ -43,6 +43,65 @@ pub fn guardar_perfil_comercio(
     })
 }
 
+/// Actualiza tema, paleta y preferencias de interfaz del comercio (requiere solo sesión activa).
+#[tauri::command]
+pub fn guardar_preferencias_ui(
+    token: Option<String>,
+    tema: Option<String>,
+    paleta: Option<String>,
+    preferencias: Option<serde_json::Value>,
+    bd: State<'_, BaseDatos>,
+) -> Result<PerfilComercio, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = svc_seg::resolver_sesion(conn, token.as_deref())?;
+        perfil::guardar_preferencias_ui(
+            conn,
+            &actor,
+            tema.as_deref(),
+            paleta.as_deref(),
+            preferencias.as_ref(),
+        )
+    })
+}
+
+/// Registra un error del frontend en `registro_errores` sin exigir sesión (un crash puede
+/// ocurrir antes del login), aplicando sanitización, deduplicación, rate-limit y truncado.
+#[tauri::command]
+pub fn registrar_error_front(
+    token: Option<String>,
+    codigo: String,
+    mensaje: String,
+    stack: Option<String>,
+    modulo: Option<String>,
+    bd: State<'_, BaseDatos>,
+) -> Result<(), ErrorMostrador> {
+    // El token es opcional a propósito: no se exige sesión para registrar un fallo.
+    let _ = token;
+    if !crate::logging::permitir_registro_front(&codigo, &mensaje) {
+        return Ok(());
+    }
+    bd.con_conexion(|conn| {
+        insertar_error_front(conn, &codigo, &mensaje, stack.as_deref(), modulo.as_deref())
+    })
+}
+
+/// Inserta un error del frontend sanitizado en `registro_errores` con `mensaje` (máx. 1000) y
+/// `contexto` JSON stack+módulo (máx. 4000 caracteres) acotados en caracteres Unicode.
+pub fn insertar_error_front(
+    conn: &rusqlite::Connection,
+    codigo: &str,
+    mensaje: &str,
+    stack: Option<&str>,
+    modulo: Option<&str>,
+) -> Result<(), ErrorMostrador> {
+    let contexto_completo = serde_json::json!({
+        "modulo": modulo.unwrap_or(""),
+        "stack": stack.unwrap_or(""),
+    })
+    .to_string();
+    crate::logging::registrar_error_db(conn, "frontend", codigo, mensaje, &contexto_completo)
+}
+
 /// Devuelve el estado operativo del sistema.
 /// Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` requiere `config.manage` (`BE-06`).
 #[tauri::command]
@@ -50,6 +109,7 @@ pub fn obtener_estado_sistema(
     app: AppHandle,
     bd: State<'_, BaseDatos>,
     token: Option<String>,
+    verificar_integridad: Option<bool>,
 ) -> Result<EstadoSistema, ErrorMostrador> {
     let version = app.package_info().version.to_string();
     let (mostrar_ruta, mostrar_conteos) =
@@ -60,7 +120,12 @@ pub fn obtener_estado_sistema(
             ),
             Err(_) => (false, false),
         };
-    bd.obtener_estado(&version, mostrar_ruta, mostrar_conteos)
+    bd.obtener_estado_con_verificacion(
+        &version,
+        mostrar_ruta,
+        mostrar_conteos,
+        verificar_integridad.unwrap_or(false),
+    )
 }
 
 /// Actualiza el perfil multirubro y los módulos activos en una sola transacción auditada (`BE-34`).
@@ -119,15 +184,20 @@ pub fn migrar_desde_legacy_json(
     })
 }
 
-/// Genera un respaldo SQLite consistente en caliente unificado en `<dir_datos>/respaldos/` (requiere `backup.manage`).
+/// Genera un respaldo SQLite consistente en caliente unificado en `<dir_datos>/respaldos/` fuera del hilo principal (`backup.manage`).
 #[tauri::command]
-pub fn crear_respaldo_manual(
+pub async fn crear_respaldo_manual(
     token: Option<String>,
     bd: State<'_, BaseDatos>,
 ) -> Result<String, ErrorMostrador> {
     let actor =
         bd.con_conexion(|conn| svc_seg::exigir_permiso(conn, token.as_deref(), "backup.manage"))?;
-    let ruta = bd.crear_respaldo_en_caliente()?;
+    let bd_clon = bd.inner().clone();
+    let ruta = tauri::async_runtime::spawn_blocking(move || {
+        crate::reportes::respaldos::con_lock_respaldos(|| bd_clon.crear_respaldo_en_caliente())
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error creando respaldo manual: {e}")))??;
     let ruta_str = ruta.to_string_lossy().to_string();
     bd.con_conexion(|conn| {
         svc_seg::registrar_auditoria(

@@ -13,9 +13,9 @@ Este archivo define las reglas obligatorias y permanentes para cualquier desarro
 
 ## 2. Arquitectura y Stack Oficial (Opción A1)
 - **Desktop runtime**: Tauri v2 (Rust `edition = 2021`, `rust-version = "1.89"`).
-- **Base de datos local-first**: SQLite en modo **WAL**, `foreign_keys = ON`, `busy_timeout = 5000`, `rusqlite 0.44` (`bundled`), esquema `001–010` (**55 tablas**, **60/60 FKs con índice líder**).
-- **Ubicación real de datos en Windows**: `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db` (por `ProjectDirs::from("ar", "Mostrador", "Mostrador")`, sobrescribible con `MOSTRADOR_DATA_DIR`). Nunca guardar la base activa dentro de OneDrive. Respaldos en `<dir_datos>\respaldos\`; CA TLS de escáner móvil en `<dir_datos>\escaner_tls\`.
-- **Frontend**: React 19 + TypeScript estricto + Vite + Vitest (`pnpm`, **Node.js `>= 22.22.2`**).
+- **Base de datos local-first**: SQLite en modo **WAL**, `foreign_keys = ON`, `busy_timeout = 5000`, `rusqlite 0.44` (`bundled`), esquema `001–016` (**59 tablas**, **64/64 FKs con índice líder**), `usuario_preferencias` y `registro_errores`.
+- **Ubicación real de datos en Windows**: `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db` (por `ProjectDirs::from("ar", "Mostrador", "Mostrador")`, sobrescribible con `MOSTRADOR_DATA_DIR`), protegida por `mostrador.lock` (instancia única). Nunca guardar la base activa dentro de OneDrive. Respaldos en `<dir_datos>\respaldos\`; CA TLS de escáner móvil en `<dir_datos>\escaner_tls\`.
+- **Frontend**: React 19 + TypeScript estricto (`tsconfig.json` + `tsconfig.e2e.json`) + Vite (`manualChunks`) + Vitest (`pnpm`, **Node.js `>= 22.22.2`**, `.nvmrc`/`.node-version` = `22.22.2`).
 - **Diseño**: Modo *Operate*, temas **Papel** (claro) y **Obsidiana** (oscuro), accesibilidad **WCAG 2.2 AA+**, paleta Cobalto `#1D4ED8` / Celeste `#60A5FA` / Grafito `#0F172A`, tokens únicos en `src/estilos/tokens.css`.
 - **Multirubro adaptable**: 8 flags activables por rubro en `perfil_comercio` (variantes, balanzas EAN-13, lotes/vencimientos, series/garantía, listas de precios, combos/promos, cuentas corrientes, ARCA fiscal).
 - **ARCA (ex-AFIP) y cobros digitales**: implementación pure-Rust vigente (`src-tauri/src/arca/`) con WSAA CMS/PKCS#7, WSFEv1 (RG 5700/2025, RG 5616/2024, RG 5614/2024 / Ley 27.743), **DPAPI `CurrentUser`**, QR local (`qrcode`), Transferencias 3.0 EMVCo y Mercado Pago Orders/Point. Todos los comandos de red corren en `async` + `spawn_blocking` sin retener `Mutex<Connection>`.
@@ -37,15 +37,16 @@ Este archivo define las reglas obligatorias y permanentes para cualquier desarro
 ## 5. Comandos de Verificación Obligatorios
 ```powershell
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --locked
-cargo audit --file src-tauri/Cargo.lock   # obligatorio en CI; opcional local si no está instalado
+cargo audit --file src-tauri/Cargo.lock   # obligatorio en CI (cargo-audit@0.23.0); opcional local si no está instalado
 pnpm typecheck
 pnpm lint
 pnpm test:coverage
 pnpm build
 pnpm docs:verificar
 node scripts/verificar-ui.mjs
+node scripts/verificar-ipc.mjs
 pnpm exec playwright test
 pnpm audit --audit-level=high
 ```

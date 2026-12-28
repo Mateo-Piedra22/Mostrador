@@ -11,7 +11,7 @@ Manual práctico paso a paso en español (`es-AR`) para dueños, encargados y ca
 3. Al iniciar por primera vez:
    - Tu base de datos se crea en **`%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db`** (fuera de OneDrive).
    - Los respaldos se guardan en **`%LOCALAPPDATA%\Mostrador\Mostrador\data\respaldos\`**.
-   - La app abre directo en **Vender (POS)** o te ofrece el **asistente inicial guiado** para configurar nombre del comercio, rubro y tema (**Papel** claro / **Obsidiana** oscuro).
+   - El **asistente inicial guiado** (3 pasos) permite elegir rubro, nombre y dirección del comercio y ancho de comprobante (no configura el tema), o saltarlo con **Completar después**; al finalizar muestra el aviso *«Todo listo para empezar a vender»* y abre directo en **Vender (POS)**. Después podés cambiar tema y paleta (**Predeterminada**, **Lino** o **ArgenPOS Cobalto**) desde el menú de usuario.
 4. En la cabecera superior (topbar) tenés:
    - **Campana de alertas** con contador numérico (hacé clic para ver avisos de turno de día anterior, stock bajo/sin stock, lotes por vencer, respaldos atrasados, errores ARCA, vencimiento de certificado o actualización disponible — sin franjas molestas sobre el POS).
    - Botón **Escáner** (emparejar celular por QR o calibrar pistola USB).
@@ -133,13 +133,20 @@ Desde **Facturación** (también embebido en **Configuración → Cobros y Factu
 
 ## 10. Atajos de teclado principales
 
+Tabla única definida en `src/lib/atajos.ts` y mostrada en pantalla con `?`.
+
 | Atajo | Acción |
 | --- | --- |
-| `Ctrl+K` | Abrir paleta de búsqueda y navegación rápida |
-| `F2` | Enfocar buscador de productos en POS |
-| `F4` | Seleccionar cliente |
-| `F6` | Poner ticket en espera |
-| `F8` | Enfocar descuento global |
-| `F10` | Cambiar a ticket (en móvil) / revisar ticket |
-| `F12` | Confirmar venta / cobrar (bloqueado si ya está cobrando o hay `<dialog open>`) |
-| `Escape` | Cerrar modal, drawer, paleta o popover activo |
+| `Ctrl+K` | Abrir paleta de búsqueda y navegación |
+| `Ctrl+L` | Bloquear pantalla y pedir PIN |
+| `?` | Abrir esta guía de atajos |
+| `Escape` | Cerrar paleta, diálogo o menú activo |
+| `F2` | Enfocar buscador de productos en Vender |
+| `F4` | Seleccionar cliente en Vender |
+| `F6` | Dejar ticket en espera |
+| `F8` | Enfocar descuento global en Vender |
+| `F9` | Guardar como presupuesto |
+| `F10` | Reimprimir último comprobante |
+| `F12` | Cobrar venta actual |
+
+Los atajos se pausan mientras haya un diálogo abierto: `Ctrl+K` solo permite cerrar la paleta cuando es el diálogo superior y nunca se abre sobre la pantalla de bloqueo.

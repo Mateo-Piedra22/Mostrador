@@ -329,7 +329,8 @@ export function calcularIvaIncluido(totalCentavos: number, tasaBps: number): num
   const denom = BigInt(10_000 + Math.trunc(tasaBps));
   const negativo = totalCentavos < 0;
   const num = BigInt(Math.abs(Math.trunc(totalCentavos))) * BigInt(Math.trunc(tasaBps));
-  const res = Number((num + denom / 2n) / denom);
+  // Half-up exacto para cualquier denominador (par o impar): (2*num + denom) / (2*denom).
+  const res = Number((num * 2n + denom) / (denom * 2n));
   return negativo && res !== 0 ? -res : res;
 }
 
@@ -366,10 +367,11 @@ export function calcularMargenBps(costoCentavos: number, precioCentavos: number)
   const diff = BigInt(precio) - BigInt(Math.trunc(costoCentavos));
   const num = diff * 10_000n;
   const denom = BigInt(precio);
+  // Half-up exacto para cualquier denominador (par o impar): (2*num + denom) / (2*denom).
   if (num >= 0n) {
-    return Number((num + denom / 2n) / denom);
+    return Number((num * 2n + denom) / (denom * 2n));
   }
-  return -Number((-num + denom / 2n) / denom);
+  return -Number((-num * 2n + denom) / (denom * 2n));
 }
 
 /**

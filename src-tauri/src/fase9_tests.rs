@@ -1,8 +1,8 @@
 //! Pruebas de integración de Fase 9 (alertas operativas reales, `Ctrl+K` con RBAC y diagnóstico sin secretos).
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use crate::catalogo::productos::{guardar_producto, GuardarProductoEntrada};
+
+type TestRes = Result<(), Box<dyn std::error::Error>>;
 use crate::core::fecha::ahora_local_iso;
 use crate::db::BaseDatos;
 use crate::reportes::operacion::{
@@ -17,16 +17,12 @@ use crate::transacciones::ventas::{
 };
 
 #[test]
-fn alertas_operativas_reportan_estado_real_sin_falsos_ok() {
-    let bd = BaseDatos::en_memoria().unwrap();
-    let actor = bd
-        .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-        .unwrap();
+fn alertas_operativas_reportan_estado_real_sin_falsos_ok() -> TestRes {
+    let bd = BaseDatos::en_memoria()?;
+    let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
     // Sin respaldos todavía y sin turno
-    let a0 = bd
-        .con_conexion(|conn| obtener_alertas_operativas(conn))
-        .unwrap();
+    let a0 = bd.con_conexion(|conn| obtener_alertas_operativas(conn))?;
     assert!(!a0.turno_dia_anterior);
     assert_eq!(a0.turno_abierto_desde, None);
     assert_eq!(a0.respaldo_atrasado_horas, Some(0));
@@ -76,13 +72,10 @@ fn alertas_operativas_reportan_estado_real_sin_falsos_ok() {
             [ahora_local_iso()],
         )?;
         Ok(())
-    })
-    .unwrap();
+    })?;
 
     // Con mod_arca_fiscal desactivado, comprobantes_arca_error debe ser 0
-    let a1 = bd
-        .con_conexion(|conn| obtener_alertas_operativas(conn))
-        .unwrap();
+    let a1 = bd.con_conexion(|conn| obtener_alertas_operativas(conn))?;
     assert!(a1.turno_dia_anterior);
     assert_eq!(
         a1.turno_abierto_desde.as_deref(),
@@ -101,77 +94,73 @@ fn alertas_operativas_reportan_estado_real_sin_falsos_ok() {
             [],
         )?;
         Ok(())
-    })
-    .unwrap();
-    let a2 = bd
-        .con_conexion(|conn| obtener_alertas_operativas(conn))
-        .unwrap();
+    })?;
+    let a2 = bd.con_conexion(|conn| obtener_alertas_operativas(conn))?;
     assert_eq!(a2.comprobantes_arca_error, 1);
+    Ok(())
 }
 
 #[test]
-fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() {
-    let bd = BaseDatos::en_memoria().unwrap();
-    let (admin, cajero_solo_pos) = bd
-        .con_conexion(|conn| {
-            let adm_init = seguridad::resolver_sesion(conn, None)?;
-            let admin_rol: i64 =
-                conn.query_row("SELECT id FROM roles WHERE codigo = 'admin'", [], |r| {
-                    r.get(0)
-                })?;
-            let admin_id: i64 = conn.query_row(
-                "SELECT id FROM usuarios WHERE nombre = 'Mostrador'",
-                [],
-                |r| r.get(0),
-            )?;
-            seguridad::guardar_usuario(
-                conn,
-                &adm_init,
-                &seguridad::EntradaUsuario {
-                    id: Some(admin_id),
-                    nombre: "Mostrador".to_string(),
-                    rol_id: admin_rol,
-                    pin: Some("123456".to_string()),
-                    activo: true,
-                },
-            )?;
-            let rol_pos = seguridad::guardar_rol(
-                conn,
-                &adm_init,
-                &seguridad::EntradaRol {
-                    id: None,
-                    codigo: "solo_pos".to_string(),
-                    nombre: "Solo POS".to_string(),
-                    descripcion: String::new(),
-                    permisos: vec!["pos.sell".to_string()],
-                },
-            )?;
-            seguridad::guardar_usuario(
-                conn,
-                &adm_init,
-                &seguridad::EntradaUsuario {
-                    id: None,
-                    nombre: "CajeroMin".to_string(),
-                    rol_id: rol_pos.id,
-                    pin: Some("2468".to_string()),
-                    activo: true,
-                },
-            )?;
-            seguridad::actualizar_config_seguridad(
-                conn,
-                &adm_init,
-                &seguridad::ConfigSeguridad {
-                    seguridad_activa: true,
-                    sesion_ttl_min: 60,
-                    max_intentos_login: 5,
-                    bloqueo_login_min: 5,
-                },
-            )?;
-            let a = seguridad::iniciar_sesion(conn, "Mostrador", "123456")?.sesion;
-            let c = seguridad::iniciar_sesion(conn, "CajeroMin", "2468")?.sesion;
-            Ok((a, c))
-        })
-        .unwrap();
+fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() -> TestRes {
+    let bd = BaseDatos::en_memoria()?;
+    let (admin, cajero_solo_pos) = bd.con_conexion(|conn| {
+        let adm_init = seguridad::resolver_sesion(conn, None)?;
+        let admin_rol: i64 =
+            conn.query_row("SELECT id FROM roles WHERE codigo = 'admin'", [], |r| {
+                r.get(0)
+            })?;
+        let admin_id: i64 = conn.query_row(
+            "SELECT id FROM usuarios WHERE nombre = 'Mostrador'",
+            [],
+            |r| r.get(0),
+        )?;
+        seguridad::guardar_usuario(
+            conn,
+            &adm_init,
+            &seguridad::EntradaUsuario {
+                id: Some(admin_id),
+                nombre: "Mostrador".to_string(),
+                rol_id: admin_rol,
+                pin: Some("123456".to_string()),
+                activo: true,
+            },
+        )?;
+        let rol_pos = seguridad::guardar_rol(
+            conn,
+            &adm_init,
+            &seguridad::EntradaRol {
+                id: None,
+                codigo: "solo_pos".to_string(),
+                nombre: "Solo POS".to_string(),
+                descripcion: String::new(),
+                permisos: vec!["pos.sell".to_string()],
+            },
+        )?;
+        seguridad::guardar_usuario(
+            conn,
+            &adm_init,
+            &seguridad::EntradaUsuario {
+                id: None,
+                nombre: "CajeroMin".to_string(),
+                rol_id: rol_pos.id,
+                pin: Some("2468".to_string()),
+                activo: true,
+            },
+        )?;
+        seguridad::actualizar_config_seguridad(
+            conn,
+            &adm_init,
+            &seguridad::ConfigSeguridad {
+                seguridad_activa: true,
+                sesion_ttl_min: 60,
+                max_intentos_login: 5,
+                bloqueo_login_min: 5,
+            },
+        )?;
+        let a = seguridad::iniciar_sesion(conn, "Mostrador", "123456")?.sesion;
+        let c = seguridad::iniciar_sesion(conn, "CajeroMin", "2468")?.sesion;
+        Ok((a, c))
+    })?;
 
     bd.con_conexion(|conn| {
         let p = guardar_producto(
@@ -262,6 +251,7 @@ fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() {
                 clave_sesion_carrito: String::new(),
                 token_autorizacion: None,
                 lista_precio_id: None,
+                idempotency_key: None,
             },
         )?;
         presupuestos::guardar_presupuesto(
@@ -289,13 +279,10 @@ fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() {
             },
         )?;
         Ok(())
-    })
-    .unwrap();
+    })?;
 
     // Admin ve las 4 secciones con costos
-    let res_admin = bd
-        .con_conexion(|conn| buscar_rapido_global(conn, &admin, "Mate", Some(10)))
-        .unwrap();
+    let res_admin = bd.con_conexion(|conn| buscar_rapido_global(conn, &admin, "Mate", Some(10)))?;
     assert_eq!(res_admin.productos.len(), 1);
     assert_eq!(res_admin.productos[0].costo_centavos, Some(100_000));
     assert_eq!(res_admin.clientes.len(), 1);
@@ -303,19 +290,19 @@ fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() {
     assert_eq!(res_admin.presupuestos.len(), 1);
 
     // Cajero solo_pos NO ve ventas ni presupuestos y tiene costo_centavos en None
-    let res_cajero = bd
-        .con_conexion(|conn| buscar_rapido_global(conn, &cajero_solo_pos, "Mate", Some(10)))
-        .unwrap();
+    let res_cajero =
+        bd.con_conexion(|conn| buscar_rapido_global(conn, &cajero_solo_pos, "Mate", Some(10)))?;
     assert_eq!(res_cajero.productos.len(), 1);
     assert_eq!(res_cajero.productos[0].costo_centavos, None);
     assert_eq!(res_cajero.clientes.len(), 1);
     assert!(res_cajero.ventas.is_empty());
     assert!(res_cajero.presupuestos.is_empty());
+    Ok(())
 }
 
 #[test]
-fn exportar_diagnostico_soporte_no_filtra_secretos_ni_hashes() {
-    let bd = BaseDatos::en_memoria().unwrap();
+fn exportar_diagnostico_soporte_no_filtra_secretos_ni_hashes() -> TestRes {
+    let bd = BaseDatos::en_memoria()?;
     bd.con_conexion(|conn| {
         let adm = seguridad::resolver_sesion(conn, None)?;
         let admin_rol: i64 =
@@ -339,14 +326,15 @@ fn exportar_diagnostico_soporte_no_filtra_secretos_ni_hashes() {
             },
         )?;
         Ok(())
-    })
-    .unwrap();
+    })?;
 
-    let diag = exportar_diagnostico_soporte(&bd, "0.4.0").unwrap();
+    let diag = exportar_diagnostico_soporte(&bd, "0.4.0")?;
     assert!(diag.nombre_archivo.ends_with(".json"));
-    let parsed: serde_json::Value = serde_json::from_str(&diag.contenido_json).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&diag.contenido_json)?;
     assert_eq!(parsed["version_app"], "0.4.0");
-    assert_eq!(parsed["version_esquema"], 10);
+    assert_eq!(parsed["version_esquema"], 16);
+    assert!(parsed["en_onedrive"].is_boolean());
+    assert!(parsed["errores_recientes"].is_array());
     assert_eq!(parsed["integridad_ok"], true);
     assert!(parsed["alertas_operativas"].is_object());
     assert!(parsed["respaldos"].is_object());
@@ -367,4 +355,5 @@ fn exportar_diagnostico_soporte_no_filtra_secretos_ni_hashes() {
             "Diagnóstico filtró cadena prohibida: {prohibido}"
         );
     }
+    Ok(())
 }

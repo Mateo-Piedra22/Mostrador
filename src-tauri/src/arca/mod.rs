@@ -11,10 +11,11 @@ pub mod wsaa;
 pub mod wsfe;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::str::FromStr;
     use std::time::Duration as StdDuration;
+
+    type TestRes = Result<(), Box<dyn std::error::Error>>;
 
     use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
     use cms::content_info::ContentInfo;
@@ -66,23 +67,25 @@ mod tests {
     }
 
     /// Genera en memoria (sin tocar disco ni commitear secretos) un par RSA 2048 + certificado X.509 autofirmado.
-    fn generar_cert_y_key_prueba(dias_validez: u64) -> (String, String) {
+    fn generar_cert_y_key_prueba(
+        dias_validez: u64,
+    ) -> Result<(String, String), Box<dyn std::error::Error>> {
         let mut rng = rand_10::rng();
-        let priv_key = PrivateKey::new(&mut rng, 2048).unwrap();
+        let priv_key = PrivateKey::new(&mut rng, 2048)?;
         let signing_key = pkcs1v15::SigningKey::<Sha256>::new(priv_key.clone());
         let pub_key = priv_key.to_public_key();
-        let spki = SubjectPublicKeyInfoOwned::from_key(&pub_key).unwrap();
+        let spki = SubjectPublicKeyInfoOwned::from_key(&pub_key)?;
 
-        let subject = Name::from_str("CN=Mostrador Test,O=Mostrador,C=AR").unwrap();
+        let subject = Name::from_str("CN=Mostrador Test,O=Mostrador,C=AR")?;
         let serial = SerialNumber::from(42_u32);
-        let validity = Validity::from_now(StdDuration::from_secs(dias_validez * 86_400)).unwrap();
-        let profile = Root::new(true, subject).unwrap();
-        let builder = CertificateBuilder::new(profile, serial, validity, spki).unwrap();
-        let cert = builder.build(&signing_key).unwrap();
+        let validity = Validity::from_now(StdDuration::from_secs(dias_validez * 86_400))?;
+        let profile = Root::new(true, subject)?;
+        let builder = CertificateBuilder::new(profile, serial, validity, spki)?;
+        let cert = builder.build(&signing_key)?;
 
-        let cert_pem = cert.to_pem(LineEnding::LF).unwrap();
-        let key_pem = priv_key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
-        (cert_pem, key_pem)
+        let cert_pem = cert.to_pem(LineEnding::LF)?;
+        let key_pem = priv_key.to_pkcs8_pem(LineEnding::LF)?.to_string();
+        Ok((cert_pem, key_pem))
     }
 
     #[test]
@@ -124,19 +127,19 @@ mod tests {
     }
 
     #[test]
-    fn firma_cms_pkcs7_wsaa_cache_y_already_authenticated() {
+    fn firma_cms_pkcs7_wsaa_cache_y_already_authenticated() -> TestRes {
         let dir = temp_dir_unico("wsaa");
-        let (cert_pem, key_pem) = generar_cert_y_key_prueba(15);
+        let (cert_pem, key_pem) = generar_cert_y_key_prueba(15)?;
 
         let tra = construir_tra_xml(chrono::Utc::now(), 123_456, "wsfe");
         assert!(tra.contains("<service>wsfe</service>"));
 
-        let cms_b64 = firmar_tra_cms_der(&tra, &cert_pem, &key_pem).unwrap();
-        let cms_der = BASE64_STD.decode(&cms_b64).unwrap();
-        let ci = ContentInfo::from_der(&cms_der).unwrap();
+        let cms_b64 = firmar_tra_cms_der(&tra, &cert_pem, &key_pem)?;
+        let cms_der = BASE64_STD.decode(&cms_b64)?;
+        let ci = ContentInfo::from_der(&cms_der)?;
         assert_eq!(ci.content_type, const_oid::db::rfc5911::ID_SIGNED_DATA);
 
-        let bd = BaseDatos::en_memoria().unwrap();
+        let bd = BaseDatos::en_memoria()?;
         let soap_ok = r#"<?xml version="1.0" encoding="utf-8"?>
 <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
   <soapenv:Body>
@@ -151,38 +154,31 @@ mod tests {
             cuerpo: soap_ok.to_string(),
         }]);
 
-        let ta1 = bd
-            .con_conexion(|conn| {
-                solicitar_ta_wsaa(conn, &dir, &mock, "homologacion", &cert_pem, &key_pem)
-            })
-            .unwrap();
+        let ta1 = bd.con_conexion(|conn| {
+            solicitar_ta_wsaa(conn, &dir, &mock, "homologacion", &cert_pem, &key_pem)
+        })?;
         assert_eq!(ta1.token, "TOK-REAL");
         assert_eq!(ta1.sign, "SIG-REAL");
         assert_eq!(mock.llamadas().len(), 1);
 
         // Segunda llamada reutiliza caché cifrado (0 llamadas HTTP nuevas)
-        let ta2 = bd
-            .con_conexion(|conn| {
-                solicitar_ta_wsaa(conn, &dir, &mock, "homologacion", &cert_pem, &key_pem)
-            })
-            .unwrap();
+        let ta2 = bd.con_conexion(|conn| {
+            solicitar_ta_wsaa(conn, &dir, &mock, "homologacion", &cert_pem, &key_pem)
+        })?;
         assert_eq!(ta2.token, "TOK-REAL");
         assert_eq!(mock.llamadas().len(), 1);
 
         // SQLite NO guarda token ni sign en texto plano
-        let tok_en_bd: String = bd
-            .con_conexion(|conn| {
-                Ok(conn.query_row(
-                    "SELECT token FROM arca_tokens_ta WHERE ambiente = 'homologacion'",
-                    [],
-                    |r| r.get(0),
-                )?)
-            })
-            .unwrap();
+        let tok_en_bd: String = bd.con_conexion(|conn| {
+            Ok(conn.query_row(
+                "SELECT token FROM arca_tokens_ta WHERE ambiente = 'homologacion'",
+                [],
+                |r| r.get(0),
+            )?)
+        })?;
         assert_eq!(tok_en_bd, "dpapi");
         assert!(bd
-            .con_conexion(|conn| obtener_ta_vigente(conn, &dir, "homologacion"))
-            .unwrap()
+            .con_conexion(|conn| obtener_ta_vigente(conn, &dir, "homologacion"))?
             .is_some());
 
         // Probar parser de fault SOAP
@@ -194,8 +190,8 @@ mod tests {
 
         // Probar extracción de metadata X.509 + alerta <= 30 días
         let (_ruta, info) =
-            certificados::guardar_credencial_pem(&dir, "arca_cert.pem", &cert_pem, false).unwrap();
-        let info = info.unwrap();
+            certificados::guardar_credencial_pem(&dir, "arca_cert.pem", &cert_pem, false)?;
+        let info = info.ok_or("sin metadata X.509")?;
         assert!(info.subject.contains("Mostrador Test"));
         assert!(!info.vence_el.is_empty());
         bd.con_conexion(|conn| {
@@ -205,81 +201,75 @@ mod tests {
             )?;
             conn.execute("UPDATE perfil_comercio SET mod_arca_fiscal = 1 WHERE id = 1", [])?;
             Ok(())
-        })
-        .unwrap();
-        let alertas = bd
-            .con_conexion(|conn| obtener_alertas_operativas(conn))
-            .unwrap();
+        })?;
+        let alertas = bd.con_conexion(|conn| obtener_alertas_operativas(conn))?;
         assert!(alertas.cert_arca_vence_dias.is_some_and(|d| d <= 30));
 
         if dir.exists() {
-            std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::remove_dir_all(&dir)?;
         }
+        Ok(())
     }
 
     #[test]
-    fn wsfev1_rg5616_aliciva_mixta_cbtes_asoc_rechazo_y_backoff() {
+    fn wsfev1_rg5616_aliciva_mixta_cbtes_asoc_rechazo_y_backoff() -> TestRes {
         let dir = temp_dir_unico("wsfe");
-        let (cert_pem, key_pem) = generar_cert_y_key_prueba(90);
-        certificados::guardar_credencial_pem(&dir, "arca_cert.pem", &cert_pem, false).unwrap();
-        certificados::guardar_credencial_pem(&dir, "arca_privada.key", &key_pem, true).unwrap();
+        let (cert_pem, key_pem) = generar_cert_y_key_prueba(90)?;
+        certificados::guardar_credencial_pem(&dir, "arca_cert.pem", &cert_pem, false)?;
+        certificados::guardar_credencial_pem(&dir, "arca_privada.key", &key_pem, true)?;
 
-        let bd = BaseDatos::en_memoria().unwrap();
-        let (vid, did) = bd
-            .con_conexion(|conn| {
-                guardar_config_arca(
-                    conn,
-                    &ConfigArca {
-                        habilitado: true,
-                        ambiente: "produccion".to_string(),
-                        cuit_emisor: "20-11111111-2".to_string(),
-                        razon_social: "Comercio RI".to_string(),
-                        punto_venta: 4,
-                        condicion_iva: "responsable_inscripto".to_string(),
-                        inicio_actividades: "2024-01-01".to_string(),
-                        certificado_cargado: true,
-                        clave_cargada: true,
-                        emitir_nc_automatica: true,
-                        emision_automatica: false,
-                        cert_vencimiento: String::new(),
-                        cert_subject: String::new(),
-                    },
-                )?;
-                conn.execute(
-                    "INSERT INTO clientes (nombre, documento, condicion_iva)
-                     VALUES ('Cliente SA', '20-11111111-2', 'responsable_inscripto')",
-                    [],
-                )?;
-                let cid = conn.last_insert_rowid();
-                conn.execute(
-                    "INSERT INTO ventas (fecha, cliente_id, cliente_nombre, subtotal_centavos, total_centavos, costo_total_centavos, iva_centavos, anulada)
-                     VALUES ('2026-12-28 12:00:00', ?1, 'Cliente SA', 23150, 23150, 10000, 3150, 0)",
-                    [cid],
-                )?;
-                let vid = conn.last_insert_rowid();
-                conn.execute(
-                    "INSERT INTO venta_items (venta_id, sku, nombre, cantidad_milli, precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps, total_linea_centavos)
-                     VALUES (?1, 'A', 'Item 21', 1000, 12100, 5000, 2100, 12100)",
-                    [vid],
-                )?;
-                conn.execute(
-                    "INSERT INTO venta_items (venta_id, sku, nombre, cantidad_milli, precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps, total_linea_centavos)
-                     VALUES (?1, 'B', 'Item 10.5', 1000, 11050, 5000, 1050, 11050)",
-                    [vid],
-                )?;
-                conn.execute(
-                    "INSERT INTO devoluciones (fecha, venta_id, medio_pago_codigo, reembolso_centavos, costo_centavos, iva_centavos, motivo)
-                     VALUES ('2026-12-28 12:10:00', ?1, 'efectivo', 12100, 5000, 2100, 'Garantía')",
-                    [vid],
-                )?;
-                let did = conn.last_insert_rowid();
-                Ok((vid, did))
-            })
-            .unwrap();
+        let bd = BaseDatos::en_memoria()?;
+        let (vid, did) = bd.con_conexion(|conn| {
+            guardar_config_arca(
+                conn,
+                &ConfigArca {
+                    habilitado: true,
+                    ambiente: "produccion".to_string(),
+                    cuit_emisor: "20-11111111-2".to_string(),
+                    razon_social: "Comercio RI".to_string(),
+                    punto_venta: 4,
+                    condicion_iva: "responsable_inscripto".to_string(),
+                    inicio_actividades: "2024-01-01".to_string(),
+                    certificado_cargado: true,
+                    clave_cargada: true,
+                    emitir_nc_automatica: true,
+                    emision_automatica: false,
+                    cert_vencimiento: String::new(),
+                    cert_subject: String::new(),
+                },
+            )?;
+            conn.execute(
+                "INSERT INTO clientes (nombre, documento, condicion_iva)
+                 VALUES ('Cliente SA', '20-11111111-2', 'responsable_inscripto')",
+                [],
+            )?;
+            let cid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO ventas (fecha, cliente_id, cliente_nombre, subtotal_centavos, total_centavos, costo_total_centavos, iva_centavos, anulada)
+                 VALUES ('2026-12-28 12:00:00', ?1, 'Cliente SA', 23150, 23150, 10000, 3150, 0)",
+                [cid],
+            )?;
+            let vid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO venta_items (venta_id, sku, nombre, cantidad_milli, precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps, total_linea_centavos)
+                 VALUES (?1, 'A', 'Item 21', 1000, 12100, 5000, 2100, 12100)",
+                [vid],
+            )?;
+            conn.execute(
+                "INSERT INTO venta_items (venta_id, sku, nombre, cantidad_milli, precio_unit_centavos, costo_unit_centavos, alicuota_iva_bps, total_linea_centavos)
+                 VALUES (?1, 'B', 'Item 10.5', 1000, 11050, 5000, 1050, 11050)",
+                [vid],
+            )?;
+            conn.execute(
+                "INSERT INTO devoluciones (fecha, venta_id, medio_pago_codigo, reembolso_centavos, costo_centavos, iva_centavos, motivo)
+                 VALUES ('2026-12-28 12:10:00', ?1, 'efectivo', 12100, 5000, 2100, 'Garantía')",
+                [vid],
+            )?;
+            let did = conn.last_insert_rowid();
+            Ok((vid, did))
+        })?;
 
-        let cola_fac_id = bd
-            .con_conexion(|conn| encolar_venta_arca(conn, vid))
-            .unwrap();
+        let cola_fac_id = bd.con_conexion(|conn| encolar_venta_arca(conn, vid))?;
 
         let mock = TransporteMock::con_respuestas(vec![
             // 1. WSAA loginCms
@@ -314,9 +304,8 @@ mod tests {
             },
         ]);
 
-        let emitidos_1 = bd
-            .con_conexion(|conn| procesar_cola_arca_con_transporte(conn, &dir, &mock, None))
-            .unwrap();
+        let emitidos_1 =
+            bd.con_conexion(|conn| procesar_cola_arca_con_transporte(conn, &dir, &mock, None))?;
         assert_eq!(emitidos_1, 1);
 
         let calls = mock.llamadas();
@@ -326,9 +315,8 @@ mod tests {
         assert!(soap_fecae.contains("<ar:Id>5</ar:Id>")); // 21%
         assert!(soap_fecae.contains("<ar:CbteDesde>100</ar:CbteDesde>"));
 
-        let item_fac = bd
-            .con_conexion(|conn| super::wsfe::obtener_item_cola_arca(conn, cola_fac_id))
-            .unwrap();
+        let item_fac =
+            bd.con_conexion(|conn| super::wsfe::obtener_item_cola_arca(conn, cola_fac_id))?;
         assert_eq!(item_fac.estado, "emitido");
         assert_eq!(item_fac.numero_comprobante, Some(100));
         assert_eq!(item_fac.cae, "74999999999999");
@@ -338,35 +326,32 @@ mod tests {
         assert!(item_fac.qr_geometria.is_some());
 
         // Encolar Nota de Crédito -> debe incluir CbtesAsoc (tipo 1, pto 4, nro 100)
-        let nc_id = bd
-            .con_conexion(|conn| encolar_nota_credito_devolucion(conn, did, vid))
-            .unwrap();
-        let emitidos_2 = bd
-            .con_conexion(|conn| procesar_cola_arca_con_transporte(conn, &dir, &mock, Some(nc_id)))
-            .unwrap();
+        let nc_id = bd.con_conexion(|conn| encolar_nota_credito_devolucion(conn, did, vid))?;
+        let emitidos_2 = bd.con_conexion(|conn| {
+            procesar_cola_arca_con_transporte(conn, &dir, &mock, Some(nc_id))
+        })?;
         assert_eq!(emitidos_2, 0);
 
         let calls2 = mock.llamadas();
         let soap_nc = &calls2[5].cuerpo;
         assert!(soap_nc.contains("<ar:CbtesAsoc><ar:CbteAsoc><ar:Tipo>1</ar:Tipo><ar:PtoVta>4</ar:PtoVta><ar:Nro>100</ar:Nro></ar:CbteAsoc></ar:CbtesAsoc>"));
 
-        let item_nc = bd
-            .con_conexion(|conn| super::wsfe::obtener_item_cola_arca(conn, nc_id))
-            .unwrap();
+        let item_nc = bd.con_conexion(|conn| super::wsfe::obtener_item_cola_arca(conn, nc_id))?;
         assert_eq!(item_nc.estado, "error");
         assert!(item_nc.error_ultimo.contains("10246"));
         assert!(item_nc.proximo_reintento_en.is_some());
 
-        let lista = bd.con_conexion(|conn| listar_cola_arca(conn, 10)).unwrap();
+        let lista = bd.con_conexion(|conn| listar_cola_arca(conn, 10))?;
         assert_eq!(lista.len(), 2);
 
         if dir.exists() {
-            std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::remove_dir_all(&dir)?;
         }
+        Ok(())
     }
 
     #[test]
-    fn qr_arca_geometria_emvco_y_mercadopago_mock() {
+    fn qr_arca_geometria_emvco_y_mercadopago_mock() -> TestRes {
         assert_eq!(centavos_a_decimal_arca(123_450), "1234.50");
         let url = generar_url_qr_arca(&DatosQrArca {
             ver: 1,
@@ -382,9 +367,8 @@ mod tests {
             nro_doc_rec: 0,
             tipo_cod_aut: "E".to_string(),
             cod_aut: 74_000_000_000_001,
-        })
-        .unwrap();
-        let geom = generar_qr_svg_geometria(&url).unwrap();
+        })?;
+        let geom = generar_qr_svg_geometria(&url)?;
         assert!(geom.size > 20);
         assert!(!geom.rects.is_empty());
 
@@ -406,7 +390,7 @@ mod tests {
             cbu_cvu: "0000003100010000000016".to_string(), // CVU válido
             ..cfg_malo
         };
-        let qr = generar_qr_cobro_con_geometria(&cfg_ok, 150_000, "TICKET-1").unwrap();
+        let qr = generar_qr_cobro_con_geometria(&cfg_ok, 150_000, "TICKET-1")?;
         assert!(qr.payload.contains("ar.com.coelsa"));
         assert!(qr.payload.contains("5303032"));
         assert!(qr.payload.contains("54071500.00"));
@@ -416,24 +400,22 @@ mod tests {
 
         // Mercado Pago con TransporteMock (nunca expone el token!)
         let dir = temp_dir_unico("mp");
-        let bd = BaseDatos::en_memoria().unwrap();
-        let cfg_t = bd
-            .con_conexion(|conn| {
-                super::cobros_digitales::guardar_config_cobro_digital(
-                    conn,
-                    &ConfigCobroDigital {
-                        mp_habilitado: true,
-                        mp_pos_external_id: "CAJA1".to_string(),
-                        mp_point_device_id: "PAX_A910__SMARTPOS1".to_string(),
-                        mp_sandbox: true,
-                        ..cfg_ok
-                    },
-                )?;
-                guardar_token_mercadopago(conn, &dir, "TEST-ACCESS-TOKEN-SECRETO-123")
-            })
-            .unwrap();
+        let bd = BaseDatos::en_memoria()?;
+        let cfg_t = bd.con_conexion(|conn| {
+            super::cobros_digitales::guardar_config_cobro_digital(
+                conn,
+                &ConfigCobroDigital {
+                    mp_habilitado: true,
+                    mp_pos_external_id: "CAJA1".to_string(),
+                    mp_point_device_id: "PAX_A910__SMARTPOS1".to_string(),
+                    mp_sandbox: true,
+                    ..cfg_ok
+                },
+            )?;
+            guardar_token_mercadopago(conn, &dir, "TEST-ACCESS-TOKEN-SECRETO-123")
+        })?;
         assert!(cfg_t.mp_token_configurado);
-        let cfg_json = serde_json::to_string(&cfg_t).unwrap();
+        let cfg_json = serde_json::to_string(&cfg_t)?;
         assert!(!cfg_json.contains("SECRETO"));
 
         let mock_mp = TransporteMock::con_respuestas(vec![
@@ -455,53 +437,44 @@ mod tests {
             },
         ]);
 
-        let orden = bd
-            .con_conexion(|conn| {
-                crear_orden_mercadopago_qr(conn, &dir, &mock_mp, 150_050, "REF-QR", "Ticket", None)
-            })
-            .unwrap();
+        let orden = bd.con_conexion(|conn| {
+            crear_orden_mercadopago_qr(conn, &dir, &mock_mp, 150_050, "REF-QR", "Ticket", None)
+        })?;
         assert_eq!(orden.estado, "pendiente");
         assert!(orden.qr_geometria.is_some());
         assert!(mock_mp.llamadas()[0].cuerpo.contains("\"1500.50\""));
 
-        let orden_ok = bd
-            .con_conexion(|conn| consultar_estado_cobro_digital(conn, &dir, &mock_mp, orden.id))
-            .unwrap();
+        let orden_ok =
+            bd.con_conexion(|conn| consultar_estado_cobro_digital(conn, &dir, &mock_mp, orden.id))?;
         assert_eq!(orden_ok.estado, "aprobado");
 
-        let point = bd
-            .con_conexion(|conn| {
-                crear_intencion_mercadopago_point(
-                    conn, &dir, &mock_mp, 150_050, "REF-PT", "Point", None,
-                )
-            })
-            .unwrap();
+        let point = bd.con_conexion(|conn| {
+            crear_intencion_mercadopago_point(
+                conn, &dir, &mock_mp, 150_050, "REF-PT", "Point", None,
+            )
+        })?;
         assert!(mock_mp.llamadas()[2].cuerpo.contains("150050"));
 
-        let point_canc = bd
-            .con_conexion(|conn| cancelar_cobro_digital(conn, &dir, &mock_mp, point.id))
-            .unwrap();
+        let point_canc =
+            bd.con_conexion(|conn| cancelar_cobro_digital(conn, &dir, &mock_mp, point.id))?;
         assert_eq!(point_canc.estado, "cancelado");
 
-        let hist = bd
-            .con_conexion(|conn| listar_cobros_digitales(conn, 10))
-            .unwrap();
+        let hist = bd.con_conexion(|conn| listar_cobros_digitales(conn, 10))?;
         assert_eq!(hist.len(), 2);
 
-        let sin_tok = bd
-            .con_conexion(|conn| eliminar_token_mercadopago(conn, &dir))
-            .unwrap();
+        let sin_tok = bd.con_conexion(|conn| eliminar_token_mercadopago(conn, &dir))?;
         assert!(!sin_tok.mp_token_configurado);
 
         if dir.exists() {
-            std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::remove_dir_all(&dir)?;
         }
+        Ok(())
     }
 
     #[test]
-    fn bloquea_procesar_cola_arca_sin_certificados_o_cuit() {
+    fn bloquea_procesar_cola_arca_sin_certificados_o_cuit() -> TestRes {
         let dir = temp_dir_unico("nocerts");
-        let bd = BaseDatos::en_memoria().unwrap();
+        let bd = BaseDatos::en_memoria()?;
         let mock = TransporteMock::default();
         bd.con_conexion(|conn| {
             guardar_config_arca(
@@ -522,11 +495,17 @@ mod tests {
                     cert_subject: String::new(),
                 },
             )?;
-            let err = procesar_cola_arca_con_transporte(conn, &dir, &mock, None).unwrap_err();
+            let err = procesar_cola_arca_con_transporte(conn, &dir, &mock, None)
+                .err()
+                .ok_or_else(|| {
+                    crate::error::ErrorMostrador::Validacion(
+                        "Se esperaba error de certificado.".to_string(),
+                    )
+                })?;
             assert!(err.to_string().contains("certificado"));
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 
     #[test]

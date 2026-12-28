@@ -2,8 +2,10 @@
  * Pestaña de balanzas EAN-13 (20–29) y promociones guiadas (sin exponer JSON crudo).
  */
 
-import { useState, type FormEvent } from "react";
-import { Edit3 } from "lucide-react";
+import { useState, type CSSProperties, type FormEvent } from "react";
+import { Edit3, Pause, Play } from "lucide-react";
+import { Campo } from "../ui/Campo";
+import { Switch } from "../ui/Switch";
 import {
   guardarConfigBalanza,
   guardarPromocion,
@@ -19,8 +21,16 @@ import {
   parsearEnteroNoNegativo,
 } from "../../lib/dinero";
 import { extraerMensajeError } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
 
 type TipoPromoGuiada = "nxm" | "descuento_pct" | "precio_fijo";
+
+function formatearBpsParaInput(bps: number): string {
+  const sinPorcentaje = formatearBpsEs(bps, 2).replace(/%$/, "");
+  return sinPorcentaje.includes(",")
+    ? sinPorcentaje.replace(/0+$/, "").replace(/,$/, "")
+    : sinPorcentaje;
+}
 
 function parsearObjetoRegla(json: string): Record<string, unknown> {
   try {
@@ -77,7 +87,9 @@ export function TabBalanzasPromos({
   const [editPromoActiva, setEditPromoActiva] = useState(true);
   const [editPromoDesde, setEditPromoDesde] = useState("");
   const [editPromoHasta, setEditPromoHasta] = useState("");
-  const [editPromoProdId, setEditPromoProdId] = useState<number | null>(null);
+  const [editPromoProdIdTexto, setEditPromoProdIdTexto] = useState("");
+  const [largoCodigoTexto, setLargoCodigoTexto] = useState(() => String(balanza.largo_codigo));
+  const [largoValorTexto, setLargoValorTexto] = useState(() => String(balanza.largo_valor));
   const [promoNombre, setPromoNombre] = useState("");
   const [promoTipo, setPromoTipo] = useState<TipoPromoGuiada>("nxm");
   const [lleva, setLleva] = useState("2");
@@ -90,7 +102,7 @@ export function TabBalanzasPromos({
     setEditPromoActiva(true);
     setEditPromoDesde("");
     setEditPromoHasta("");
-    setEditPromoProdId(null);
+    setEditPromoProdIdTexto("");
     setPromoNombre("");
     setPromoTipo("nxm");
     setLleva("2");
@@ -105,12 +117,14 @@ export function TabBalanzasPromos({
     setEditPromoActiva(p.activa);
     setEditPromoDesde(p.desde);
     setEditPromoHasta(p.hasta);
-    setEditPromoProdId(typeof obj["producto_id"] === "number" ? obj["producto_id"] : null);
+    setEditPromoProdIdTexto(
+      typeof obj["producto_id"] === "number" ? String(obj["producto_id"]) : "",
+    );
     setPromoNombre(p.nombre);
     if (p.tipo === "descuento_pct") {
       setPromoTipo("descuento_pct");
       const bps = typeof obj["bps"] === "number" ? obj["bps"] : 1000;
-      setDescPct(String(bps / 100).replace(".", ","));
+      setDescPct(formatearBpsParaInput(bps));
     } else if (p.tipo === "precio_fijo") {
       setPromoTipo("precio_fijo");
       const pf = typeof obj["precio_centavos"] === "number" ? obj["precio_centavos"] : 0;
@@ -124,14 +138,47 @@ export function TabBalanzasPromos({
 
   async function manejarGuardarBalanza(ev: FormEvent) {
     ev.preventDefault();
+    const lc = parsearEnteroNoNegativo(largoCodigoTexto, 7);
+    const lv = parsearEnteroNoNegativo(largoValorTexto, 7);
+    if (lc === null || lc < 3 || lv === null || lv < 3) {
+      onMensaje({
+        tipo: "err",
+        texto: "Los dígitos de código y valor deben estar entre 3 y 7.",
+      });
+      return;
+    }
     try {
-      const res = await guardarConfigBalanza(balanza);
+      const res = await guardarConfigBalanza({
+        ...balanza,
+        largo_codigo: lc,
+        largo_valor: lv,
+      });
       onChangeBalanza(res);
+      setLargoCodigoTexto(String(res.largo_codigo));
+      setLargoValorTexto(String(res.largo_valor));
+      emitirDatosActualizados();
       onMensaje({ tipo: "ok", texto: "Configuración de balanza EAN-13 guardada." });
     } catch (err) {
       onMensaje({
         tipo: "err",
         texto: extraerMensajeError(err, "Error al guardar la configuración de balanza."),
+      });
+    }
+  }
+
+  async function manejarAlternarActivaPromo(p: Promocion) {
+    try {
+      await guardarPromocion({ ...p, activa: !p.activa });
+      emitirDatosActualizados();
+      onMensaje({
+        tipo: "ok",
+        texto: `Promoción “${p.nombre}” ${p.activa ? "pausada" : "activada"}.`,
+      });
+      await onRecargarEstaticos();
+    } catch (err) {
+      onMensaje({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo cambiar el estado de la promoción."),
       });
     }
   }
@@ -166,8 +213,22 @@ export function TabBalanzasPromos({
       payloadRegla = { precio_centavos: cents };
     }
 
-    if (editPromoProdId !== null) {
-      payloadRegla["producto_id"] = editPromoProdId;
+    const prodIdTrim = editPromoProdIdTexto.trim();
+    if (prodIdTrim) {
+      const parsedProdId = parsearEnteroNoNegativo(prodIdTrim);
+      if (parsedProdId === null || parsedProdId <= 0) {
+        onMensaje({ tipo: "err", texto: "El ID de producto debe ser un entero positivo." });
+        return;
+      }
+      payloadRegla["producto_id"] = parsedProdId;
+    }
+
+    if (editPromoDesde && editPromoHasta && editPromoHasta < editPromoDesde) {
+      onMensaje({
+        tipo: "err",
+        texto: "La fecha de fin no puede ser anterior a la fecha de inicio.",
+      });
+      return;
     }
 
     try {
@@ -181,6 +242,7 @@ export function TabBalanzasPromos({
         activa: editPromoActiva,
       });
       limpiarPromo();
+      emitirDatosActualizados();
       onMensaje({ tipo: "ok", texto: "Promoción guardada." });
       await onRecargarEstaticos();
     } catch (err) {
@@ -198,71 +260,84 @@ export function TabBalanzasPromos({
           Configuración de Balanzas EAN-13 (20–29){" "}
           {!balanzasActivas && <span className="chip warn">Desactivado</span>}
         </h2>
-        <form onSubmit={(e) => void manejarGuardarBalanza(e)} className="acciones-fila">
-          <label className="chip">
-            <input
-              type="checkbox"
-              checked={balanza.habilitada}
-              disabled={!puedeConfig}
-              onChange={(e) => onChangeBalanza({ ...balanza, habilitada: e.target.checked })}
-            />{" "}
-            Habilitada
-          </label>
-          <label>
-            Prefijo peso
-            <input
-              type="text"
-              maxLength={2}
-              disabled={!puedeConfig}
-              value={balanza.prefijo_peso}
-              onChange={(e) => onChangeBalanza({ ...balanza, prefijo_peso: e.target.value })}
+        <form onSubmit={(e) => void manejarGuardarBalanza(e)} className="form-stack">
+          <div className="form-grid">
+            <Campo etiqueta="Prefijo peso" id="balanza-prefijo-peso">
+              {(props) => (
+                <input
+                  {...props}
+                  type="text"
+                  maxLength={2}
+                  disabled={!puedeConfig}
+                  value={balanza.prefijo_peso}
+                  onChange={(e) => onChangeBalanza({ ...balanza, prefijo_peso: e.target.value })}
+                  style={{ maxWidth: 96 }}
+                />
+              )}
+            </Campo>
+            <Campo etiqueta="Prefijo precio" id="balanza-prefijo-precio">
+              {(props) => (
+                <input
+                  {...props}
+                  type="text"
+                  maxLength={2}
+                  disabled={!puedeConfig}
+                  value={balanza.prefijo_precio}
+                  onChange={(e) => onChangeBalanza({ ...balanza, prefijo_precio: e.target.value })}
+                  style={{ maxWidth: 96 }}
+                />
+              )}
+            </Campo>
+            <Campo etiqueta="Dígitos código" id="balanza-digitos-codigo">
+              {(props) => (
+                <input
+                  {...props}
+                  type="text"
+                  inputMode="numeric"
+                  disabled={!puedeConfig}
+                  value={largoCodigoTexto}
+                  onChange={(e) => setLargoCodigoTexto(e.target.value)}
+                  onBlur={() => {
+                    const parsed = parsearEnteroNoNegativo(largoCodigoTexto, 7);
+                    const finalVal = parsed !== null && parsed >= 3 ? parsed : 5;
+                    setLargoCodigoTexto(String(finalVal));
+                    onChangeBalanza({ ...balanza, largo_codigo: finalVal });
+                  }}
+                  style={{ maxWidth: 96 }}
+                />
+              )}
+            </Campo>
+            <Campo etiqueta="Dígitos valor" id="balanza-digitos-valor">
+              {(props) => (
+                <input
+                  {...props}
+                  type="text"
+                  inputMode="numeric"
+                  disabled={!puedeConfig}
+                  value={largoValorTexto}
+                  onChange={(e) => setLargoValorTexto(e.target.value)}
+                  onBlur={() => {
+                    const parsed = parsearEnteroNoNegativo(largoValorTexto, 7);
+                    const finalVal = parsed !== null && parsed >= 3 ? parsed : 5;
+                    setLargoValorTexto(String(finalVal));
+                    onChangeBalanza({ ...balanza, largo_valor: finalVal });
+                  }}
+                  style={{ maxWidth: 96 }}
+                />
+              )}
+            </Campo>
+          </div>
+          <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+            <Switch
+              activo={balanza.habilitada}
+              etiqueta="Balanza habilitada"
+              deshabilitado={!puedeConfig}
+              onChange={(v) => onChangeBalanza({ ...balanza, habilitada: v })}
             />
-          </label>
-          <label>
-            Prefijo precio
-            <input
-              type="text"
-              maxLength={2}
-              disabled={!puedeConfig}
-              value={balanza.prefijo_precio}
-              onChange={(e) => onChangeBalanza({ ...balanza, prefijo_precio: e.target.value })}
-            />
-          </label>
-          <label>
-            Dígitos código
-            <input
-              type="number"
-              min={3}
-              max={7}
-              disabled={!puedeConfig}
-              value={balanza.largo_codigo}
-              onChange={(e) =>
-                onChangeBalanza({
-                  ...balanza,
-                  largo_codigo: parsearEnteroNoNegativo(e.target.value, 7) ?? 5,
-                })
-              }
-            />
-          </label>
-          <label>
-            Dígitos valor
-            <input
-              type="number"
-              min={3}
-              max={7}
-              disabled={!puedeConfig}
-              value={balanza.largo_valor}
-              onChange={(e) =>
-                onChangeBalanza({
-                  ...balanza,
-                  largo_valor: parsearEnteroNoNegativo(e.target.value, 7) ?? 5,
-                })
-              }
-            />
-          </label>
-          <button type="submit" className="btn btn-primario" disabled={!puedeConfig}>
-            Guardar reglas
-          </button>
+            <button type="submit" className="btn btn-primario" disabled={!puedeConfig}>
+              Guardar reglas
+            </button>
+          </div>
         </form>
       </section>
 
@@ -303,9 +378,8 @@ export function TabBalanzasPromos({
                     <label htmlFor="promo-lleva">Lleva (unidades)</label>
                     <input
                       id="promo-lleva"
-                      type="number"
-                      min={2}
-                      max={99}
+                      type="text"
+                      inputMode="numeric"
                       value={lleva}
                       onChange={(e) => setLleva(e.target.value)}
                     />
@@ -314,9 +388,8 @@ export function TabBalanzasPromos({
                     <label htmlFor="promo-paga">Paga (unidades)</label>
                     <input
                       id="promo-paga"
-                      type="number"
-                      min={1}
-                      max={98}
+                      type="text"
+                      inputMode="numeric"
                       value={paga}
                       onChange={(e) => setPaga(e.target.value)}
                     />
@@ -351,33 +424,96 @@ export function TabBalanzasPromos({
                   />
                 </div>
               )}
+              <div className="campo">
+                <label htmlFor="promo-desde">Vigente desde</label>
+                <input
+                  id="promo-desde"
+                  type="date"
+                  value={editPromoDesde}
+                  onChange={(e) => setEditPromoDesde(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="promo-hasta">Vigente hasta</label>
+                <input
+                  id="promo-hasta"
+                  type="date"
+                  value={editPromoHasta}
+                  onChange={(e) => setEditPromoHasta(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="promo-prod-id">ID de producto (opcional)</label>
+                <input
+                  id="promo-prod-id"
+                  type="text"
+                  inputMode="numeric"
+                  className="mono"
+                  placeholder="Todos si queda vacío"
+                  value={editPromoProdIdTexto}
+                  onChange={(e) => setEditPromoProdIdTexto(e.target.value)}
+                />
+              </div>
             </div>
-            <div className="acciones-fila">
-              <button type="submit" className="btn btn-primario btn-sm">
-                {editPromoId > 0 ? "Actualizar" : "Guardar"}
-              </button>
-              {editPromoId > 0 && (
-                <button type="button" className="btn btn-sm" onClick={limpiarPromo}>
-                  Cancelar
+            <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+              <Switch
+                activo={editPromoActiva}
+                etiqueta="Promoción activa"
+                onChange={setEditPromoActiva}
+              />
+              <div className="acciones-fila">
+                <button type="submit" className="btn btn-primario btn-sm">
+                  {editPromoId > 0 ? "Actualizar" : "Guardar"}
                 </button>
-              )}
+                {editPromoId > 0 && (
+                  <button type="button" className="btn btn-sm" onClick={limpiarPromo}>
+                    Cancelar
+                  </button>
+                )}
+              </div>
             </div>
           </form>
         )}
-        <ul>
+        <ul
+          className="lista-scroll"
+          style={{ "--lista-max-h": "var(--tabla-max-h-sec)" } as CSSProperties}
+        >
           {promos.map((p) => (
-            <li key={p.id} className="acciones-fila" style={{ marginBottom: 4 }}>
-              <span>
+            <li key={p.id} className="lista-editable-item">
+              <span className="lista-editable-etiqueta">
                 <strong>{p.nombre}</strong> · {describirReglaPromo(p)}
+                {!p.activa && (
+                  <>
+                    {" "}
+                    <span className="chip warn">Pausada</span>
+                  </>
+                )}
+                {(p.desde || p.hasta) && (
+                  <small className="texto-suave">
+                    {" "}
+                    ({p.desde || "…"} → {p.hasta || "…"})
+                  </small>
+                )}
               </span>
               {puedeEditar && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => cargarPromoEdicion(p)}
-                >
-                  <Edit3 size={12} aria-hidden="true" /> Editar
-                </button>
+                <div className="acciones-fila" style={{ gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void manejarAlternarActivaPromo(p)}
+                    aria-label={`${p.activa ? "Pausar" : "Activar"} ${p.nombre}`}
+                  >
+                    {p.activa ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+                    <span>{p.activa ? "Pausar" : "Activar"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => cargarPromoEdicion(p)}
+                  >
+                    <Edit3 size={12} aria-hidden="true" /> Editar
+                  </button>
+                </div>
               )}
             </li>
           ))}

@@ -11,7 +11,6 @@ pub mod series;
 pub mod sku;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::balanza::{parsear_ean13_balanza, validar_digito_ean13, ConfigBalanza};
     use super::compras::{
@@ -25,8 +24,10 @@ mod tests {
     use crate::db::BaseDatos;
     use crate::seguridad;
 
+    type TestRes = Result<(), Box<dyn std::error::Error>>;
+
     #[test]
-    fn parsea_ean13_balanza_peso_y_precio() {
+    fn parsea_ean13_balanza_peso_y_precio() -> TestRes {
         let cfg = ConfigBalanza::default();
         // Prefijo 20, PLU 00123, peso 01500 (1.500 kg), DV calculado = 5
         let base_peso = "200012301500";
@@ -46,7 +47,8 @@ mod tests {
         let codigo_peso = format!("{base_peso}{dv}");
         assert!(validar_digito_ean13(&codigo_peso));
 
-        let lectura = parsear_ean13_balanza(&codigo_peso, &cfg).unwrap();
+        let lectura = parsear_ean13_balanza(&codigo_peso, &cfg)
+            .ok_or("Se esperaba lectura de peso válida")?;
         assert_eq!(lectura.modo, "peso");
         assert_eq!(lectura.codigo_plu, "123");
         assert_eq!(lectura.cantidad_milli, Some(1500));
@@ -54,56 +56,54 @@ mod tests {
 
         // Prefijo 21, PLU 00045, importe 12500 ($125,00)
         let codigo_precio = "2100045125000";
-        let lectura_p = parsear_ean13_balanza(codigo_precio, &cfg).unwrap();
+        let lectura_p = parsear_ean13_balanza(codigo_precio, &cfg)
+            .ok_or("Se esperaba lectura de precio válida")?;
         assert_eq!(lectura_p.modo, "precio");
         assert_eq!(lectura_p.codigo_plu, "45");
         assert_eq!(lectura_p.importe_centavos, Some(12_500));
+        Ok(())
     }
 
     #[test]
-    fn aumento_masivo_con_redondeo_e_historial() {
+    fn aumento_masivo_con_redondeo_e_historial() -> TestRes {
         assert_eq!(calcular_nuevo_valor(10_000, 1_500, 1_000), 12_000);
         assert_eq!(calcular_nuevo_valor(10_000, 1_200, 0), 11_200);
 
-        let bd = BaseDatos::en_memoria().unwrap();
-        let actor = bd
-            .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-            .unwrap();
+        let bd = BaseDatos::en_memoria()?;
+        let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
-        let prod = bd
-            .con_conexion(|conn| {
-                guardar_producto(
-                    conn,
-                    &actor,
-                    &GuardarProductoEntrada {
-                        id: None,
-                        sku: "YERBA-1K".to_string(),
-                        nombre: "Yerba 1kg".to_string(),
-                        variante: String::new(),
-                        marca: "Playadito".to_string(),
-                        ubicacion: String::new(),
-                        categoria_id: None,
-                        proveedor_id: None,
-                        unidad_id: None,
-                        alicuota_iva_id: None,
-                        costo_centavos: Some(300_000),
-                        precio_centavos: 400_000,
-                        stock_milli: 10_000,
-                        stock_min_milli: 2_000,
-                        stock_obj_milli: 20_000,
-                        controla_stock: true,
-                        es_pesable: false,
-                        es_combo: false,
-                        favorito: true,
-                        activo: true,
-                        codigos: Vec::new(),
-                        variantes: Vec::new(),
-                        lotes: Vec::new(),
-                        combo_componentes: Vec::new(),
-                    },
-                )
-            })
-            .unwrap();
+        let prod = bd.con_conexion(|conn| {
+            guardar_producto(
+                conn,
+                &actor,
+                &GuardarProductoEntrada {
+                    id: None,
+                    sku: "YERBA-1K".to_string(),
+                    nombre: "Yerba 1kg".to_string(),
+                    variante: String::new(),
+                    marca: "Playadito".to_string(),
+                    ubicacion: String::new(),
+                    categoria_id: None,
+                    proveedor_id: None,
+                    unidad_id: None,
+                    alicuota_iva_id: None,
+                    costo_centavos: Some(300_000),
+                    precio_centavos: 400_000,
+                    stock_milli: 10_000,
+                    stock_min_milli: 2_000,
+                    stock_obj_milli: 20_000,
+                    controla_stock: true,
+                    es_pesable: false,
+                    es_combo: false,
+                    favorito: true,
+                    activo: true,
+                    codigos: Vec::new(),
+                    variantes: Vec::new(),
+                    lotes: Vec::new(),
+                    combo_componentes: Vec::new(),
+                },
+            )
+        })?;
 
         let filtro = FiltroAumentoMasivo {
             categoria_id: None,
@@ -113,73 +113,64 @@ mod tests {
             redondeo_multiplo_centavos: 1_000,
             motivo: "Ajuste lista proveedor".to_string(),
         };
-        let previa = bd
-            .con_conexion(|conn| previsualizar_aumento_masivo(conn, &actor, &filtro))
-            .unwrap();
+        let previa = bd.con_conexion(|conn| previsualizar_aumento_masivo(conn, &actor, &filtro))?;
         assert_eq!(previa.len(), 1);
         assert_eq!(previa[0].valor_nuevo_centavos, 440_000);
 
-        let afectados = bd
-            .con_conexion(|conn| aplicar_aumento_masivo(conn, &actor, &filtro))
-            .unwrap();
+        let afectados = bd.con_conexion(|conn| aplicar_aumento_masivo(conn, &actor, &filtro))?;
         assert_eq!(afectados, 1);
 
-        let prov = bd
-            .con_conexion(|conn| {
-                guardar_proveedor(
-                    conn,
-                    &Proveedor {
-                        id: 0,
-                        nombre: "Distribuidora Sur".to_string(),
-                        cuit: String::new(),
-                        telefono: String::new(),
-                        email: String::new(),
-                        direccion: String::new(),
-                        nota: String::new(),
-                        saldo_centavos: 0,
-                        activo: true,
-                    },
-                )
-            })
-            .unwrap();
+        let prov = bd.con_conexion(|conn| {
+            guardar_proveedor(
+                conn,
+                &Proveedor {
+                    id: 0,
+                    nombre: "Distribuidora Sur".to_string(),
+                    cuit: String::new(),
+                    telefono: String::new(),
+                    email: String::new(),
+                    direccion: String::new(),
+                    nota: String::new(),
+                    saldo_centavos: 0,
+                    activo: true,
+                },
+            )
+        })?;
 
-        let compra = bd
-            .con_conexion(|conn| {
-                registrar_compra(
-                    conn,
-                    &actor,
-                    &RegistrarCompraEntrada {
-                        proveedor_id: Some(prov.id),
-                        proveedor_nombre: prov.nombre.clone(),
-                        nro_comprobante: "FC-A-0001".to_string(),
-                        pagado_de_caja: false,
-                        actualizar_costo: true,
-                        actualizar_precio_venta: false,
-                        nota: "Reposición".to_string(),
-                        items: vec![CompraItemEntrada {
-                            producto_id: Some(prod.producto.id),
-                            sku: prod.producto.sku.clone(),
-                            nombre: prod.producto.nombre.clone(),
-                            cantidad_milli: 5_000,
-                            costo_unit_centavos: 320_000,
-                            lote: String::new(),
-                            vence_el: String::new(),
-                            nuevo_precio_venta_centavos: None,
-                        }],
-                    },
-                )
-            })
-            .unwrap();
+        let compra = bd.con_conexion(|conn| {
+            registrar_compra(
+                conn,
+                &actor,
+                &RegistrarCompraEntrada {
+                    proveedor_id: Some(prov.id),
+                    proveedor_nombre: prov.nombre.clone(),
+                    nro_comprobante: "FC-A-0001".to_string(),
+                    pagado_de_caja: false,
+                    actualizar_costo: true,
+                    actualizar_precio_venta: false,
+                    nota: "Reposición".to_string(),
+                    items: vec![CompraItemEntrada {
+                        producto_id: Some(prod.producto.id),
+                        sku: prod.producto.sku.clone(),
+                        nombre: prod.producto.nombre.clone(),
+                        cantidad_milli: 5_000,
+                        costo_unit_centavos: 320_000,
+                        lote: String::new(),
+                        vence_el: String::new(),
+                        nuevo_precio_venta_centavos: None,
+                    }],
+                },
+            )
+        })?;
         assert_eq!(compra.total_centavos, 1_600_000);
+        Ok(())
     }
 
     #[test]
-    fn resuelve_codigo_bulto_y_etiqueta_balanza_pos() {
+    fn resuelve_codigo_bulto_y_etiqueta_balanza_pos() -> TestRes {
         use super::productos::{resolver_codigo_barras_pos, CodigoBarras};
-        let bd = BaseDatos::en_memoria().unwrap();
-        let actor = bd
-            .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-            .unwrap();
+        let bd = BaseDatos::en_memoria()?;
+        let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
         bd.con_conexion(|conn| {
             guardar_producto(
@@ -217,20 +208,17 @@ mod tests {
                     combo_componentes: Vec::new(),
                 },
             )
-        })
-        .unwrap();
+        })?;
 
         let res_bulto = bd
-            .con_conexion(|conn| resolver_codigo_barras_pos(conn, &actor, "7790001122339"))
-            .unwrap()
-            .unwrap();
+            .con_conexion(|conn| resolver_codigo_barras_pos(conn, &actor, "7790001122339"))?
+            .ok_or("bulto no resuelto")?;
         assert_eq!(res_bulto.origen, "codigo_barras");
         assert_eq!(res_bulto.cantidad_milli, 6_000);
 
         let res_balanza = bd
-            .con_conexion(|conn| resolver_codigo_barras_pos(conn, &actor, "2000123015002"))
-            .unwrap()
-            .unwrap();
+            .con_conexion(|conn| resolver_codigo_barras_pos(conn, &actor, "2000123015002"))?
+            .ok_or("balanza no resuelta")?;
         assert_eq!(res_balanza.origen, "balanza_peso");
         assert_eq!(res_balanza.cantidad_milli, 1_500);
 
@@ -238,86 +226,87 @@ mod tests {
         let err_dv =
             bd.con_conexion(|conn| resolver_codigo_barras_pos(conn, &actor, "2000123015005"));
         assert!(err_dv.is_err());
+        Ok(())
     }
 
     #[test]
-    fn fts5_paginacion_upsert_ids_y_preservacion_costo_rbac() {
+    fn fts5_paginacion_upsert_ids_y_preservacion_costo_rbac() -> TestRes {
         use super::productos::{
             listar_productos, obtener_producto_detalle, CodigoBarras, ComponenteCombo,
             LoteProducto, VarianteProducto,
         };
-        let bd = BaseDatos::en_memoria().unwrap();
-        let (admin, cajero) = bd
-            .con_conexion(|conn| {
-                let admin = seguridad::resolver_sesion(conn, None)?;
-                let cajero_rol: i64 =
-                    conn.query_row("SELECT id FROM roles WHERE codigo = 'cajero'", [], |r| {
-                        r.get(0)
-                    })?;
-                let admin_rol: i64 =
-                    conn.query_row("SELECT id FROM roles WHERE codigo = 'admin'", [], |r| {
-                        r.get(0)
-                    })?;
-                let admin_id: i64 = conn.query_row(
-                    "SELECT id FROM usuarios WHERE nombre = 'Mostrador'",
-                    [],
-                    |r| r.get(0),
-                )?;
-                seguridad::guardar_usuario(
-                    conn,
-                    &admin,
-                    &seguridad::EntradaUsuario {
-                        id: Some(admin_id),
-                        nombre: "Mostrador".to_string(),
-                        rol_id: admin_rol,
-                        pin: Some("123456".to_string()),
-                        activo: true,
-                    },
-                )?;
-                // Dar catalog.edit temporalmente al cajero (sin catalog.see_cost) para probar BE-08
-                let rol_c = seguridad::listar_roles(conn)?
-                    .into_iter()
-                    .find(|r| r.id == cajero_rol)
-                    .unwrap();
-                let mut perms = rol_c.permisos;
-                perms.push("catalog.edit".to_string());
-                seguridad::guardar_rol(
-                    conn,
-                    &admin,
-                    &seguridad::EntradaRol {
-                        id: Some(rol_c.id),
-                        codigo: rol_c.codigo,
-                        nombre: rol_c.nombre,
-                        descripcion: rol_c.descripcion,
-                        permisos: perms,
-                    },
-                )?;
-                seguridad::guardar_usuario(
-                    conn,
-                    &admin,
-                    &seguridad::EntradaUsuario {
-                        id: None,
-                        nombre: "CajeroEdit".to_string(),
-                        rol_id: cajero_rol,
-                        pin: Some("4321".to_string()),
-                        activo: true,
-                    },
-                )?;
-                seguridad::actualizar_config_seguridad(
-                    conn,
-                    &admin,
-                    &seguridad::ConfigSeguridad {
-                        seguridad_activa: true,
-                        sesion_ttl_min: 60,
-                        max_intentos_login: 5,
-                        bloqueo_login_min: 5,
-                    },
-                )?;
-                let a = seguridad::iniciar_sesion(conn, "Mostrador", "123456")?.sesion;
-                let c = seguridad::iniciar_sesion(conn, "CajeroEdit", "4321")?.sesion;
-                Ok((a, c))
-            })
-            .unwrap();
+        let bd = BaseDatos::en_memoria()?;
+        let (admin, cajero) = bd.con_conexion(|conn| {
+            let admin = seguridad::resolver_sesion(conn, None)?;
+            let cajero_rol: i64 =
+                conn.query_row("SELECT id FROM roles WHERE codigo = 'cajero'", [], |r| {
+                    r.get(0)
+                })?;
+            let admin_rol: i64 =
+                conn.query_row("SELECT id FROM roles WHERE codigo = 'admin'", [], |r| {
+                    r.get(0)
+                })?;
+            let admin_id: i64 = conn.query_row(
+                "SELECT id FROM usuarios WHERE nombre = 'Mostrador'",
+                [],
+                |r| r.get(0),
+            )?;
+            seguridad::guardar_usuario(
+                conn,
+                &admin,
+                &seguridad::EntradaUsuario {
+                    id: Some(admin_id),
+                    nombre: "Mostrador".to_string(),
+                    rol_id: admin_rol,
+                    pin: Some("123456".to_string()),
+                    activo: true,
+                },
+            )?;
+            // Dar catalog.edit temporalmente al cajero (sin catalog.see_cost) para probar BE-08
+            let rol_c = seguridad::listar_roles(conn)?
+                .into_iter()
+                .find(|r| r.id == cajero_rol)
+                .ok_or_else(|| {
+                    crate::error::ErrorMostrador::NoEncontrado("rol cajero".to_string())
+                })?;
+            let mut perms = rol_c.permisos;
+            perms.push("catalog.edit".to_string());
+            seguridad::guardar_rol(
+                conn,
+                &admin,
+                &seguridad::EntradaRol {
+                    id: Some(rol_c.id),
+                    codigo: rol_c.codigo,
+                    nombre: rol_c.nombre,
+                    descripcion: rol_c.descripcion,
+                    permisos: perms,
+                },
+            )?;
+            seguridad::guardar_usuario(
+                conn,
+                &admin,
+                &seguridad::EntradaUsuario {
+                    id: None,
+                    nombre: "CajeroEdit".to_string(),
+                    rol_id: cajero_rol,
+                    pin: Some("4321".to_string()),
+                    activo: true,
+                },
+            )?;
+            seguridad::actualizar_config_seguridad(
+                conn,
+                &admin,
+                &seguridad::ConfigSeguridad {
+                    seguridad_activa: true,
+                    sesion_ttl_min: 60,
+                    max_intentos_login: 5,
+                    bloqueo_login_min: 5,
+                },
+            )?;
+            let a = seguridad::iniciar_sesion(conn, "Mostrador", "123456")?.sesion;
+            let c = seguridad::iniciar_sesion(conn, "CajeroEdit", "4321")?.sesion;
+            Ok((a, c))
+        })?;
 
         bd.con_conexion(|conn| {
             let p1 = guardar_producto(
@@ -463,7 +452,7 @@ mod tests {
             );
             assert!(err_ciclo.is_err());
             Ok(())
-        })
-        .unwrap();
+        })?;
+        Ok(())
     }
 }

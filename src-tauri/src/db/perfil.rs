@@ -365,6 +365,151 @@ pub fn obtener_perfil_completo(conn: &Connection) -> Result<PerfilComercio, Erro
     row.ok_or_else(|| ErrorMostrador::NoEncontrado("Perfil del comercio".to_string()))
 }
 
+/// Tamaño máximo permitido para `preferencias_json` (64 KiB).
+pub const MAX_PREFERENCIAS_JSON_BYTES: usize = 64 * 1024;
+
+/// Valida un valor de `tema` y devuelve su forma canónica.
+fn validar_tema(raw: &str) -> Result<&'static str, ErrorMostrador> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "papel" => Ok("papel"),
+        "obsidiana" => Ok("obsidiana"),
+        "sistema" => Ok("sistema"),
+        _ => Err(ErrorMostrador::Validacion(
+            "Tema inválido (use 'papel', 'obsidiana' o 'sistema').".to_string(),
+        )),
+    }
+}
+
+/// Valida un valor de `paleta` y devuelve su forma canónica.
+fn validar_paleta(raw: &str) -> Result<&'static str, ErrorMostrador> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ninguna" => Ok("ninguna"),
+        "lino" => Ok("lino"),
+        "argenpos" => Ok("argenpos"),
+        _ => Err(ErrorMostrador::Validacion(
+            "Paleta inválida (use 'ninguna', 'lino' o 'argenpos').".to_string(),
+        )),
+    }
+}
+
+/// Valida los enums conocidos dentro de un objeto de preferencias de interfaz.
+fn validar_enums_preferencias(
+    mapa: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), ErrorMostrador> {
+    if let Some(v) = mapa.get("tema") {
+        let Some(s) = v.as_str() else {
+            return Err(ErrorMostrador::Validacion(
+                "El campo 'tema' de preferencias debe ser texto.".to_string(),
+            ));
+        };
+        let _ = validar_tema(s)?;
+    }
+    if let Some(v) = mapa.get("paleta") {
+        let Some(s) = v.as_str() else {
+            return Err(ErrorMostrador::Validacion(
+                "El campo 'paleta' de preferencias debe ser texto.".to_string(),
+            ));
+        };
+        let _ = validar_paleta(s)?;
+    }
+    if let Some(v) = mapa.get("densidad") {
+        let valid = v
+            .as_str()
+            .is_some_and(|s| matches!(s, "compacta" | "comoda"));
+        if !valid {
+            return Err(ErrorMostrador::Validacion(
+                "Densidad inválida (use 'compacta' o 'comoda').".to_string(),
+            ));
+        }
+    }
+    if let Some(v) = mapa.get("toast_posicion") {
+        let valid = v.as_str().is_some_and(|s| {
+            matches!(
+                s,
+                "top-left"
+                    | "top-center"
+                    | "top-right"
+                    | "bottom-left"
+                    | "bottom-center"
+                    | "bottom-right"
+            )
+        });
+        if !valid {
+            return Err(ErrorMostrador::Validacion(
+                "Posición de avisos inválida.".to_string(),
+            ));
+        }
+    }
+    if let Some(v) = mapa.get("sidebar_colapsada") {
+        if !v.is_boolean() {
+            return Err(ErrorMostrador::Validacion(
+                "El campo 'sidebar_colapsada' debe ser booleano.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fusión recursiva (deep-merge) de dos objetos JSON conservando sub-claves hermanas.
+fn fusionar_json_profundo(
+    base: &mut serde_json::Map<String, serde_json::Value>,
+    parche: &serde_json::Map<String, serde_json::Value>,
+) {
+    for (clave, valor) in parche {
+        match (base.get_mut(clave), valor) {
+            (Some(serde_json::Value::Object(obj_base)), serde_json::Value::Object(obj_parche)) => {
+                fusionar_json_profundo(obj_base, obj_parche);
+            }
+            _ => {
+                base.insert(clave.clone(), valor.clone());
+            }
+        }
+    }
+}
+
+/// Lee el JSON de preferencias efectivas para un usuario (con respaldo al perfil global).
+fn leer_preferencias_usuario_raw(
+    conn: &Connection,
+    usuario_id: i64,
+) -> Result<String, ErrorMostrador> {
+    let fila: Option<String> = conn
+        .query_row(
+            "SELECT COALESCE(preferencias_json, '{}')
+             FROM usuario_preferencias WHERE usuario_id = ?1",
+            [usuario_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(json) = fila {
+        return Ok(json);
+    }
+    let global: String = conn.query_row(
+        "SELECT COALESCE(preferencias_json, '{}') FROM perfil_comercio WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(global)
+}
+
+/// Devuelve el perfil completo con las preferencias personales del usuario activo superpuestas.
+pub fn obtener_perfil_para_actor(
+    conn: &Connection,
+    actor: &ContextoSesion,
+) -> Result<PerfilComercio, ErrorMostrador> {
+    let mut perfil = obtener_perfil_completo(conn)?;
+    let raw_user = leer_preferencias_usuario_raw(conn, actor.usuario_id)?;
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw_user)
+    {
+        if let Some(t_raw) = map.get("tema").and_then(|v| v.as_str()) {
+            if let Ok(t_ok) = validar_tema(t_raw) {
+                perfil.tema = t_ok.to_string();
+            }
+        }
+        perfil.preferencias_json = serde_json::Value::Object(map).to_string();
+    }
+    Ok(perfil)
+}
+
 /// Versión pública mínima del perfil (sin datos sensibles) para pantalla de login y tema visual.
 pub fn obtener_perfil_publico(conn: &Connection) -> Result<PerfilComercio, ErrorMostrador> {
     let p = obtener_perfil_completo(conn)?;
@@ -517,9 +662,20 @@ pub fn guardar_perfil_comercio(
     let pref_json = if entrada.preferencias_json.trim().is_empty() {
         "{}".to_string()
     } else {
-        serde_json::from_str::<serde_json::Value>(&entrada.preferencias_json)
+        if entrada.preferencias_json.len() > MAX_PREFERENCIAS_JSON_BYTES {
+            return Err(ErrorMostrador::Validacion(
+                "Las preferencias de interfaz superan el límite de 64 KiB.".to_string(),
+            ));
+        }
+        let val = serde_json::from_str::<serde_json::Value>(&entrada.preferencias_json)
             .map_err(|e| ErrorMostrador::Validacion(format!("preferencias_json inválido: {e}")))?;
-        entrada.preferencias_json.trim().to_string()
+        let Some(map) = val.as_object() else {
+            return Err(ErrorMostrador::Validacion(
+                "Las preferencias de interfaz deben ser un objeto JSON.".to_string(),
+            ));
+        };
+        validar_enums_preferencias(map)?;
+        val.to_string()
     };
 
     let separador = entrada.formato_sku_separador.trim();
@@ -658,4 +814,263 @@ pub fn guardar_perfil_comercio(
     )?;
     tx.commit()?;
     obtener_perfil_completo(conn)
+}
+
+/// Valida y fusiona preferencias de interfaz por usuario (deep-merge, tope 64 KiB, enums estrictos).
+///
+/// Cuando `seguridad_activa` está habilitada, escribe únicamente en `usuario_preferencias`
+/// del usuario autenticado sin modificar `perfil_comercio.preferencias_json` (evita que un
+/// cajero pise el tema global). En modo sin PIN, mantiene sincronizado también `perfil_comercio`.
+pub fn guardar_preferencias_ui(
+    conn: &mut Connection,
+    actor: &ContextoSesion,
+    tema: Option<&str>,
+    paleta: Option<&str>,
+    preferencias: Option<&serde_json::Value>,
+) -> Result<PerfilComercio, ErrorMostrador> {
+    let tema_validado = match tema {
+        None => None,
+        Some(t) => Some(validar_tema(t)?),
+    };
+    let paleta_validada = match paleta {
+        None => None,
+        Some(p) => Some(validar_paleta(p)?),
+    };
+
+    let parche = match preferencias {
+        None => None,
+        Some(val) => {
+            let bytes = serde_json::to_vec(val)?.len();
+            if bytes > MAX_PREFERENCIAS_JSON_BYTES {
+                return Err(ErrorMostrador::Validacion(
+                    "Las preferencias de interfaz superan el límite de 64 KiB.".to_string(),
+                ));
+            }
+            let Some(map) = val.as_object() else {
+                return Err(ErrorMostrador::Validacion(
+                    "Las preferencias de interfaz deben ser un objeto JSON.".to_string(),
+                ));
+            };
+            validar_enums_preferencias(map)?;
+            Some(map)
+        }
+    };
+
+    let actual = leer_preferencias_usuario_raw(conn, actor.usuario_id)?;
+    let mut doc: serde_json::Map<String, serde_json::Value> =
+        match serde_json::from_str::<serde_json::Value>(actual.trim()) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+
+    if let Some(entradas) = parche {
+        fusionar_json_profundo(&mut doc, entradas);
+    }
+    if let Some(t) = tema_validado {
+        doc.insert("tema".to_string(), serde_json::Value::String(t.to_string()));
+    }
+    if let Some(p) = paleta_validada {
+        doc.insert(
+            "paleta".to_string(),
+            serde_json::Value::String(p.to_string()),
+        );
+    }
+
+    let doc_serializado = serde_json::Value::Object(doc.clone()).to_string();
+    if doc_serializado.len() > MAX_PREFERENCIAS_JSON_BYTES {
+        return Err(ErrorMostrador::Validacion(
+            "Las preferencias acumuladas superan el límite de 64 KiB.".to_string(),
+        ));
+    }
+
+    let ahora = ahora_local_iso();
+    let tema_perfil_actual: String =
+        conn.query_row("SELECT tema FROM perfil_comercio WHERE id = 1", [], |r| {
+            r.get(0)
+        })?;
+    let tema_final = tema_validado
+        .or_else(|| {
+            doc.get("tema")
+                .and_then(|v| v.as_str())
+                .and_then(|s| validar_tema(s).ok())
+        })
+        .unwrap_or(tema_perfil_actual.as_str());
+    let paleta_audit = paleta_validada.unwrap_or("sin cambios");
+
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO usuario_preferencias (usuario_id, preferencias_json, actualizado_en)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(usuario_id) DO UPDATE SET
+            preferencias_json = excluded.preferencias_json,
+            actualizado_en = excluded.actualizado_en",
+        params![actor.usuario_id, doc_serializado, ahora],
+    )?;
+    if !actor.seguridad_activa {
+        tx.execute(
+            "UPDATE perfil_comercio
+                SET tema = ?1,
+                    preferencias_json = ?2,
+                    tema_guardado_en = ?3,
+                    actualizado_en = ?3
+              WHERE id = 1",
+            params![tema_final, doc_serializado, ahora],
+        )?;
+    }
+    seguridad::registrar_auditoria(
+        &tx,
+        Some(actor),
+        "preferencias_ui_actualizar",
+        "usuario_preferencias",
+        Some(actor.usuario_id),
+        &format!("Preferencias de interfaz guardadas (tema={tema_final}, paleta={paleta_audit})"),
+    )?;
+    tx.commit()?;
+    obtener_perfil_para_actor(conn, actor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::BaseDatos;
+
+    #[test]
+    fn preferencias_ui_fusiona_sin_perder_claves_y_valida_entradas() -> Result<(), ErrorMostrador> {
+        let bd = BaseDatos::en_memoria()?;
+        let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
+        bd.con_conexion(|conn| {
+            conn.execute(
+                "UPDATE perfil_comercio SET preferencias_json = ?1 WHERE id = 1",
+                [r#"{"densidad":"compacta","atajos":true}"#],
+            )?;
+            let parche = serde_json::json!({"paleta": "lino", "tabs": {"ventas": "todo"}});
+            let perfil = guardar_preferencias_ui(
+                conn,
+                &actor,
+                Some("obsidiana"),
+                Some("lino"),
+                Some(&parche),
+            )?;
+            let doc: serde_json::Value = serde_json::from_str(&perfil.preferencias_json)
+                .map_err(|e| ErrorMostrador::Validacion(e.to_string()))?;
+            assert_eq!(perfil.tema, "obsidiana");
+            assert_eq!(doc["tema"], "obsidiana");
+            assert_eq!(doc["paleta"], "lino");
+            assert_eq!(doc["densidad"], "compacta");
+            assert_eq!(doc["atajos"], true);
+            assert_eq!(doc["tabs"]["ventas"], "todo");
+            assert!(guardar_preferencias_ui(conn, &actor, Some("invalido"), None, None).is_err());
+            assert!(guardar_preferencias_ui(conn, &actor, None, Some("invalida"), None).is_err());
+            assert!(guardar_preferencias_ui(
+                conn,
+                &actor,
+                None,
+                None,
+                Some(&serde_json::json!([1]))
+            )
+            .is_err());
+            let guardado_en: Option<String> = conn.query_row(
+                "SELECT tema_guardado_en FROM perfil_comercio WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(guardado_en.is_some());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn preferencias_ui_aisladas_por_usuario_deep_merge_y_tope_64kib() -> Result<(), ErrorMostrador>
+    {
+        let bd = BaseDatos::en_memoria()?;
+        bd.con_conexion(|conn| {
+            let cajero_rol: i64 =
+                conn.query_row("SELECT id FROM roles WHERE codigo = 'cajero'", [], |r| {
+                    r.get(0)
+                })?;
+            conn.execute(
+                "INSERT INTO usuarios (nombre, rol_id, pin_hash, activo, creado_en)
+                 VALUES ('CajeroPrefs', ?1, '', 1, '2026-12-28 00:00:00')",
+                [cajero_rol],
+            )?;
+            let cajero_id = conn.last_insert_rowid();
+            let admin = ContextoSesion {
+                usuario_id: 1,
+                usuario_nombre: "Admin".to_string(),
+                rol_codigo: "admin".to_string(),
+                rol_nombre: "Administrador".to_string(),
+                permisos: vec!["config.manage".to_string()],
+                seguridad_activa: true,
+            };
+            let cajero = ContextoSesion {
+                usuario_id: cajero_id,
+                usuario_nombre: "CajeroPrefs".to_string(),
+                rol_codigo: "cajero".to_string(),
+                rol_nombre: "Cajero".to_string(),
+                permisos: vec!["pos.sell".to_string()],
+                seguridad_activa: true,
+            };
+
+            // Deep-merge preserva sub-claves hermanas dentro de `tabs`.
+            let _ = guardar_preferencias_ui(
+                conn,
+                &cajero,
+                Some("obsidiana"),
+                Some("argenpos"),
+                Some(&serde_json::json!({
+                    "densidad": "compacta",
+                    "toast_posicion": "bottom-left",
+                    "tabs": { "ventas": "todo" }
+                })),
+            )?;
+            let tras_segundo = guardar_preferencias_ui(
+                conn,
+                &cajero,
+                None,
+                None,
+                Some(&serde_json::json!({
+                    "tabs": { "productos": "activos" }
+                })),
+            )?;
+            let doc_c: serde_json::Value = serde_json::from_str(&tras_segundo.preferencias_json)?;
+            assert_eq!(tras_segundo.tema, "obsidiana");
+            assert_eq!(doc_c["tabs"]["ventas"], "todo");
+            assert_eq!(doc_c["tabs"]["productos"], "activos");
+            assert_eq!(doc_c["toast_posicion"], "bottom-left");
+
+            // El admin conserva su tema global intacto.
+            let perfil_admin = obtener_perfil_para_actor(conn, &admin)?;
+            assert_eq!(perfil_admin.tema, "papel");
+            let doc_a: serde_json::Value = serde_json::from_str(&perfil_admin.preferencias_json)?;
+            assert_ne!(doc_a["paleta"], "argenpos");
+
+            // Rechaza enums inválidos y payload > 64 KiB.
+            assert!(guardar_preferencias_ui(
+                conn,
+                &cajero,
+                None,
+                None,
+                Some(&serde_json::json!({ "densidad": "enorme" }))
+            )
+            .is_err());
+            assert!(guardar_preferencias_ui(
+                conn,
+                &cajero,
+                None,
+                None,
+                Some(&serde_json::json!({ "toast_posicion": "centro-absurdo" }))
+            )
+            .is_err());
+            let gigante = "x".repeat(MAX_PREFERENCIAS_JSON_BYTES + 100);
+            assert!(guardar_preferencias_ui(
+                conn,
+                &cajero,
+                None,
+                None,
+                Some(&serde_json::json!({ "extra": gigante }))
+            )
+            .is_err());
+            Ok(())
+        })
+    }
 }

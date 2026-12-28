@@ -10,7 +10,14 @@ import {
   type DatosComprobante,
 } from "../comprobantes/ComprobanteImprimible";
 import { parsearEnteroNoNegativo } from "../../lib/dinero";
-import type { AnchoTicketPerfil, PerfilComercio, TemaPreferencia } from "../../lib/perfil";
+import type {
+  AnchoTicketPerfil,
+  DensidadUi,
+  PaletaPreferida,
+  PerfilComercio,
+  TemaPreferencia,
+  ToastPosicionUi,
+} from "../../lib/perfil";
 import { formatearCuitEnVivo } from "../../lib/validacion";
 
 const OPCIONES_REDONDEO = [
@@ -32,7 +39,13 @@ export function TabComercioTicket({
   skuPreview,
   puedeConfig,
   procesando,
+  paleta,
+  densidad,
+  toastPosicion,
   onCambiarTema,
+  onCambiarPaleta,
+  onCambiarDensidad,
+  onCambiarToastPosicion,
   onGuardar,
 }: {
   form: PerfilComercio;
@@ -44,7 +57,13 @@ export function TabComercioTicket({
   skuPreview: string;
   puedeConfig: boolean;
   procesando: boolean;
+  paleta: PaletaPreferida;
+  densidad: DensidadUi;
+  toastPosicion: ToastPosicionUi;
   onCambiarTema: (tema: TemaPreferencia) => void;
+  onCambiarPaleta: (paleta: PaletaPreferida) => void;
+  onCambiarDensidad: (densidad: DensidadUi) => void;
+  onCambiarToastPosicion: (pos: ToastPosicionUi) => void;
   onGuardar: (ev: FormEvent) => void;
 }) {
   const comprobanteDemo: DatosComprobante = {
@@ -207,7 +226,6 @@ export function TabComercioTicket({
             <select
               id="cfg-tema"
               value={form.tema}
-              disabled={!puedeConfig}
               onChange={(e) => {
                 const next = e.target.value as TemaPreferencia;
                 setForm((p) => ({ ...p, tema: next }));
@@ -217,6 +235,44 @@ export function TabComercioTicket({
               <option value="papel">Papel (claro)</option>
               <option value="obsidiana">Obsidiana (oscuro)</option>
               <option value="sistema">Según sistema operativo</option>
+            </select>
+          </div>
+          <div className="campo">
+            <label htmlFor="cfg-paleta">Paleta visual</label>
+            <select
+              id="cfg-paleta"
+              value={paleta}
+              onChange={(e) => onCambiarPaleta(e.target.value as PaletaPreferida)}
+            >
+              <option value="ninguna">Cobalto predeterminada</option>
+              <option value="lino">Lino</option>
+              <option value="argenpos">ArgenPOS</option>
+            </select>
+          </div>
+          <div className="campo">
+            <label htmlFor="cfg-densidad">Densidad de interfaz</label>
+            <select
+              id="cfg-densidad"
+              value={densidad}
+              onChange={(e) => onCambiarDensidad(e.target.value as DensidadUi)}
+            >
+              <option value="comoda">Cómoda</option>
+              <option value="compacta">Compacta</option>
+            </select>
+          </div>
+          <div className="campo">
+            <label htmlFor="cfg-toast-pos">Posición de avisos</label>
+            <select
+              id="cfg-toast-pos"
+              value={toastPosicion}
+              onChange={(e) => onCambiarToastPosicion(e.target.value as ToastPosicionUi)}
+            >
+              <option value="top-left">Arriba a la izquierda</option>
+              <option value="top-center">Arriba al centro</option>
+              <option value="top-right">Arriba a la derecha</option>
+              <option value="bottom-left">Abajo a la izquierda</option>
+              <option value="bottom-center">Abajo al centro</option>
+              <option value="bottom-right">Abajo a la derecha</option>
             </select>
           </div>
           <div className="campo">

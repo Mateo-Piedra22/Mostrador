@@ -216,7 +216,7 @@ describe("Core transaccional (Fase 2)", () => {
       {
         obtener_perfil_comercio: () => ({ ...PERFIL_PREVIEW_DEFAULT, mod_listas_precios: true }),
         obtener_estado_sistema: () => ({
-          version: "0.6.0",
+          version: "0.7.0",
           perfil_rubro: "general",
           modulos: { ...MODULOS_DEFAULT, mod_listas_precios: true },
         }),
@@ -561,8 +561,16 @@ describe("Core transaccional (Fase 2)", () => {
       fireEvent.click(await screen.findByRole("button", { name: /Generar cobro/i }));
       await screen.findByRole("dialog", { name: /Cobro con Mercado Pago QR/i });
 
+      // Asegura que el efecto de polling haya registrado setInterval antes de avanzar el reloj.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3100);
+      });
+      await waitFor(() => {
+        expect(ctrl.llamadasDe("consultar_estado_cobro_digital").length).toBeGreaterThanOrEqual(1);
       });
       await waitFor(() =>
         expect(screen.queryByRole("dialog", { name: /Cobro con Mercado Pago QR/i })).not.toBeInTheDocument(),
@@ -668,6 +676,26 @@ describe("Core transaccional (Fase 2)", () => {
     render(<PanelCaja />);
     expect(await screen.findByRole("heading", { name: /Caja y Arqueo/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Abrir turno de caja/i })).toBeInTheDocument();
+  });
+
+  it("muestra F9 en .pos-shortcuts y da feedback en F10/F6/F9 vacíos con preventDefault", async () => {
+    render(<PanelPos />);
+    await screen.findByLabelText(/Buscar producto/i);
+
+    const shortcuts = document.querySelector(".pos-shortcuts");
+    expect(shortcuts).toHaveTextContent("F9");
+
+    const evF10 = new KeyboardEvent("keydown", { key: "F10", bubbles: true, cancelable: true });
+    window.dispatchEvent(evF10);
+    expect(evF10.defaultPrevented).toBe(true);
+
+    const evF6 = new KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true });
+    window.dispatchEvent(evF6);
+    expect(evF6.defaultPrevented).toBe(true);
+
+    const evF9 = new KeyboardEvent("keydown", { key: "F9", bubbles: true, cancelable: true });
+    window.dispatchEvent(evF9);
+    expect(evF9.defaultPrevented).toBe(true);
   });
 
   it("renderiza Clientes y Presupuestos", async () => {

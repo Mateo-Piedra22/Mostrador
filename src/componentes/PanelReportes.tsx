@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { BarChart3, FileSpreadsheet, Printer } from "lucide-react";
 import { SeccionRespaldos } from "./compartidos/SeccionRespaldos";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { DateRangePicker } from "./ui/DateRangePicker";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
@@ -81,46 +82,13 @@ export function PanelReportes() {
       </div>
 
       {mensaje && (
-        <div className={`alerta ${mensaje.tipo}`} role={mensaje.tipo === "err" ? "alert" : "status"}>
-          <span>{mensaje.texto}</span>
-        </div>
+        <AvisoEnLinea tono={mensaje.tipo} descartable onDescartar={() => setMensaje(null)}>
+          {mensaje.texto}
+        </AvisoEnLinea>
       )}
 
-      <section className="card no-print form-stack">
-        <DateRangePicker
-          desde={desde}
-          hasta={hasta}
-          onChange={(d, h) => {
-            setDesde(d);
-            setHasta(h);
-          }}
-        />
-
-        <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
-          <button type="button" className="btn btn-primario" onClick={() => void cargar()}>
-            <BarChart3 size={15} aria-hidden="true" /> Actualizar reporte
-          </button>
-          <div className="acciones-fila">
-            <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("ventas")}>
-              <FileSpreadsheet size={14} aria-hidden="true" /> CSV Ventas
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("stock")}>
-              <FileSpreadsheet size={14} aria-hidden="true" /> CSV Stock
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("pnl")}>
-              <FileSpreadsheet size={14} aria-hidden="true" /> CSV Resultados
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => imprimirConModo("reporte-a4")}
-            >
-              <Printer size={14} aria-hidden="true" /> Imprimir A4
-            </button>
-          </div>
-        </div>
-      </section>
-
+      <div className="panel-dos-columnas solo-wide">
+      <div className="form-stack">
       {reporte && (
         <>
           <section className="metric-grid" aria-label="Indicadores de estado de resultados">
@@ -164,9 +132,8 @@ export function PanelReportes() {
             </div>
           </section>
 
-          <div className="modulos-grid">
-            <section className="card form-stack">
-              <h2>Desglose por medio de pago</h2>
+          <section className="card form-stack">
+            <h2>Desglose por medio de pago</h2>
               {reporte.medios_pago.length > 0 && (
                 <div
                   className="barras-reporte-lista"
@@ -225,30 +192,7 @@ export function PanelReportes() {
                   </tbody>
                 </table>
               </div>
-            </section>
-
-            <section className="card form-stack">
-              <h2>Valorización de inventario</h2>
-              <p>
-                A costo:{" "}
-                <strong className="mono">
-                  {formatearCentavosEs(reporte.inventario_costo_centavos)}
-                </strong>
-              </p>
-              <p>
-                A precio de venta:{" "}
-                <strong className="mono">
-                  {formatearCentavosEs(reporte.inventario_venta_centavos)}
-                </strong>
-              </p>
-              <p className="texto-suave">
-                Alertas stock bajo: {formatearEnteroEs(reporte.alertas_stock.length)}
-                {lotesActivos || reporte.alertas_vencimiento.length > 0
-                  ? ` · Lotes por vencer (30 d.): ${formatearEnteroEs(reporte.alertas_vencimiento.length)}`
-                  : ""}
-              </p>
-            </section>
-          </div>
+          </section>
 
           {reporte.alertas_stock.length > 0 && (
             <section className="card">
@@ -353,6 +297,69 @@ export function PanelReportes() {
           </section>
         </>
       )}
+      </div>
+
+      <div className="form-stack no-print">
+        <section className="card no-print form-stack">
+          <h2>Período y exportación</h2>
+          <DateRangePicker
+            desde={desde}
+            hasta={hasta}
+            onChange={(d, h) => {
+              setDesde(d);
+              setHasta(h);
+            }}
+          />
+          <div className="form-stack">
+            <button type="button" className="btn btn-primario" onClick={() => void cargar()}>
+              <BarChart3 size={15} aria-hidden="true" /> Actualizar reporte
+            </button>
+            <div className="acciones-fila">
+              <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("ventas")}>
+                <FileSpreadsheet size={14} aria-hidden="true" /> CSV Ventas
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("stock")}>
+                <FileSpreadsheet size={14} aria-hidden="true" /> CSV Stock
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("pnl")}>
+                <FileSpreadsheet size={14} aria-hidden="true" /> CSV Resultados
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => imprimirConModo("reporte-a4")}
+              >
+                <Printer size={14} aria-hidden="true" /> Imprimir A4
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {reporte && (
+          <section className="card form-stack">
+            <h2>Valorización de inventario</h2>
+            <p>
+              A costo:{" "}
+              <strong className="mono">
+                {formatearCentavosEs(reporte.inventario_costo_centavos)}
+              </strong>
+            </p>
+            <p>
+              A precio de venta:{" "}
+              <strong className="mono">
+                {formatearCentavosEs(reporte.inventario_venta_centavos)}
+              </strong>
+            </p>
+            <p className="texto-suave">
+              Alertas stock bajo: {formatearEnteroEs(reporte.alertas_stock.length)}
+              {lotesActivos || reporte.alertas_vencimiento.length > 0
+                ? ` · Lotes por vencer (30 d.): ${formatearEnteroEs(reporte.alertas_vencimiento.length)}`
+                : ""}
+            </p>
+          </section>
+        )}
+      </div>
+      </div>
 
       <SeccionRespaldos puedeBackup={puedeBackup} ocultarEnImpresion />
     </div>

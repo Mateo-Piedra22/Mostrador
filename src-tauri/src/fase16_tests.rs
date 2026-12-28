@@ -535,6 +535,7 @@ fn bed011_012_013_caja_lotes_series_y_pnl() -> Result<(), ErrorMostrador> {
                 clave_sesion_carrito: String::new(),
                 token_autorizacion: None,
                 lista_precio_id: None,
+                idempotency_key: None,
             },
         )?;
         let lote_tras_venta: i64 = conn.query_row(
@@ -559,6 +560,7 @@ fn bed011_012_013_caja_lotes_series_y_pnl() -> Result<(), ErrorMostrador> {
                 items: vec![EntradaItemDevolucion {
                     venta_item_id: venta.items[0].id,
                     cantidad_milli: 1_000,
+                    series: Vec::new(),
                 }],
                 medio_pago_codigo: "efectivo".to_string(),
                 repone_stock: false,
@@ -605,6 +607,7 @@ fn bed011_012_013_caja_lotes_series_y_pnl() -> Result<(), ErrorMostrador> {
                 clave_sesion_carrito: String::new(),
                 token_autorizacion: None,
                 lista_precio_id: None,
+                idempotency_key: None,
             },
         )?;
         ventas::anular_venta(conn, &actor, v2.id, "Error de cobro")?;

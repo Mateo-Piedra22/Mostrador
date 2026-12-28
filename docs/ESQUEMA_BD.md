@@ -2,13 +2,13 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Tablas totales**: 55
-- **Columnas totales (incluye `ALTER TABLE`)**: 521
-- **Constraints de tabla / FTS5**: 63
-- **Claves foráneas declaradas**: 60 (**0 sin índice líder**)
-- **Índices explícitos**: 68 (0 `UNIQUE`)
+- **Tablas totales**: 59
+- **Columnas totales (incluye `ALTER TABLE`)**: 545
+- **Constraints de tabla / FTS5**: 66
+- **Claves foráneas declaradas**: 64 (**0 sin índice líder**)
+- **Índices explícitos**: 78 (1 `UNIQUE`)
 - **Triggers**: 3
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`, `009_escaner_movil.sql`, `010_indices_y_integridad.sql`
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`, `009_escaner_movil.sql`, `010_indices_y_integridad.sql`, `011_integridad_idempotencia.sql`, `012_preferencias_ui.sql`, `013_integridad_operativa.sql`, `014_alertas_descartadas.sql`, `015_usuario_preferencias.sql`, `016_snapshot_y_fks.sql`
 
 ## Tablas
 
@@ -18,7 +18,7 @@
 
 ### `perfil_comercio`
 - Origen: `001_esquema_inicial.sql`
-- Columnas (44): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `nombre_comercio` (TEXT) — `NOT NULL DEFAULT 'Mostrador'`; `subtitulo` (TEXT) — `NOT NULL DEFAULT 'ArgenPOS Lite'`; `rubro_activo` (TEXT) — `NOT NULL DEFAULT 'general'`; `cuit` (TEXT) — `NOT NULL DEFAULT ''`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'monotributo'`; `direccion` (TEXT) — `NOT NULL DEFAULT ''`; `telefono` (TEXT) — `NOT NULL DEFAULT ''`; `contacto` (TEXT) — `NOT NULL DEFAULT ''`; `encabezado_ticket` (TEXT) — `NOT NULL DEFAULT 'Comprobante interno no fiscal'`; `pie_ticket` (TEXT) — `NOT NULL DEFAULT 'Gracias por su compra'`; `ancho_ticket` (TEXT) — `NOT NULL DEFAULT '80mm'`; `moneda_simbolo` (TEXT) — `NOT NULL DEFAULT '$'`; `tema` (TEXT) — `NOT NULL DEFAULT 'papel'`; `mod_variantes` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_balanzas_ean13` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_lotes_vencimientos` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_series_garantia` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_listas_precios` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_combos_promos` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_cuentas_corrientes` (INTEGER) — `NOT NULL DEFAULT 1`; `mod_arca_fiscal` (INTEGER) — `NOT NULL DEFAULT 0`; `actualizado_en` (TEXT) — `NOT NULL`; `razon_social` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `ingresos_brutos` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `inicio_actividades` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `email` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `politica_cambio` (TEXT) — `NOT NULL DEFAULT 'Cambios dentro de los 30 días presentando este comprobante.'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_modo` (TEXT) — `NOT NULL DEFAULT 'secuencial'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_prefijo` (TEXT) — `NOT NULL DEFAULT 'PROD'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_separador` (TEXT) — `NOT NULL DEFAULT '-'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_ancho` (INTEGER) — `NOT NULL DEFAULT 4` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_plantilla` (TEXT) — `NOT NULL DEFAULT '{CAT:3}-{NOM:3}-{NUM}'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `sku_inmutable_impreso` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `sku_secuencia` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `redondeo_comercial_centavos` (INTEGER) — `NOT NULL DEFAULT 1000` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `impresion_automatica` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `abrir_cajon_efectivo` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `copias_ticket` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `copias_a4` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `alerta_suba_costo_bps` (INTEGER) — `NOT NULL DEFAULT 1500` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `codepage_escpos` (INTEGER) — `NOT NULL DEFAULT 19` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `preferencias_json` (TEXT) — `NOT NULL DEFAULT '{}'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `onboarding_completado` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `007_perfil_imagenes_sku_series.sql`)*
+- Columnas (45): `id` (INTEGER) — `PRIMARY KEY CHECK (id = 1)`; `nombre_comercio` (TEXT) — `NOT NULL DEFAULT 'Mostrador'`; `subtitulo` (TEXT) — `NOT NULL DEFAULT 'ArgenPOS Lite'`; `rubro_activo` (TEXT) — `NOT NULL DEFAULT 'general'`; `cuit` (TEXT) — `NOT NULL DEFAULT ''`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'monotributo'`; `direccion` (TEXT) — `NOT NULL DEFAULT ''`; `telefono` (TEXT) — `NOT NULL DEFAULT ''`; `contacto` (TEXT) — `NOT NULL DEFAULT ''`; `encabezado_ticket` (TEXT) — `NOT NULL DEFAULT 'Comprobante interno no fiscal'`; `pie_ticket` (TEXT) — `NOT NULL DEFAULT 'Gracias por su compra'`; `ancho_ticket` (TEXT) — `NOT NULL DEFAULT '80mm'`; `moneda_simbolo` (TEXT) — `NOT NULL DEFAULT '$'`; `tema` (TEXT) — `NOT NULL DEFAULT 'papel'`; `mod_variantes` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_balanzas_ean13` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_lotes_vencimientos` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_series_garantia` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_listas_precios` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_combos_promos` (INTEGER) — `NOT NULL DEFAULT 0`; `mod_cuentas_corrientes` (INTEGER) — `NOT NULL DEFAULT 1`; `mod_arca_fiscal` (INTEGER) — `NOT NULL DEFAULT 0`; `actualizado_en` (TEXT) — `NOT NULL`; `razon_social` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `ingresos_brutos` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `inicio_actividades` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `email` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `politica_cambio` (TEXT) — `NOT NULL DEFAULT 'Cambios dentro de los 30 días presentando este comprobante.'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_modo` (TEXT) — `NOT NULL DEFAULT 'secuencial'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_prefijo` (TEXT) — `NOT NULL DEFAULT 'PROD'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_separador` (TEXT) — `NOT NULL DEFAULT '-'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_ancho` (INTEGER) — `NOT NULL DEFAULT 4` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `formato_sku_plantilla` (TEXT) — `NOT NULL DEFAULT '{CAT:3}-{NOM:3}-{NUM}'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `sku_inmutable_impreso` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `sku_secuencia` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `redondeo_comercial_centavos` (INTEGER) — `NOT NULL DEFAULT 1000` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `impresion_automatica` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `abrir_cajon_efectivo` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `copias_ticket` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `copias_a4` (INTEGER) — `NOT NULL DEFAULT 1` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `alerta_suba_costo_bps` (INTEGER) — `NOT NULL DEFAULT 1500` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `codepage_escpos` (INTEGER) — `NOT NULL DEFAULT 19` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `preferencias_json` (TEXT) — `NOT NULL DEFAULT '{}'` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `onboarding_completado` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `tema_guardado_en` (TEXT) *(agregada en `migraciones.rs`)*
 
 ### `configuracion`
 - Origen: `001_esquema_inicial.sql`
@@ -119,11 +119,6 @@
 - Columnas (14): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL`; `documento` (TEXT) — `NOT NULL DEFAULT ''`; `condicion_iva` (TEXT) — `NOT NULL DEFAULT 'consumidor_final'`; `telefono` (TEXT) — `NOT NULL DEFAULT ''`; `email` (TEXT) — `NOT NULL DEFAULT ''`; `direccion` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `lista_precio_id` (INTEGER); `descuento_bps` (INTEGER) — `NOT NULL DEFAULT 0`; `saldo_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `limite_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `activo` (INTEGER) — `NOT NULL DEFAULT 1`; `anonimizado` (INTEGER) — `NOT NULL DEFAULT 0` *(agregada en `006_integridad_y_ley25326.sql`)*
 - Constraints: `FOREIGN KEY (lista_precio_id) REFERENCES listas_precios(id) ON DELETE SET NULL`
 
-### `cliente_movimientos`
-- Origen: `001_esquema_inicial.sql`
-- Columnas (8): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `cliente_id` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `referencia_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL`; `medio_pago_codigo` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
-- Constraints: `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE CASCADE`
-
 ### `cajas`
 - Origen: `001_esquema_inicial.sql`
 - Columnas (4): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `nombre` (TEXT) — `NOT NULL UNIQUE`; `punto_venta_arca` (INTEGER) — `NOT NULL DEFAULT 1`; `activa` (INTEGER) — `NOT NULL DEFAULT 1`
@@ -145,7 +140,7 @@
 
 ### `venta_items`
 - Origen: `001_esquema_inicial.sql`
-- Columnas (14): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `variante` (TEXT) — `NOT NULL DEFAULT ''`; `unidad` (TEXT) — `NOT NULL DEFAULT 'u.'`; `cantidad_milli` (INTEGER) — `NOT NULL`; `precio_unit_centavos` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `alicuota_iva_bps` (INTEGER) — `NOT NULL DEFAULT 2100`; `total_linea_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `variante_id` (INTEGER) — `REFERENCES producto_variantes(id) ON DELETE SET NULL` *(agregada en `006_integridad_y_ley25326.sql`)*
+- Columnas (15): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `variante` (TEXT) — `NOT NULL DEFAULT ''`; `unidad` (TEXT) — `NOT NULL DEFAULT 'u.'`; `cantidad_milli` (INTEGER) — `NOT NULL`; `precio_unit_centavos` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `alicuota_iva_bps` (INTEGER) — `NOT NULL DEFAULT 2100`; `total_linea_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `variante_id` (INTEGER) — `REFERENCES producto_variantes(id) ON DELETE SET NULL` *(agregada en `006_integridad_y_ley25326.sql`)*; `componentes_snapshot_json` (TEXT) *(agregada en `016_snapshot_y_fks.sql`)*
 - Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
 ### `venta_pagos`
@@ -199,7 +194,7 @@
 
 ### `cola_arca`
 - Origen: `001_esquema_inicial.sql`
-- Columnas (23): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER); `devolucion_id` (INTEGER); `tipo_comprobante` (INTEGER) — `NOT NULL`; `punto_venta` (INTEGER) — `NOT NULL`; `numero_comprobante` (INTEGER); `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente'`; `cae` (TEXT) — `NOT NULL DEFAULT ''`; `cae_vencimiento` (TEXT) — `NOT NULL DEFAULT ''`; `qr_payload` (TEXT) — `NOT NULL DEFAULT ''`; `payload_json` (TEXT) — `NOT NULL`; `error_ultimo` (TEXT) — `NOT NULL DEFAULT ''`; `intentos` (INTEGER) — `NOT NULL DEFAULT 0`; `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`; `proximo_reintento_en` (TEXT) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `condicion_iva_receptor_id` (INTEGER) — `NOT NULL DEFAULT 5` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `doc_tipo` (INTEGER) — `NOT NULL DEFAULT 99` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `doc_nro` (TEXT) — `NOT NULL DEFAULT '0'` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_tipo` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_pto_vta` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_nro` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `observaciones_json` (TEXT) — `NOT NULL DEFAULT '[]'` *(agregada en `008_arca_y_mercadopago_real.sql`)*
+- Columnas (25): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER); `devolucion_id` (INTEGER); `tipo_comprobante` (INTEGER) — `NOT NULL`; `punto_venta` (INTEGER) — `NOT NULL`; `numero_comprobante` (INTEGER); `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente'`; `cae` (TEXT) — `NOT NULL DEFAULT ''`; `cae_vencimiento` (TEXT) — `NOT NULL DEFAULT ''`; `qr_payload` (TEXT) — `NOT NULL DEFAULT ''`; `payload_json` (TEXT) — `NOT NULL`; `error_ultimo` (TEXT) — `NOT NULL DEFAULT ''`; `intentos` (INTEGER) — `NOT NULL DEFAULT 0`; `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`; `proximo_reintento_en` (TEXT) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `condicion_iva_receptor_id` (INTEGER) — `NOT NULL DEFAULT 5` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `doc_tipo` (INTEGER) — `NOT NULL DEFAULT 99` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `doc_nro` (TEXT) — `NOT NULL DEFAULT '0'` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_tipo` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_pto_vta` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `cbte_asoc_nro` (INTEGER) *(agregada en `008_arca_y_mercadopago_real.sql`)*; `observaciones_json` (TEXT) — `NOT NULL DEFAULT '[]'` *(agregada en `008_arca_y_mercadopago_real.sql`)*; `proceso_id` (TEXT) *(agregada en `011_integridad_idempotencia.sql`)*; `lease_expira_en` (TEXT) *(agregada en `011_integridad_idempotencia.sql`)*
 - Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL`; `FOREIGN KEY (devolucion_id) REFERENCES devoluciones(id) ON DELETE SET NULL`
 
 ### `auditoria`
@@ -260,10 +255,33 @@
 - Columnas (11): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `idempotency_key` (TEXT) — `NOT NULL UNIQUE`; `codigo` (TEXT) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL DEFAULT ''`; `nombre_producto` (TEXT) — `NOT NULL DEFAULT ''`; `cantidad_milli` (INTEGER) — `NOT NULL CHECK (cantidad_milli > 0)`; `dispositivo_nombre` (TEXT) — `NOT NULL DEFAULT ''`; `estado` (TEXT) — `NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'aplicado', 'descartado'))`; `creado_en` (TEXT) — `NOT NULL`; `actualizado_en` (TEXT) — `NOT NULL`
 - Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
+### `ventas_idempotencia`
+- Origen: `011_integridad_idempotencia.sql`
+- Columnas (5): `clave` (TEXT) — `PRIMARY KEY`; `venta_id` (INTEGER) — `NOT NULL REFERENCES ventas(id) ON DELETE CASCADE`; `usuario_id` (INTEGER) — `REFERENCES usuarios(id) ON DELETE SET NULL`; `payload_hash` (TEXT) — `NOT NULL DEFAULT ''`; `creado_en` (TEXT) — `NOT NULL`
+
+### `registro_errores`
+- Origen: `013_integridad_operativa.sql`
+- Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `origen` (TEXT) — `NOT NULL`; `codigo` (TEXT) — `NOT NULL DEFAULT ''`; `mensaje` (TEXT) — `NOT NULL`; `contexto` (TEXT) — `NOT NULL DEFAULT ''`; `creado_en` (TEXT) — `NOT NULL`
+
+### `alertas_descartadas`
+- Origen: `014_alertas_descartadas.sql`
+- Columnas (6): `id` (TEXT) — `NOT NULL`; `clave_entidad` (TEXT) — `NOT NULL DEFAULT ''`; `descartada_en` (TEXT) — `NOT NULL`; `descartada_por` (INTEGER); `reaparecer_en` (TEXT); `motivo` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `PRIMARY KEY (id, clave_entidad)`; `FOREIGN KEY (descartada_por) REFERENCES usuarios(id) ON DELETE SET NULL`
+
+### `usuario_preferencias`
+- Origen: `015_usuario_preferencias.sql`
+- Columnas (3): `usuario_id` (INTEGER) — `PRIMARY KEY`; `preferencias_json` (TEXT) — `NOT NULL DEFAULT '{}'`; `actualizado_en` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE`
+
 ### `venta_item_lotes`
-- Origen: `010_indices_y_integridad.sql`
+- Origen: `016_snapshot_y_fks.sql`
 - Columnas (5): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER) — `NOT NULL`; `lote_id` (INTEGER) — `NOT NULL`; `cantidad_milli` (INTEGER) — `NOT NULL CHECK (cantidad_milli > 0)`
-- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (lote_id) REFERENCES producto_lotes(id) ON DELETE CASCADE`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE RESTRICT`; `FOREIGN KEY (lote_id) REFERENCES producto_lotes(id) ON DELETE RESTRICT`
+
+### `cliente_movimientos`
+- Origen: `016_snapshot_y_fks.sql`
+- Columnas (8): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `cliente_id` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `referencia_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL`; `medio_pago_codigo` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE RESTRICT`
 
 ## Índices
 
@@ -282,7 +300,7 @@
 | `idx_devoluciones_turno` | INDEX | `devoluciones` | `turno_id` | `001_esquema_inicial.sql` |
 | `idx_mov_caja_turno` | INDEX | `movimientos_caja` | `turno_id` | `001_esquema_inicial.sql` |
 | `idx_mov_stock_producto` | INDEX | `movimientos_stock` | `producto_id, fecha` | `001_esquema_inicial.sql` |
-| `idx_cliente_mov_cliente` | INDEX | `cliente_movimientos` | `cliente_id, fecha` | `001_esquema_inicial.sql` |
+| `idx_cliente_mov_cliente` | INDEX | `cliente_movimientos` | `cliente_id, fecha` | `016_snapshot_y_fks.sql` |
 | `idx_cola_arca_estado` | INDEX | `cola_arca` | `estado` | `001_esquema_inicial.sql` |
 | `idx_auditoria_fecha` | INDEX | `auditoria` | `fecha` | `001_esquema_inicial.sql` |
 | `idx_sesiones_usuario` | INDEX | `sesiones` | `usuario_id, revocada` | `002_seguridad_y_sesiones.sql` |
@@ -334,9 +352,19 @@
 | `idx_producto_series_variante_id` | INDEX | `producto_series` | `variante_id` | `010_indices_y_integridad.sql` |
 | `idx_producto_series_venta_id` | INDEX | `producto_series` | `venta_id` | `010_indices_y_integridad.sql` |
 | `idx_cobros_digitales_venta_id` | INDEX | `cobros_digitales` | `venta_id` | `010_indices_y_integridad.sql` |
-| `idx_venta_item_lotes_venta_id` | INDEX | `venta_item_lotes` | `venta_id` | `010_indices_y_integridad.sql` |
-| `idx_venta_item_lotes_producto_id` | INDEX | `venta_item_lotes` | `producto_id` | `010_indices_y_integridad.sql` |
-| `idx_venta_item_lotes_lote_id` | INDEX | `venta_item_lotes` | `lote_id` | `010_indices_y_integridad.sql` |
+| `idx_venta_item_lotes_venta_id` | INDEX | `venta_item_lotes` | `venta_id` | `016_snapshot_y_fks.sql` |
+| `idx_venta_item_lotes_producto_id` | INDEX | `venta_item_lotes` | `producto_id` | `016_snapshot_y_fks.sql` |
+| `idx_venta_item_lotes_lote_id` | INDEX | `venta_item_lotes` | `lote_id` | `016_snapshot_y_fks.sql` |
+| `idx_ventas_idempotencia_venta_id` | INDEX | `ventas_idempotencia` | `venta_id` | `011_integridad_idempotencia.sql` |
+| `idx_ventas_idempotencia_usuario_id` | INDEX | `ventas_idempotencia` | `usuario_id` | `011_integridad_idempotencia.sql` |
+| `idx_cola_arca_lease` | INDEX | `cola_arca` | `estado, lease_expira_en` | `011_integridad_idempotencia.sql` |
+| `idx_registro_errores_fecha` | INDEX | `registro_errores` | `creado_en` | `013_integridad_operativa.sql` |
+| `uq_turnos_caja_abierto` | UNIQUE | `turnos_caja` | `caja_id` WHERE `abierto = 1` | `013_integridad_operativa.sql` |
+| `idx_sesiones_expira` | INDEX | `sesiones` | `expira_en` | `013_integridad_operativa.sql` |
+| `idx_intentos_login_fecha` | INDEX | `intentos_login` | `fecha` | `013_integridad_operativa.sql` |
+| `idx_alertas_descartadas_vigencia` | INDEX | `alertas_descartadas` | `id, reaparecer_en` | `014_alertas_descartadas.sql` |
+| `idx_alertas_descartadas_por` | INDEX | `alertas_descartadas` | `descartada_por` | `014_alertas_descartadas.sql` |
+| `idx_usuario_preferencias_usuario_id` | INDEX | `usuario_preferencias` | `usuario_id` | `015_usuario_preferencias.sql` |
 
 ## Claves foráneas sin índice líder
 

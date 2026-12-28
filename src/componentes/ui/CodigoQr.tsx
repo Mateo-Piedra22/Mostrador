@@ -7,7 +7,7 @@
  */
 
 import { Copy, Download } from "lucide-react";
-import { toast } from "sonner";
+import { notificar } from "../../lib/avisos";
 
 export interface RectQr {
   x: number;
@@ -53,9 +53,9 @@ export function CodigoQr({
     if (!payload) return;
     try {
       await navigator.clipboard.writeText(payload);
-      toast.success("Código copiado al portapapeles.");
+      notificar({ id: "qr-copiado", tono: "exito", texto: "Código copiado al portapapeles." });
     } catch {
-      toast.error("No se pudo copiar el código.");
+      notificar({ id: "qr-copiar-error", tono: "error", texto: "No se pudo copiar el código." });
     }
   }
 

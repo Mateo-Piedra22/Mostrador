@@ -458,6 +458,7 @@ fn chw016_turno_reporte_z_expone_conteo_pagos_devoluciones_y_cajero() -> Result<
                     clave_sesion_carrito: String::new(),
                     token_autorizacion: None,
                     lista_precio_id: None,
+                    idempotency_key: None,
                 },
             )?;
             if idx == 0 {
@@ -475,6 +476,7 @@ fn chw016_turno_reporte_z_expone_conteo_pagos_devoluciones_y_cajero() -> Result<
                 items: vec![EntradaItemDevolucion {
                     venta_item_id: primera_venta_item_id,
                     cantidad_milli: 1_000,
+                    series: Vec::new(),
                 }],
                 medio_pago_codigo: "efectivo".to_string(),
                 repone_stock: true,

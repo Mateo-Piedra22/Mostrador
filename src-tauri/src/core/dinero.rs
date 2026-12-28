@@ -359,6 +359,34 @@ pub fn formatear_milesimas_es(milesimas: Milesimas) -> String {
     format!("{signo}{entero},{recortado}")
 }
 
+/// División entera con redondeo *half-up* exacto para cualquier denominador distinto de cero.
+///
+/// Usa `resto >= den.div_ceil(2)`, equivalente a `2 * resto >= den`, sin desbordar aunque
+/// `denominador` sea muy grande y con el mismo comportamiento para denominadores pares o impares.
+pub fn div_redondear_half_up_i128(
+    numerador: i128,
+    denominador: i128,
+) -> Result<i128, ErrorMostrador> {
+    if denominador == 0 {
+        return Err(ErrorMostrador::Moneda(
+            "División por cero en cálculo monetario.".to_string(),
+        ));
+    }
+    let negativo = (numerador < 0) ^ (denominador < 0);
+    let num = numerador.unsigned_abs();
+    let den = denominador.unsigned_abs();
+    let cociente = num / den;
+    let resto = num % den;
+    let mag = if resto >= den.div_ceil(2) {
+        cociente.saturating_add(1)
+    } else {
+        cociente
+    };
+    let signed = i128::try_from(mag)
+        .map_err(|_| ErrorMostrador::Moneda("Desbordamiento en redondeo half-up.".to_string()))?;
+    Ok(if negativo { -signed } else { signed })
+}
+
 /// Aplica un porcentaje en basis points con redondeo *half-up* sin desbordamiento.
 pub fn aplicar_bps_half_up(monto: i64, bps: u32) -> Result<i64, ErrorMostrador> {
     let negativo = monto < 0;
@@ -399,20 +427,23 @@ pub fn calcular_iva_incluido(
     let denom = 10_000_i128 + i128::from(tasa_bps.0);
     let negativo = total.0 < 0;
     let num = i128::from(total.0.unsigned_abs()) * i128::from(tasa_bps.0);
-    let res = (num + denom / 2) / denom;
+    // Half-up exacto para cualquier denominador (par o impar): (2*num + denom) / (2*denom).
+    let res = (num * 2 + denom) / (denom * 2);
     let val = i64::try_from(res)
         .map_err(|_| ErrorMostrador::Moneda("Desbordamiento al calcular IVA.".to_string()))?;
     Ok(Centavos(if negativo { -val } else { val }))
 }
 
 /// Redondea un importe al múltiplo comercial de `paso_pesos` más cercano (half-up).
-#[must_use]
-pub fn redondear_comercial(monto: Centavos, paso_pesos: i64) -> Centavos {
+fn redondear_comercial_checked(
+    monto: Centavos,
+    paso_pesos: i64,
+) -> Result<Centavos, ErrorMostrador> {
     if paso_pesos <= 0 {
-        return monto;
+        return Ok(monto);
     }
     let Some(paso) = paso_pesos.checked_mul(100) else {
-        return monto;
+        return Ok(monto);
     };
     let negativo = monto.0 < 0;
     let mag = i128::from(monto.0.unsigned_abs());
@@ -423,8 +454,24 @@ pub fn redondear_comercial(monto: Centavos, paso_pesos: i64) -> Centavos {
     } else {
         mag - resto
     };
-    let val = i64::try_from(redondeado).unwrap_or(MAX_CENTAVOS);
-    Centavos(if negativo { -val } else { val })
+    let val = i64::try_from(redondeado).map_err(|_| {
+        ErrorMostrador::Moneda("El importe supera el máximo representable.".to_string())
+    })?;
+    Ok(Centavos(if negativo { -val } else { val }))
+}
+
+/// Redondea un importe al múltiplo comercial de `paso_pesos` más cercano (half-up).
+/// Si el resultado excede `i64`, satura en `MAX_CENTAVOS` para conservar la firma síncrona.
+#[must_use]
+pub fn redondear_comercial(monto: Centavos, paso_pesos: i64) -> Centavos {
+    match redondear_comercial_checked(monto, paso_pesos) {
+        Ok(redondeado) => redondeado,
+        Err(_) => Centavos(if monto.0 < 0 {
+            -MAX_CENTAVOS
+        } else {
+            MAX_CENTAVOS
+        }),
+    }
 }
 
 /// Calcula precio sugerido desde costo + markup (bps) + redondeo comercial.
@@ -439,12 +486,110 @@ pub fn precio_desde_markup(
         .0
         .checked_add(recargo)
         .ok_or_else(|| ErrorMostrador::Moneda("Desbordamiento al calcular markup.".to_string()))?;
-    let redondeado = redondear_comercial(Centavos(bruto), redondeo_pesos);
+    let redondeado = redondear_comercial_checked(Centavos(bruto), redondeo_pesos)?;
     if bruto > 0 && redondeado.0 == 0 {
         Ok(Centavos(bruto))
     } else {
         Ok(redondeado)
     }
+}
+
+/// Parsea un porcentaje en texto rioplatense (hasta 2 decimales, admite signo opcional)
+/// a puntos base (`"10,5"` → `1050`). Paridad 1:1 con `src/lib/dinero.ts`.
+pub fn parsear_bps_es(entrada: &str, permitir_negativo: bool) -> Result<i64, ErrorMostrador> {
+    let mut texto = entrada.trim().trim_end_matches('%').trim();
+    if texto.is_empty() {
+        return Err(ErrorMostrador::Moneda(
+            "Ingrese un porcentaje válido.".to_string(),
+        ));
+    }
+    let mut negativo = false;
+    if let Some(resto) = texto.strip_prefix('-') {
+        if !permitir_negativo {
+            return Err(ErrorMostrador::Moneda(
+                "El porcentaje no puede ser negativo.".to_string(),
+            ));
+        }
+        negativo = true;
+        texto = resto.trim();
+    } else if let Some(resto) = texto.strip_prefix('+') {
+        texto = resto.trim();
+    }
+    let normalizado = texto.replace(',', ".");
+    if normalizado.is_empty() || normalizado == "." {
+        return Err(ErrorMostrador::Moneda(format!(
+            "Porcentaje inválido: '{entrada}'."
+        )));
+    }
+    let (ent_raw, frac_raw) = if let Some((izq, der)) = normalizado.split_once('.') {
+        if der.contains('.')
+            || der.is_empty()
+            || der.len() > 2
+            || !solo_digitos_ascii(der)
+            || (!izq.is_empty() && !solo_digitos_ascii(izq))
+        {
+            return Err(ErrorMostrador::Moneda(format!(
+                "Porcentaje inválido: '{entrada}'."
+            )));
+        }
+        (izq, der)
+    } else {
+        if !solo_digitos_ascii(&normalizado) {
+            return Err(ErrorMostrador::Moneda(format!(
+                "Porcentaje inválido: '{entrada}'."
+            )));
+        }
+        (normalizado.as_str(), "")
+    };
+    let ent: i64 = if ent_raw.is_empty() {
+        0
+    } else {
+        ent_raw.parse().map_err(|_| {
+            ErrorMostrador::Moneda("El porcentaje supera el máximo permitido.".to_string())
+        })?
+    };
+    if ent > 1_000 {
+        return Err(ErrorMostrador::Moneda(
+            "El porcentaje no puede superar 1000%.".to_string(),
+        ));
+    }
+    let frac: i64 = match frac_raw.len() {
+        0 => 0,
+        1 => {
+            frac_raw
+                .parse::<i64>()
+                .map_err(|_| ErrorMostrador::Moneda(format!("Porcentaje inválido: '{entrada}'.")))?
+                * 10
+        }
+        _ => frac_raw
+            .parse::<i64>()
+            .map_err(|_| ErrorMostrador::Moneda(format!("Porcentaje inválido: '{entrada}'.")))?,
+    };
+    let bps = ent * 100 + frac;
+    Ok(if negativo && bps > 0 { -bps } else { bps })
+}
+
+/// Formatea puntos base en estilo rioplatense (`1050` → `"10,5%"`, `-534` → `"-5,3%"`).
+/// Paridad 1:1 con `src/lib/dinero.ts`.
+#[must_use]
+pub fn formatear_bps_es(bps: i64, decimales: u8) -> String {
+    let negativo = bps < 0;
+    let mag = bps.unsigned_abs();
+    let entero = mag / 100;
+    let resto = mag % 100;
+    let signo = if negativo { "-" } else { "" };
+    if decimales == 0 {
+        let red = (mag.saturating_add(50)) / 100;
+        return format!("{signo}{red}%");
+    }
+    if decimales == 1 {
+        let dec = (resto + 5) / 10;
+        if dec == 10 {
+            return format!("{signo}{},0%", entero.saturating_add(1));
+        }
+        return format!("{signo}{entero},{dec}%");
+    }
+    format!("{signo}{entero},{resto:02}%")
 }
 
 /// Calcula el margen bruto sobre venta en basis points (`(precio - costo) / precio * 10000`).
@@ -456,30 +601,30 @@ pub fn calcular_margen_bps(costo: Centavos, precio: Centavos) -> i64 {
     let diff = i128::from(precio.0) - i128::from(costo.0);
     let num = diff * 10_000;
     let denom = i128::from(precio.0);
+    // Half-up exacto para cualquier denominador (par o impar): (2*num + denom) / (2*denom).
     let bps = if num >= 0 {
-        (num + denom / 2) / denom
+        (num * 2 + denom) / (denom * 2)
     } else {
-        -(((-num) + denom / 2) / denom)
+        -(((-num) * 2 + denom) / (denom * 2))
     };
     i64::try_from(bps).unwrap_or(0)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
+    type TestRes = Result<(), Box<dyn std::error::Error>>;
+
     #[test]
-    fn parsea_centavos_es_casos_validos() {
-        assert_eq!(parsear_centavos_es("$1.234,50").unwrap(), Centavos(123_450));
-        assert_eq!(parsear_centavos_es("US$ 120,5").unwrap(), Centavos(12_050));
-        assert_eq!(parsear_centavos_es("1.234").unwrap(), Centavos(123_400));
-        assert_eq!(parsear_centavos_es("12.5").unwrap(), Centavos(1_250));
-        assert_eq!(
-            parsear_centavos_es("1.234.567").unwrap(),
-            Centavos(123_456_700)
-        );
-        assert_eq!(parsear_centavos_es("0").unwrap(), Centavos(0));
+    fn parsea_centavos_es_casos_validos() -> TestRes {
+        assert_eq!(parsear_centavos_es("$1.234,50")?, Centavos(123_450));
+        assert_eq!(parsear_centavos_es("US$ 120,5")?, Centavos(12_050));
+        assert_eq!(parsear_centavos_es("1.234")?, Centavos(123_400));
+        assert_eq!(parsear_centavos_es("12.5")?, Centavos(1_250));
+        assert_eq!(parsear_centavos_es("1.234.567")?, Centavos(123_456_700));
+        assert_eq!(parsear_centavos_es("0")?, Centavos(0));
+        Ok(())
     }
 
     #[test]
@@ -492,36 +637,35 @@ mod tests {
     }
 
     #[test]
-    fn parsea_milesimas_sin_corrupcion_1000x() {
-        assert_eq!(parsear_milesimas("1.000", false).unwrap(), Milesimas(1_000));
-        assert_eq!(parsear_milesimas("1,5", false).unwrap(), Milesimas(1_500));
-        assert_eq!(parsear_milesimas("0.25", false).unwrap(), Milesimas(250));
-        assert_eq!(
-            parsear_milesimas("1.000,5", false).unwrap(),
-            Milesimas(1_000_500)
-        );
-        assert_eq!(parsear_milesimas("0", true).unwrap(), Milesimas(0));
+    fn parsea_milesimas_sin_corrupcion_1000x() -> TestRes {
+        assert_eq!(parsear_milesimas("1.000", false)?, Milesimas(1_000));
+        assert_eq!(parsear_milesimas("1,5", false)?, Milesimas(1_500));
+        assert_eq!(parsear_milesimas("0.25", false)?, Milesimas(250));
+        assert_eq!(parsear_milesimas("1.000,5", false)?, Milesimas(1_000_500));
+        assert_eq!(parsear_milesimas("0", true)?, Milesimas(0));
         assert!(parsear_milesimas("0", false).is_err());
         assert!(parsear_milesimas("-2", true).is_err());
+        Ok(())
     }
 
     #[test]
-    fn calcula_iva_incluido_argentina_exacto() {
+    fn calcula_iva_incluido_argentina_exacto() -> TestRes {
         // $121 con IVA 21% contiene $21 de IVA
         assert_eq!(
-            calcular_iva_incluido(Centavos(12_100), PuntosBase(2_100)).unwrap(),
+            calcular_iva_incluido(Centavos(12_100), PuntosBase(2_100))?,
             Centavos(2_100)
         );
         // $110,50 con IVA 10,5% contiene $10,50 de IVA
         assert_eq!(
-            calcular_iva_incluido(Centavos(11_050), PuntosBase(1_050)).unwrap(),
+            calcular_iva_incluido(Centavos(11_050), PuntosBase(1_050))?,
             Centavos(1_050)
         );
         // Exento 0%
         assert_eq!(
-            calcular_iva_incluido(Centavos(10_000), PuntosBase(0)).unwrap(),
+            calcular_iva_incluido(Centavos(10_000), PuntosBase(0))?,
             Centavos(0)
         );
+        Ok(())
     }
 
     #[test]
@@ -537,12 +681,12 @@ mod tests {
     }
 
     #[test]
-    fn calcula_markup_redondeo_y_margen() {
+    fn calcula_markup_redondeo_y_margen() -> TestRes {
         // $100 + 45% = $145, redondeado half-up a múltiplo de $10 → $150
-        let p = precio_desde_markup(Centavos(10_000), PuntosBase(4_500), 10).unwrap();
+        let p = precio_desde_markup(Centavos(10_000), PuntosBase(4_500), 10)?;
         assert_eq!(p, Centavos(15_000));
         // Evita redondear a $0 una suba pequeña positiva
-        let min_p = precio_desde_markup(Centavos(100), PuntosBase(0), 10).unwrap();
+        let min_p = precio_desde_markup(Centavos(100), PuntosBase(0), 10)?;
         assert_eq!(min_p, Centavos(100));
         // Margen negativo cuando precio < costo
         assert!(calcular_margen_bps(Centavos(20_000), Centavos(10_000)) < 0);
@@ -550,100 +694,180 @@ mod tests {
             calcular_margen_bps(Centavos(5_000), Centavos(10_000)),
             5_000
         );
+        Ok(())
     }
 
     #[test]
-    fn total_linea_y_bps_half_up_sin_overflow() {
+    fn total_linea_y_bps_half_up_sin_overflow() -> TestRes {
         assert_eq!(
-            calcular_total_linea(Centavos(1_800_000), Milesimas(250)).unwrap(),
+            calcular_total_linea(Centavos(1_800_000), Milesimas(250))?,
             Centavos(450_000)
         );
         // 0,5 centavo redondea hacia arriba
-        assert_eq!(aplicar_bps_half_up(1, 5_000).unwrap(), 1);
+        assert_eq!(aplicar_bps_half_up(1, 5_000)?, 1);
+        Ok(())
     }
 
     #[test]
-    fn cumple_vectores_paridad_ssot_dinero() {
+    fn redondeo_half_up_con_denominador_impar_y_overflow() -> TestRes {
+        assert_eq!(
+            calcular_iva_incluido(Centavos(10_000), PuntosBase(1_051))?,
+            Centavos(951)
+        );
+        assert_eq!(
+            calcular_iva_incluido(Centavos(12_345), PuntosBase(2_151))?,
+            Centavos(2_185)
+        );
+        assert_eq!(
+            calcular_iva_incluido(Centavos(9_999), PuntosBase(271))?,
+            Centavos(264)
+        );
+        // Punto medio exacto: 4% de $0,13 = 0,5 centavos → redondea hacia arriba.
+        assert_eq!(
+            calcular_iva_incluido(Centavos(13), PuntosBase(400))?,
+            Centavos(1)
+        );
+        assert_eq!(calcular_margen_bps(Centavos(1), Centavos(10_001)), 9_999);
+        // Punto medio exacto: margen 0,5 bps → redondea a 1 bps.
+        assert_eq!(calcular_margen_bps(Centavos(19_999), Centavos(20_000)), 1);
+        // El redondeo que excede i64 devuelve error explícito en el flujo fallible.
+        assert!(precio_desde_markup(Centavos(i64::MAX), PuntosBase(0), 10).is_err());
+        // La firma síncrona conserva la saturación histórica en MAX_CENTAVOS.
+        assert_eq!(
+            redondear_comercial(Centavos(i64::MAX), 10),
+            Centavos(MAX_CENTAVOS)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cumple_vectores_paridad_ssot_dinero() -> TestRes {
         let raw = include_str!("../../../fixtures/vectores_paridad.json");
-        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(raw)?;
         let d = &doc["dinero"];
 
-        for caso in d["parsear_centavos_es"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
+        for caso in d["parsear_centavos_es"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
             let got = parsear_centavos_es(ent).ok().map(|c| c.0);
             assert_eq!(got, caso["esperado"].as_i64(), "parsear_centavos_es({ent})");
         }
-        for caso in d["parsear_milesimas"].as_array().unwrap() {
-            let ent = caso["entrada"].as_str().unwrap();
-            let cero = caso["permitir_cero"].as_bool().unwrap();
+        for caso in d["parsear_milesimas"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
+            let cero = caso["permitir_cero"]
+                .as_bool()
+                .ok_or("falta permitir_cero")?;
             let got = parsear_milesimas(ent, cero).ok().map(|m| m.0);
             assert_eq!(got, caso["esperado"].as_i64(), "parsear_milesimas({ent})");
         }
-        for caso in d["formatear_centavos_es"].as_array().unwrap() {
-            let c = caso["centavos"].as_i64().unwrap();
-            let s = caso["simbolo"].as_str().unwrap();
+        for caso in d["formatear_centavos_es"].as_array().ok_or("falta array")? {
+            let c = caso["centavos"].as_i64().ok_or("falta centavos")?;
+            let s = caso["simbolo"].as_str().ok_or("falta simbolo")?;
             assert_eq!(
                 formatear_centavos_es(Centavos(c), s),
-                caso["esperado"].as_str().unwrap()
+                caso["esperado"].as_str().ok_or("falta esperado")?
             );
         }
-        for caso in d["formatear_milesimas_es"].as_array().unwrap() {
-            let m = caso["milesimas"].as_i64().unwrap();
+        for caso in d["formatear_milesimas_es"]
+            .as_array()
+            .ok_or("falta array")?
+        {
+            let m = caso["milesimas"].as_i64().ok_or("falta milesimas")?;
             assert_eq!(
                 formatear_milesimas_es(Milesimas(m)),
-                caso["esperado"].as_str().unwrap()
+                caso["esperado"].as_str().ok_or("falta esperado")?
             );
         }
-        for caso in d["aplicar_bps_half_up"].as_array().unwrap() {
-            let m = caso["monto"].as_i64().unwrap();
-            let b = caso["bps"].as_u64().unwrap() as u32;
+        for caso in d["aplicar_bps_half_up"].as_array().ok_or("falta array")? {
+            let m = caso["monto"].as_i64().ok_or("falta monto")?;
+            let b = u32::try_from(caso["bps"].as_u64().ok_or("falta bps")?)?;
             assert_eq!(
-                aplicar_bps_half_up(m, b).unwrap(),
-                caso["esperado"].as_i64().unwrap()
+                aplicar_bps_half_up(m, b)?,
+                caso["esperado"].as_i64().ok_or("falta esperado")?
             );
         }
-        for caso in d["calcular_iva_incluido"].as_array().unwrap() {
-            let t = caso["total"].as_i64().unwrap();
-            let b = caso["tasa_bps"].as_u64().unwrap() as u32;
+        for caso in d["calcular_iva_incluido"].as_array().ok_or("falta array")? {
+            let t = caso["total"].as_i64().ok_or("falta total")?;
+            let b = u32::try_from(caso["tasa_bps"].as_u64().ok_or("falta tasa_bps")?)?;
             assert_eq!(
-                calcular_iva_incluido(Centavos(t), PuntosBase(b)).unwrap().0,
-                caso["esperado"].as_i64().unwrap()
+                calcular_iva_incluido(Centavos(t), PuntosBase(b))?.0,
+                caso["esperado"].as_i64().ok_or("falta esperado")?
             );
         }
-        for caso in d["calcular_total_linea"].as_array().unwrap() {
-            let p = caso["precio_unit"].as_i64().unwrap();
-            let q = caso["cantidad"].as_i64().unwrap();
+        for caso in d["calcular_total_linea"].as_array().ok_or("falta array")? {
+            let p = caso["precio_unit"].as_i64().ok_or("falta precio_unit")?;
+            let q = caso["cantidad"].as_i64().ok_or("falta cantidad")?;
             assert_eq!(
-                calcular_total_linea(Centavos(p), Milesimas(q)).unwrap().0,
-                caso["esperado"].as_i64().unwrap()
+                calcular_total_linea(Centavos(p), Milesimas(q))?.0,
+                caso["esperado"].as_i64().ok_or("falta esperado")?
             );
         }
-        for caso in d["redondear_comercial"].as_array().unwrap() {
-            let m = caso["monto"].as_i64().unwrap();
-            let p = caso["paso_pesos"].as_i64().unwrap();
+        for caso in d["redondear_comercial"].as_array().ok_or("falta array")? {
+            let m = caso["monto"].as_i64().ok_or("falta monto")?;
+            let p = caso["paso_pesos"].as_i64().ok_or("falta paso_pesos")?;
             assert_eq!(
                 redondear_comercial(Centavos(m), p).0,
-                caso["esperado"].as_i64().unwrap()
+                caso["esperado"].as_i64().ok_or("falta esperado")?
             );
         }
-        for caso in d["precio_desde_markup"].as_array().unwrap() {
-            let c = caso["costo"].as_i64().unwrap();
-            let b = caso["markup_bps"].as_u64().unwrap() as u32;
-            let r = caso["redondeo_pesos"].as_i64().unwrap();
+        for caso in d["precio_desde_markup"].as_array().ok_or("falta array")? {
+            let c = caso["costo"].as_i64().ok_or("falta costo")?;
+            let b = u32::try_from(caso["markup_bps"].as_u64().ok_or("falta markup_bps")?)?;
+            let r = caso["redondeo_pesos"]
+                .as_i64()
+                .ok_or("falta redondeo_pesos")?;
             assert_eq!(
-                precio_desde_markup(Centavos(c), PuntosBase(b), r)
-                    .unwrap()
-                    .0,
-                caso["esperado"].as_i64().unwrap()
+                precio_desde_markup(Centavos(c), PuntosBase(b), r)?.0,
+                caso["esperado"].as_i64().ok_or("falta esperado")?
             );
         }
-        for caso in d["calcular_margen_bps"].as_array().unwrap() {
-            let c = caso["costo"].as_i64().unwrap();
-            let p = caso["precio"].as_i64().unwrap();
+        for caso in d["calcular_margen_bps"].as_array().ok_or("falta array")? {
+            let c = caso["costo"].as_i64().ok_or("falta costo")?;
+            let p = caso["precio"].as_i64().ok_or("falta precio")?;
             assert_eq!(
                 calcular_margen_bps(Centavos(c), Centavos(p)),
-                caso["esperado"].as_i64().unwrap()
+                caso["esperado"].as_i64().ok_or("falta esperado")?
             );
         }
+        for caso in d["parsear_bps_es"].as_array().ok_or("falta array")? {
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
+            let neg = caso["permitir_negativo"]
+                .as_bool()
+                .ok_or("falta permitir_negativo")?;
+            assert_eq!(
+                parsear_bps_es(ent, neg).ok(),
+                caso["esperado"].as_i64(),
+                "parsear_bps_es({ent}, {neg})"
+            );
+        }
+        for caso in d["formatear_bps_es"].as_array().ok_or("falta array")? {
+            let bps = caso["bps"].as_i64().ok_or("falta bps")?;
+            let dec = u8::try_from(caso["decimales"].as_u64().ok_or("falta decimales")?)?;
+            assert_eq!(
+                formatear_bps_es(bps, dec),
+                caso["esperado"].as_str().ok_or("falta esperado")?
+            );
+        }
+        for caso in d["rechazos_bps_negativo"].as_array().ok_or("falta array")? {
+            let bps = caso["bps"].as_i64().ok_or("falta bps")?;
+            let esperado = caso["esperado_valido"]
+                .as_bool()
+                .ok_or("falta esperado_valido")?;
+            let valido = u32::try_from(bps)
+                .ok()
+                .and_then(|v| PuntosBase::porcentaje(v).ok())
+                .is_some();
+            assert_eq!(valido, esperado, "PuntosBase::porcentaje({bps})");
+        }
+        for caso in d["overflow_limites"].as_array().ok_or("falta array")? {
+            let func = caso["funcion"].as_str().ok_or("falta funcion")?;
+            let ent = caso["entrada"].as_str().ok_or("falta entrada")?;
+            let got = match func {
+                "parsear_centavos_es" => parsear_centavos_es(ent).ok().map(|c| c.0),
+                "parsear_milesimas" => parsear_milesimas(ent, true).ok().map(|m| m.0),
+                otra => return Err(format!("Función no soportada: {otra}").into()),
+            };
+            assert_eq!(got, caso["esperado"].as_i64(), "{func}({ent})");
+        }
+        Ok(())
     }
 }

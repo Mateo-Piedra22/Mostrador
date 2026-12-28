@@ -4,7 +4,6 @@
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { FileCheck2, History, KeyRound, Landmark, QrCode, Wallet, X } from "lucide-react";
-import { toast } from "sonner";
 import {
   TabCertificados,
   TabColaPendientes,
@@ -18,6 +17,7 @@ import { BadgeEstado } from "./ui/BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "./ui/CodigoQr";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { Tabs } from "./ui/Tabs";
+import { useModalAccesible } from "./ui/useModalAccesible";
 import {
   cargarCredencialArca,
   eliminarTokenMercadopago,
@@ -36,10 +36,12 @@ import {
   type ConfigCobroDigital,
   type ItemColaArca,
 } from "../lib/arca";
+import { notificar } from "../lib/avisos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import { parsearCentavosEs } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
+import { emitirDatosActualizados } from "../lib/navegacion";
 import { validarCbuCvu, validarCuitArgentino } from "../lib/validacion";
 
 export function PanelArcaCobros({
@@ -102,6 +104,12 @@ export function PanelArcaCobros({
     else if (!qrModal && dlg.open) dlg.close();
   }, [qrModal]);
 
+  useModalAccesible({
+    abierto: qrModal !== null,
+    contenedor: qrDlgRef,
+    alEscape: () => setQrModal(null),
+  });
+
   const cargar = useCallback(async () => {
     const [cfgARes, itemsRes, cfgCRes, cobrosRes] = await Promise.allSettled([
       obtenerConfigArca(),
@@ -120,12 +128,14 @@ export function PanelArcaCobros({
       cfgCRes.status === "rejected" &&
       cobrosRes.status === "rejected";
     if (falloTotal) {
-      toast.error(
-        extraerMensajeError(
+      notificar({
+        id: "arca-cargar-err",
+        tono: "error",
+        texto: extraerMensajeError(
           cfgARes.reason,
           "No se pudo cargar la configuración fiscal y de cobros.",
         ),
-      );
+      });
     }
   }, []);
 
@@ -135,17 +145,31 @@ export function PanelArcaCobros({
 
   async function manejarGuardarArca(ev: FormEvent) {
     ev.preventDefault();
+    if (procesando) return;
     if (arca.cuit_emisor.trim() && !validarCuitArgentino(arca.cuit_emisor)) {
-      toast.error("El CUIT emisor no es válido.");
+      notificar({
+        id: "arca-cuit-err",
+        tono: "error",
+        texto: "El CUIT emisor no es válido.",
+      });
       return;
     }
     setProcesando(true);
     try {
       const saved = await guardarConfigArca(arca);
       setArca(saved);
-      toast.success("Configuración fiscal guardada.");
+      emitirDatosActualizados();
+      notificar({
+        id: "arca-config-ok",
+        tono: "exito",
+        texto: "Configuración fiscal guardada.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo guardar la configuración fiscal."));
+      notificar({
+        id: "arca-config-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo guardar la configuración fiscal."),
+      });
     } finally {
       setProcesando(false);
     }
@@ -162,41 +186,73 @@ export function PanelArcaCobros({
       const contenido = await file.text();
       const saved = await cargarCredencialArca(tipo, contenido);
       setArca(saved);
-      toast.success(
-        tipo === "certificado"
-          ? "Certificado digital validado y guardado."
-          : "Clave privada guardada de forma segura en este equipo.",
-      );
+      emitirDatosActualizados();
+      notificar({
+        id: `arca-cred-${tipo}-ok`,
+        tono: "exito",
+        texto:
+          tipo === "certificado"
+            ? "Certificado digital validado y guardado."
+            : "Clave privada guardada de forma segura en este equipo.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "El archivo seleccionado no es válido."));
+      notificar({
+        id: "arca-cred-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "El archivo seleccionado no es válido."),
+      });
     }
   }
 
   async function manejarProcesarCola() {
+    if (procesando) return;
     setProcesando(true);
     try {
       const n = await procesarColaArca();
-      toast.success(`Comprobantes procesados: ${n} ${n === 1 ? "comprobante" : "comprobantes"}.`);
+      notificar({
+        id: "arca-cola-ok",
+        tono: "exito",
+        texto: `Comprobantes procesados: ${n} ${n === 1 ? "comprobante" : "comprobantes"}.`,
+      });
+      emitirDatosActualizados();
       await cargar();
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudieron procesar los comprobantes pendientes."));
+      notificar({
+        id: "arca-cola-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudieron procesar los comprobantes pendientes."),
+      });
     } finally {
       setProcesando(false);
     }
   }
 
   async function manejarReintentar(id: number) {
+    if (procesando) return;
+    setProcesando(true);
     try {
       await reintentarItemArca(id);
-      toast.success(`Comprobante #${id} reenviado.`);
+      notificar({
+        id: `arca-reintentar-${id}-ok`,
+        tono: "exito",
+        texto: `Comprobante #${id} reenviado.`,
+      });
+      emitirDatosActualizados();
       await cargar();
     } catch (err) {
-      toast.error(extraerMensajeError(err, `No se pudo reintentar el comprobante #${id}.`));
+      notificar({
+        id: `arca-reintentar-${id}-err`,
+        tono: "error",
+        texto: extraerMensajeError(err, `No se pudo reintentar el comprobante #${id}.`),
+      });
+    } finally {
+      setProcesando(false);
     }
   }
 
   async function manejarGuardarCobros(ev: FormEvent) {
     ev.preventDefault();
+    if (procesando) return;
     setErrorTransferencia(null);
     if (pestana === "transferencias") {
       if (cobrosCfg.cuit_comercio?.trim() && !validarCuitArgentino(cobrosCfg.cuit_comercio)) {
@@ -212,9 +268,18 @@ export function PanelArcaCobros({
     try {
       const saved = await guardarConfigCobroDigital(cobrosCfg);
       setCobrosCfg(saved);
-      toast.success("Configuración de cobros digitales guardada.");
+      emitirDatosActualizados();
+      notificar({
+        id: "cobros-config-ok",
+        tono: "exito",
+        texto: "Configuración de cobros digitales guardada.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo guardar la configuración de cobros."));
+      notificar({
+        id: "cobros-config-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo guardar la configuración de cobros."),
+      });
     } finally {
       setProcesando(false);
     }
@@ -238,7 +303,11 @@ export function PanelArcaCobros({
     try {
       const res = await generarQrCobro(cents, "PRUEBA-POS");
       setQrPreview({ payload: res.payload, geo: res.qr_geometria });
-      toast.success("Código QR de cobro generado.");
+      notificar({
+        id: "cobros-qr-ok",
+        tono: "exito",
+        texto: "Código QR de cobro generado.",
+      });
     } catch (err) {
       setErrorTransferencia(extraerMensajeError(err, "No se pudo generar el QR de cobro."));
     }
@@ -246,8 +315,13 @@ export function PanelArcaCobros({
 
   async function manejarGuardarTokenMp(ev: FormEvent) {
     ev.preventDefault();
+    if (procesando) return;
     if (!mpTokenInput.trim()) {
-      toast.error("Ingresá el token de acceso de Mercado Pago.");
+      notificar({
+        id: "mp-token-vacio",
+        tono: "error",
+        texto: "Ingresá el token de acceso de Mercado Pago.",
+      });
       return;
     }
     setProcesando(true);
@@ -255,23 +329,42 @@ export function PanelArcaCobros({
       const saved = await guardarTokenMercadopago(mpTokenInput.trim());
       setCobrosCfg(saved);
       setMpTokenInput("");
-      toast.success("Token de acceso guardado de forma segura en este equipo.");
+      emitirDatosActualizados();
+      notificar({
+        id: "mp-token-ok",
+        tono: "exito",
+        texto: "Token de acceso guardado de forma segura en este equipo.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo guardar el token de acceso."));
+      notificar({
+        id: "mp-token-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo guardar el token de acceso."),
+      });
     } finally {
       setProcesando(false);
     }
   }
 
   async function confirmarEliminarTokenMp() {
+    if (procesando) return;
     setProcesando(true);
     try {
       const saved = await eliminarTokenMercadopago();
       setCobrosCfg(saved);
       setConfirmarBorrarToken(false);
-      toast.success("Token de Mercado Pago eliminado de este equipo.");
+      emitirDatosActualizados();
+      notificar({
+        id: "mp-token-del-ok",
+        tono: "exito",
+        texto: "Token de Mercado Pago eliminado de este equipo.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo eliminar el token."));
+      notificar({
+        id: "mp-token-del-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo eliminar el token."),
+      });
     } finally {
       setProcesando(false);
     }
@@ -342,73 +435,73 @@ export function PanelArcaCobros({
             icono: <History size={14} aria-hidden="true" />,
           },
         ]}
-      />
+      >
+        {pestana === "cola" && (
+          <TabColaPendientes
+            cola={cola}
+            puedeConfig={puedeConfig}
+            procesando={procesando}
+            onProcesarCola={() => void manejarProcesarCola()}
+            onReintentar={(id) => void manejarReintentar(id)}
+            onVerQr={setQrModal}
+          />
+        )}
 
-      {pestana === "cola" && (
-        <TabColaPendientes
-          cola={cola}
-          puedeConfig={puedeConfig}
-          procesando={procesando}
-          onProcesarCola={() => void manejarProcesarCola()}
-          onReintentar={(id) => void manejarReintentar(id)}
-          onVerQr={setQrModal}
-        />
-      )}
+        {pestana === "config" && (
+          <TabConfigFiscal
+            arca={arca}
+            puedeConfig={puedeConfig}
+            procesando={procesando}
+            onChangeArca={setArca}
+            onGuardar={(e) => void manejarGuardarArca(e)}
+          />
+        )}
 
-      {pestana === "config" && (
-        <TabConfigFiscal
-          arca={arca}
-          puedeConfig={puedeConfig}
-          procesando={procesando}
-          onChangeArca={setArca}
-          onGuardar={(e) => void manejarGuardarArca(e)}
-        />
-      )}
+        {pestana === "certificados" && (
+          <TabCertificados
+            arca={arca}
+            puedeConfig={puedeConfig}
+            onSubirPem={(tipo, e) => void manejarSubirPem(tipo, e)}
+          />
+        )}
 
-      {pestana === "certificados" && (
-        <TabCertificados
-          arca={arca}
-          puedeConfig={puedeConfig}
-          onSubirPem={(tipo, e) => void manejarSubirPem(tipo, e)}
-        />
-      )}
+        {pestana === "transferencias" && (
+          <TabTransferenciasQr
+            cobrosCfg={cobrosCfg}
+            puedeConfig={puedeConfig}
+            procesando={procesando}
+            errorTransferencia={errorTransferencia}
+            montoPrueba={montoPrueba}
+            qrPreview={qrPreview}
+            onChangeCobros={setCobrosCfg}
+            onGuardar={(e) => void manejarGuardarCobros(e)}
+            onChangeMontoPrueba={setMontoPrueba}
+            onGenerarQr={() => void manejarGenerarQr()}
+          />
+        )}
 
-      {pestana === "transferencias" && (
-        <TabTransferenciasQr
-          cobrosCfg={cobrosCfg}
-          puedeConfig={puedeConfig}
-          procesando={procesando}
-          errorTransferencia={errorTransferencia}
-          montoPrueba={montoPrueba}
-          qrPreview={qrPreview}
-          onChangeCobros={setCobrosCfg}
-          onGuardar={(e) => void manejarGuardarCobros(e)}
-          onChangeMontoPrueba={setMontoPrueba}
-          onGenerarQr={() => void manejarGenerarQr()}
-        />
-      )}
+        {pestana === "mercadopago" && (
+          <TabMercadoPago
+            cobrosCfg={cobrosCfg}
+            mpTokenInput={mpTokenInput}
+            puedeConfig={puedeConfig}
+            procesando={procesando}
+            onChangeCobros={setCobrosCfg}
+            onChangeToken={setMpTokenInput}
+            onGuardarToken={(e) => void manejarGuardarTokenMp(e)}
+            onPedirBorrarToken={() => setConfirmarBorrarToken(true)}
+            onGuardarAjustes={(e) => void manejarGuardarCobros(e)}
+          />
+        )}
 
-      {pestana === "mercadopago" && (
-        <TabMercadoPago
-          cobrosCfg={cobrosCfg}
-          mpTokenInput={mpTokenInput}
-          puedeConfig={puedeConfig}
-          procesando={procesando}
-          onChangeCobros={setCobrosCfg}
-          onChangeToken={setMpTokenInput}
-          onGuardarToken={(e) => void manejarGuardarTokenMp(e)}
-          onPedirBorrarToken={() => setConfirmarBorrarToken(true)}
-          onGuardarAjustes={(e) => void manejarGuardarCobros(e)}
-        />
-      )}
-
-      {pestana === "cobros" && (
-        <TabCobrosHistorial
-          historialCobros={historialCobros}
-          onRecargar={cargar}
-          onVerQr={setQrModal}
-        />
-      )}
+        {pestana === "cobros" && (
+          <TabCobrosHistorial
+            historialCobros={historialCobros}
+            onRecargar={cargar}
+            onVerQr={setQrModal}
+          />
+        )}
+      </Tabs>
 
       <dialog
         ref={qrDlgRef}

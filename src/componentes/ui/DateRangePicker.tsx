@@ -3,6 +3,7 @@
  */
 
 import { hoyArgentinaYmd, inicioMesArgentinaYmd, parsearEnteroNoNegativo } from "../../lib/dinero";
+import { AvisoEnLinea } from "./AvisoEnLinea";
 
 function desplazarDias(ymd: string, delta: number): string {
   const [y = 2026, m = 1, d = 1] = ymd.split("-").map((s) => parsearEnteroNoNegativo(s) ?? 1);
@@ -26,6 +27,7 @@ export function DateRangePicker({
   onChange: (desde: string, hasta: string) => void;
 }) {
   const hoy = hoyArgentinaYmd();
+  const rangoInvalido = Boolean(desde && hasta && desde > hasta);
 
   return (
     <div className="form-stack" style={{ gap: 8 }}>
@@ -78,13 +80,28 @@ export function DateRangePicker({
       <div className="acciones-fila">
         <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.86rem" }}>
           Desde
-          <input type="date" value={desde} onChange={(e) => onChange(e.target.value, hasta)} />
+          <input
+            type="date"
+            aria-invalid={rangoInvalido || undefined}
+            value={desde}
+            onChange={(e) => onChange(e.target.value, hasta)}
+          />
         </label>
         <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.86rem" }}>
           Hasta
-          <input type="date" value={hasta} onChange={(e) => onChange(desde, e.target.value)} />
+          <input
+            type="date"
+            aria-invalid={rangoInvalido || undefined}
+            value={hasta}
+            onChange={(e) => onChange(desde, e.target.value)}
+          />
         </label>
       </div>
+      {rangoInvalido && (
+        <AvisoEnLinea tono="warn">
+          La fecha inicial no puede ser posterior a la fecha final.
+        </AvisoEnLinea>
+      )}
     </div>
   );
 }

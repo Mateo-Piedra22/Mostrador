@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { useModalAccesible } from "./useModalAccesible";
 
 export function Drawer({
   abierto,
@@ -28,6 +29,15 @@ export function Drawer({
     if (abierto && !dlg.open) dlg.showModal();
     if (!abierto && dlg.open) dlg.close();
   }, [abierto]);
+
+  useModalAccesible({ abierto, contenedor: ref, alEscape: onCerrar });
+
+  useEffect(() => {
+    const dlg = ref.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
 
   return (
     <dialog

@@ -1,0 +1,32 @@
+{
+  "alerta_ids_validas": [
+    "turno_dia_anterior",
+    "productos_stock_bajo",
+    "productos_sin_stock",
+    "lotes_por_vencer_30d",
+    "lotes_vencidos",
+    "respaldo_atrasado_horas",
+    "comprobantes_arca_error",
+    "cert_arca_vence_dias"
+  ],
+  "alerta_ids_solo_ui": [
+    "preview",
+    "actualizacion"
+  ],
+  "eventos_escaner_movil": [
+    "escaner-movil://lectura",
+    "escaner-movil://por-vencer",
+    "escaner-movil://expirado"
+  ],
+  "modos_conteo_movil": [
+    "fijar",
+    "sumar"
+  ],
+  "motivos_expiracion_escaner": [
+    "ttl_expirado",
+    "sesion_cerrada",
+    "respaldo_restaurado",
+    "actualizacion",
+    "manual"
+  ]
+}

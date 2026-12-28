@@ -5,13 +5,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FileSpreadsheet, Scale, Tag, TrendingUp } from "lucide-react";
-import { toast } from "sonner";
 import { DrawerProducto } from "./catalogo/DrawerProducto";
 import { TabAuxiliares } from "./catalogo/TabAuxiliares";
 import { TabAumentos } from "./catalogo/TabAumentos";
 import { TabBalanzasPromos } from "./catalogo/TabBalanzasPromos";
 import { TabImportacionCsv } from "./catalogo/TabImportacionCsv";
 import { LIMITE_PAGINA_CATALOGO, TabProductos } from "./catalogo/TabProductos";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { Tabs } from "./ui/Tabs";
 import {
   generarSkusFaltantes,
@@ -53,6 +53,15 @@ import {
 } from "../lib/escanerHid";
 import { suscribirLecturasMoviles, useConfigEscanerHid } from "../lib/escaner_movil";
 import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
+import {
+  consumirFiltroPendiente,
+  consumirSeleccionEntidad,
+  emitirDatosActualizados,
+  EVENTO_APLICAR_FILTRO,
+  EVENTO_SELECCIONAR_ENTIDAD,
+  type FiltroPendiente,
+  type SeleccionEntidadPendiente,
+} from "../lib/navegacion";
 
 type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas" | "csv";
 
@@ -245,6 +254,88 @@ export function PanelCatalogo() {
     setSeriesDrawer([]);
   }
 
+  const manejarEditarProducto = useCallback(
+    async (id: number) => {
+      const seq = ++editReqSeqRef.current;
+      try {
+        const det = await obtenerProductoDetalle(id);
+        if (seq !== editReqSeqRef.current) return;
+        const p = det.producto;
+        let imgUrl: string | null = null;
+        if (p.imagen_hash) {
+          imgUrl = await obtenerImagenDataUrl(p.imagen_hash, "full").catch(() => null);
+          if (seq !== editReqSeqRef.current) return;
+        }
+        let sers: SerieProducto[] = [];
+        if (seriesActivas) {
+          sers = await listarSeriesProducto(p.id).catch(() => []);
+          if (seq !== editReqSeqRef.current) return;
+        }
+        for (const v of det.variantes) {
+          if (v.imagen_hash && !thumbsPedidosRef.current.has(v.imagen_hash)) {
+            const vh = v.imagen_hash;
+            thumbsPedidosRef.current.add(vh);
+            void obtenerImagenDataUrl(vh, "thumb")
+              .then((url) => {
+                if (url) registrarThumb(vh, url);
+              })
+              .catch(() => {});
+          }
+        }
+        const kdx = await listarKardex(p.id, 30);
+        if (seq !== editReqSeqRef.current) return;
+        setEditId(p.id);
+        setDetalleOriginal(det);
+        setImgDrawerUrl(imgUrl);
+        setSeriesDrawer(sers);
+        setKardex(kdx);
+        setDrawerAbierto(true);
+      } catch (err) {
+        if (seq !== editReqSeqRef.current) return;
+        setMensaje({
+          tipo: "err",
+          texto: extraerMensajeError(err, "No se pudo cargar el detalle del producto."),
+        });
+      }
+    },
+    [seriesActivas, registrarThumb],
+  );
+
+  useEffect(() => {
+    const pendiente = consumirSeleccionEntidad("producto");
+    if (pendiente) {
+      setPestana("productos");
+      void manejarEditarProducto(pendiente.id);
+    }
+    const filtroPend = consumirFiltroPendiente("productos");
+    if (filtroPend) {
+      setPestana("productos");
+      setBusqueda(filtroPend.termino);
+      setOffset(0);
+    }
+    const onSeleccion = (ev: Event) => {
+      const det = (ev as CustomEvent<SeleccionEntidadPendiente>).detail;
+      if (det?.tipo === "producto") {
+        setPestana("productos");
+        void manejarEditarProducto(det.id);
+      }
+    };
+    const onFiltro = (ev: Event) => {
+      const det = (ev as CustomEvent<FiltroPendiente>).detail;
+      if (det?.vista === "productos") {
+        setPestana("productos");
+        setBusqueda(det.termino);
+        setOffset(0);
+      }
+    };
+    window.addEventListener(EVENTO_SELECCIONAR_ENTIDAD, onSeleccion);
+    window.addEventListener(EVENTO_APLICAR_FILTRO, onFiltro);
+    return () => {
+      window.removeEventListener(EVENTO_SELECCIONAR_ENTIDAD, onSeleccion);
+      window.removeEventListener(EVENTO_APLICAR_FILTRO, onFiltro);
+    };
+  }, [manejarEditarProducto]);
+
   const procesarCodigoCatalogo = useCallback(
     async (raw: string, imagenB64?: string | null) => {
       const parsed = parsearCodigoEscaner(raw);
@@ -277,13 +368,15 @@ export function PanelCatalogo() {
         setImagenPendienteB64(imagenB64 ?? null);
         setSeriesDrawer([]);
         setDrawerAbierto(true);
-        toast.info(`Código ${cod} listo para alta de producto.`);
+        setMensaje({
+          tipo: "info",
+          texto: `Código ${cod} listo para alta de producto.`,
+        });
       } else {
         setBusqueda(cod);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cfgHid.sonido_habilitado, puedeEditar],
+    [cfgHid.sonido_habilitado, puedeEditar, manejarEditarProducto],
   );
 
   useEscanerHidGlobal(
@@ -309,50 +402,6 @@ export function PanelCatalogo() {
       }),
     [procesarCodigoCatalogo],
   );
-
-  async function manejarEditarProducto(id: number) {
-    const seq = ++editReqSeqRef.current;
-    try {
-      const det = await obtenerProductoDetalle(id);
-      if (seq !== editReqSeqRef.current) return;
-      const p = det.producto;
-      let imgUrl: string | null = null;
-      if (p.imagen_hash) {
-        imgUrl = await obtenerImagenDataUrl(p.imagen_hash, "full").catch(() => null);
-        if (seq !== editReqSeqRef.current) return;
-      }
-      let sers: SerieProducto[] = [];
-      if (seriesActivas) {
-        sers = await listarSeriesProducto(p.id).catch(() => []);
-        if (seq !== editReqSeqRef.current) return;
-      }
-      for (const v of det.variantes) {
-        if (v.imagen_hash && !thumbsPedidosRef.current.has(v.imagen_hash)) {
-          const vh = v.imagen_hash;
-          thumbsPedidosRef.current.add(vh);
-          void obtenerImagenDataUrl(vh, "thumb")
-            .then((url) => {
-              if (url) registrarThumb(vh, url);
-            })
-            .catch(() => {});
-        }
-      }
-      const kdx = await listarKardex(p.id, 30);
-      if (seq !== editReqSeqRef.current) return;
-      setEditId(p.id);
-      setDetalleOriginal(det);
-      setImgDrawerUrl(imgUrl);
-      setSeriesDrawer(sers);
-      setKardex(kdx);
-      setDrawerAbierto(true);
-    } catch (err) {
-      if (seq !== editReqSeqRef.current) return;
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo cargar el detalle del producto."),
-      });
-    }
-  }
 
   async function manejarToggleActivo(p: ProductoCatalogo) {
     try {
@@ -384,7 +433,11 @@ export function PanelCatalogo() {
         lotes: det.lotes,
         combo_componentes: det.combo_componentes,
       });
-      toast.success(`${prod.nombre} ${prod.activo ? "desactivado" : "reactivado"}.`);
+      setMensaje({
+        tipo: "ok",
+        texto: `${prod.nombre} ${prod.activo ? "desactivado" : "reactivado"}.`,
+      });
+      emitirDatosActualizados();
       await cargarProductos();
     } catch (err) {
       setMensaje({
@@ -397,7 +450,11 @@ export function PanelCatalogo() {
   function manejarCompletarSkus() {
     void generarSkusFaltantes()
       .then((n) => {
-        toast.success(`Se generaron ${n} SKU${n === 1 ? "" : "s"} faltantes.`);
+        setMensaje({
+          tipo: "ok",
+          texto: `Se generaron ${n} SKU${n === 1 ? "" : "s"} faltantes.`,
+        });
+        emitirDatosActualizados();
         return cargarProductos();
       })
       .catch((err) =>
@@ -418,10 +475,10 @@ export function PanelCatalogo() {
         </p>
       </div>
 
-      {!drawerAbierto && mensaje && (
-        <div className={`alerta ${mensaje.tipo}`} role={mensaje.tipo === "err" ? "alert" : "status"}>
-          <span>{mensaje.texto}</span>
-        </div>
+      {mensaje && (
+        <AvisoEnLinea tono={mensaje.tipo} descartable onDescartar={() => setMensaje(null)}>
+          {mensaje.texto}
+        </AvisoEnLinea>
       )}
 
       <Tabs<PestanaCatalogo>
@@ -557,10 +614,13 @@ export function PanelCatalogo() {
         combosActivos={combosActivos}
         thumbs={thumbs}
         onActualizarThumb={registrarThumb}
+        onQuitarImagenPendiente={() => setImagenPendienteB64(null)}
         onGuardado={async (msg) => {
           setMensaje({ tipo: "ok", texto: msg });
+          emitirDatosActualizados();
           await cargarTodo();
         }}
+        onAvisoError={(msg) => setMensaje({ tipo: "err", texto: msg })}
         onCerrar={cerrarDrawer}
       />
     </div>

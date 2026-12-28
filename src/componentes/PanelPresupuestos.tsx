@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Eye, Plus, Printer } from "lucide-react";
-import { toast } from "sonner";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
@@ -12,6 +12,15 @@ import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
 import { presupuestoDetalleAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
+import {
+  consumirFiltroPendiente,
+  consumirSeleccionEntidad,
+  emitirDatosActualizados,
+  EVENTO_APLICAR_FILTRO,
+  EVENTO_SELECCIONAR_ENTIDAD,
+  type FiltroPendiente,
+  type SeleccionEntidadPendiente,
+} from "../lib/navegacion";
 import {
   eliminarPresupuesto,
   guardarCarritoActivo,
@@ -43,22 +52,24 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
   const [procesando, setProcesando] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
-  async function manejarVerPresupuesto(p: PresupuestoResumen) {
-    if (cargandoVerId !== null) return;
-    setCargandoVerId(p.id);
+  const abrirPorId = useCallback(async (id: number) => {
+    setCargandoVerId(id);
     try {
-      const detalle = await obtenerPresupuesto(p.id);
+      const detalle = await obtenerPresupuesto(id);
       setDetalleVer(detalle);
     } catch (err) {
-      toast.error(
-        extraerMensajeError(
-          err,
-          `No se pudo cargar el detalle del presupuesto #${p.id}.`,
-        ),
-      );
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, `No se pudo cargar el detalle del presupuesto #${id}.`),
+      });
     } finally {
       setCargandoVerId(null);
     }
+  }, []);
+
+  async function manejarVerPresupuesto(p: PresupuestoResumen) {
+    if (cargandoVerId !== null) return;
+    await abrirPorId(p.id);
   }
 
   async function manejarImprimirPresupuesto(p: PresupuestoResumen) {
@@ -68,12 +79,13 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
       const detalle = await obtenerPresupuesto(p.id);
       setComprobante(presupuestoDetalleAComprobante(detalle, perfil));
     } catch (err) {
-      toast.error(
-        extraerMensajeError(
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(
           err,
           `No se pudo cargar el detalle del presupuesto #${p.id} para imprimir.`,
         ),
-      );
+      });
     } finally {
       setCargandoCompId(null);
     }
@@ -113,17 +125,51 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
     void cargar();
   }, [cargar]);
 
+  useEffect(() => {
+    const pendiente = consumirSeleccionEntidad("presupuesto");
+    if (pendiente) {
+      void abrirPorId(pendiente.id);
+    }
+    const filtroPend = consumirFiltroPendiente("presupuestos");
+    if (filtroPend) {
+      setBusqueda(filtroPend.termino);
+    }
+    const onSeleccion = (ev: Event) => {
+      const det = (ev as CustomEvent<SeleccionEntidadPendiente>).detail;
+      if (det?.tipo === "presupuesto") {
+        void abrirPorId(det.id);
+      }
+    };
+    const onFiltro = (ev: Event) => {
+      const det = (ev as CustomEvent<FiltroPendiente>).detail;
+      if (det?.vista === "presupuestos") {
+        setBusqueda(det.termino);
+      }
+    };
+    window.addEventListener(EVENTO_SELECCIONAR_ENTIDAD, onSeleccion);
+    window.addEventListener(EVENTO_APLICAR_FILTRO, onFiltro);
+    return () => {
+      window.removeEventListener(EVENTO_SELECCIONAR_ENTIDAD, onSeleccion);
+      window.removeEventListener(EVENTO_APLICAR_FILTRO, onFiltro);
+    };
+  }, [abrirPorId]);
+
   async function convertir(p: PresupuestoResumen, refrescarPrecios: boolean) {
+    if (procesando) return;
+    setProcesando(true);
     try {
       const carrito = await prepararConversionPresupuesto(p.id, refrescarPrecios, p.vencido);
       await guardarCarritoActivo(carrito);
       setVencidoAConvertir(null);
+      emitirDatosActualizados();
       onCargadoEnPos();
     } catch (err) {
       setAviso({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cargar el presupuesto."),
       });
+    } finally {
+      setProcesando(false);
     }
   }
 
@@ -136,8 +182,11 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
   }
 
   async function manejarReabrir(id: number) {
+    if (procesando) return;
+    setProcesando(true);
     try {
       await reabrirPresupuesto(id);
+      emitirDatosActualizados();
       await cargar();
       setAviso({ tipo: "ok", texto: `Presupuesto #${id} reabierto.` });
     } catch (err) {
@@ -145,15 +194,18 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo reabrir el presupuesto."),
       });
+    } finally {
+      setProcesando(false);
     }
   }
 
   async function confirmarBorrar() {
-    if (!aBorrar) return;
+    if (!aBorrar || procesando) return;
     setProcesando(true);
     try {
       await eliminarPresupuesto(aBorrar.id);
       setABorrar(null);
+      emitirDatosActualizados();
       await cargar();
       setAviso({ tipo: "ok", texto: "Presupuesto eliminado." });
     } catch (err) {
@@ -173,20 +225,24 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
           <h1>Presupuestos</h1>
           <p>Vencimiento real por fecha local, impresión X no fiscal y carga al POS.</p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primario btn-sm"
-          onClick={() => (onNuevo ? onNuevo() : onCargadoEnPos())}
-        >
-          <Plus size={15} aria-hidden="true" />
-          <span>Nuevo presupuesto</span>
-        </button>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+          <button
+            type="button"
+            className="btn btn-primario btn-sm"
+            title="Abre Vender para armar los ítems y guardarlos como presupuesto"
+            onClick={() => (onNuevo ? onNuevo() : onCargadoEnPos())}
+          >
+            <Plus size={15} aria-hidden="true" />
+            <span>Nuevo presupuesto</span>
+          </button>
+          <small className="texto-suave">Se arma desde el carrito de Vender</small>
+        </div>
       </div>
 
       {aviso && (
-        <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-          <span>{aviso.texto}</span>
-        </div>
+        <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
+          {aviso.texto}
+        </AvisoEnLinea>
       )}
 
       <section className="card form-stack">

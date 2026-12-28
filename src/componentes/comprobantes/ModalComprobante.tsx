@@ -14,6 +14,8 @@ import {
   type ModoImpresionPagina,
 } from "./ComprobanteImprimible";
 import { extraerMensajeError } from "../../lib/ipc";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
+import { useModalAccesible } from "../ui/useModalAccesible";
 
 function anchoAModoPagina(ancho: AnchoComprobante): ModoImpresionPagina {
   if (ancho === "58mm") return "ticket-58";
@@ -60,6 +62,19 @@ export function ModalComprobante({
       dlg.close();
     }
   }, [abierto, datos]);
+
+  useEffect(() => {
+    const dlg = ref.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
+
+  useModalAccesible({
+    abierto: Boolean(abierto && datos),
+    contenedor: ref,
+    alEscape: onCerrar,
+  });
 
   if (!datos) return null;
 
@@ -129,12 +144,9 @@ export function ModalComprobante({
         </div>
 
         {estado && (
-          <div
-            className={`alerta no-print ${estado.tipo}`}
-            role={estado.tipo === "err" ? "alert" : "status"}
-          >
-            <span>{estado.texto}</span>
-          </div>
+          <AvisoEnLinea tono={estado.tipo} className="no-print">
+            {estado.texto}
+          </AvisoEnLinea>
         )}
 
         <div className="comp-preview-marco">

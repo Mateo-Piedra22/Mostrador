@@ -7,7 +7,45 @@
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 
 export type TemaPreferencia = "papel" | "obsidiana" | "sistema";
+export type PaletaPreferida = "ninguna" | "lino" | "argenpos";
+export type DensidadUi = "compacta" | "comoda";
+export type ToastPosicionUi =
+  | "top-left"
+  | "top-center"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-center"
+  | "bottom-right";
 export type AnchoTicketPerfil = "58mm" | "80mm" | "a4";
+
+/** Preferencias de interfaz persistidas como fuente única en `perfil_comercio.preferencias_json`. */
+export interface PreferenciasUi {
+  tema: TemaPreferencia;
+  paleta: PaletaPreferida;
+  sidebar_colapsada: boolean;
+  densidad: DensidadUi;
+  toast_posicion: ToastPosicionUi;
+  tabs: Record<string, string>;
+  filtros: Record<string, unknown>;
+  pos: Record<string, unknown>;
+}
+
+export const PREFERENCIAS_UI_DEFAULT: PreferenciasUi = {
+  tema: "papel",
+  paleta: "ninguna",
+  sidebar_colapsada: false,
+  densidad: "comoda",
+  toast_posicion: "top-right",
+  tabs: {},
+  filtros: {},
+  pos: {},
+};
+
+export interface ParchePreferenciasUi {
+  tema?: TemaPreferencia | undefined;
+  paleta?: PaletaPreferida | undefined;
+  preferencias?: (Partial<PreferenciasUi> & Record<string, unknown>) | undefined;
+}
 
 export type FormatoSkuModo =
   | "manual"
@@ -17,10 +55,14 @@ export type FormatoSkuModo =
   | "codigo_barras";
 
 export const CLAVE_TEMA_LOCAL = "mostrador_tema";
+export const CLAVE_PALETA_LOCAL = "mostrador_paleta";
+export const CLAVE_PREFERENCIAS_UI_LOCAL = "mostrador_preferencias_ui";
+export const CLAVE_TEMA_GUARDADO_EN = "mostrador_tema_guardado_en";
 
 export interface PerfilComercio {
   publico?: boolean | undefined;
   actualizado_en?: string | undefined;
+  tema_guardado_en?: string | undefined;
   nombre_comercio: string;
   subtitulo: string;
   rubro_activo: string;
@@ -72,7 +114,7 @@ export const PERFIL_PREVIEW_DEFAULT: PerfilComercio = {
   rubro_activo: "general",
   razon_social: "",
   cuit: "",
-  condicion_iva: "Responsable Monotributo",
+  condicion_iva: "monotributo",
   ingresos_brutos: "",
   inicio_actividades: "",
   direccion: "",
@@ -160,6 +202,132 @@ export function aplicarTemaAlDom(tema: TemaPreferencia): "papel" | "obsidiana" {
   return efectivo;
 }
 
+/** Aplica la paleta sobre `document.documentElement.dataset.paleta` en temas claros y oscuros. */
+export function aplicarPaletaAlDom(paleta: PaletaPreferida): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (paleta === "ninguna") {
+    delete root.dataset.paleta;
+    return;
+  }
+  root.dataset.paleta = paleta;
+}
+
+/** Aplica la densidad visual sobre `document.documentElement.dataset.densidad`. */
+export function aplicarDensidadAlDom(densidad: DensidadUi): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.densidad = densidad;
+}
+
+function esRegistro(valor: unknown): valor is Record<string, unknown> {
+  return typeof valor === "object" && valor !== null && !Array.isArray(valor);
+}
+
+/** Valida y completa un objeto parcial de preferencias sin descartar claves auxiliares. */
+export function normalizarPreferenciasUi(
+  crudo: Record<string, unknown> | PreferenciasUi,
+  temaFallback?: TemaPreferencia,
+): PreferenciasUi {
+  const entrada = crudo as Record<string, unknown>;
+  const tema = entrada.tema;
+  const paleta = entrada.paleta;
+  const densidad = entrada.densidad;
+  const toastPosicion = entrada.toast_posicion;
+  return {
+    tema:
+      tema === "papel" || tema === "obsidiana" || tema === "sistema"
+        ? tema
+        : (temaFallback ?? PREFERENCIAS_UI_DEFAULT.tema),
+    paleta:
+      paleta === "ninguna" || paleta === "lino" || paleta === "argenpos"
+        ? paleta
+        : PREFERENCIAS_UI_DEFAULT.paleta,
+    sidebar_colapsada:
+      typeof entrada.sidebar_colapsada === "boolean"
+        ? entrada.sidebar_colapsada
+        : PREFERENCIAS_UI_DEFAULT.sidebar_colapsada,
+    densidad:
+      densidad === "compacta" || densidad === "comoda"
+        ? densidad
+        : PREFERENCIAS_UI_DEFAULT.densidad,
+    toast_posicion:
+      toastPosicion === "top-left" ||
+      toastPosicion === "top-center" ||
+      toastPosicion === "top-right" ||
+      toastPosicion === "bottom-left" ||
+      toastPosicion === "bottom-center" ||
+      toastPosicion === "bottom-right"
+        ? toastPosicion
+        : PREFERENCIAS_UI_DEFAULT.toast_posicion,
+    tabs: esRegistro(entrada.tabs)
+      ? Object.fromEntries(
+          Object.entries(entrada.tabs).filter(([, v]) => typeof v === "string") as [string, string][],
+        )
+      : {},
+    filtros: esRegistro(entrada.filtros) ? entrada.filtros : {},
+    pos: esRegistro(entrada.pos) ? entrada.pos : {},
+  };
+}
+
+/** Lee la caché anti-parpadeo de `localStorage`; nunca reemplaza al valor guardado en base. */
+export function leerPreferenciasUi(): PreferenciasUi {
+  try {
+    let crudo: Record<string, unknown> = {};
+    const json = window.localStorage.getItem(CLAVE_PREFERENCIAS_UI_LOCAL);
+    if (json) {
+      const parsed: unknown = JSON.parse(json);
+      if (esRegistro(parsed)) {
+        crudo = parsed;
+      }
+    }
+    const temaLocal = leerTemaLocal();
+    const paletaLocal = window.localStorage.getItem(CLAVE_PALETA_LOCAL);
+    return normalizarPreferenciasUi({
+      ...crudo,
+      tema: temaLocal ?? crudo.tema,
+      paleta: paletaLocal ?? crudo.paleta,
+    });
+  } catch {
+    return { ...PREFERENCIAS_UI_DEFAULT };
+  }
+}
+
+/** Escribe la caché anti-parpadeo solo después de leer o guardar en la base de datos. */
+export function guardarPreferenciasUiCache(
+  preferencias: PreferenciasUi,
+  temaGuardadoEn?: string | null,
+): void {
+  try {
+    const normalizadas = normalizarPreferenciasUi(preferencias);
+    window.localStorage.setItem(CLAVE_PREFERENCIAS_UI_LOCAL, JSON.stringify(normalizadas));
+    guardarTemaLocal(normalizadas.tema);
+    window.localStorage.setItem(CLAVE_PALETA_LOCAL, normalizadas.paleta);
+    if (temaGuardadoEn) {
+      window.localStorage.setItem(CLAVE_TEMA_GUARDADO_EN, temaGuardadoEn);
+    } else {
+      window.localStorage.removeItem(CLAVE_TEMA_GUARDADO_EN);
+    }
+  } catch {
+    // En entornos restringidos las preferencias igual se aplican en memoria durante la sesión.
+  }
+}
+
+/** Extrae las preferencias de interfaz desde un perfil leído de la base de datos. */
+export function preferenciasDesdePerfil(perfil: PerfilComercio): PreferenciasUi {
+  let crudo: Record<string, unknown> = {};
+  if (perfil.preferencias_json) {
+    try {
+      const parsed: unknown = JSON.parse(perfil.preferencias_json);
+      if (esRegistro(parsed)) {
+        crudo = parsed;
+      }
+    } catch {
+      // Si el documento heredado está corrupto se aplican los valores por defecto.
+    }
+  }
+  return normalizarPreferenciasUi({ ...crudo, tema: perfil.tema });
+}
+
 /** Obtiene el perfil comercial (sin sesión devuelve versión pública mínima en Tauri). */
 export async function obtenerPerfilComercio(): Promise<PerfilComercio> {
   if (!enEntornoTauri()) {
@@ -191,7 +359,22 @@ export async function guardarPerfilComercio(perfil: PerfilComercio): Promise<Per
     perfil,
   });
   const completo: PerfilComercio = { ...PERFIL_PREVIEW_DEFAULT, ...guardado };
-  guardarTemaLocal(completo.tema);
-  aplicarTemaAlDom(completo.tema);
+  const preferencias = preferenciasDesdePerfil(completo);
+  aplicarTemaAlDom(preferencias.tema);
+  aplicarPaletaAlDom(preferencias.paleta);
+  guardarPreferenciasUiCache(preferencias, completo.tema_guardado_en);
   return completo;
+}
+
+/** Persiste tema, paleta y preferencias de interfaz con un único comando granular. */
+export async function invocarGuardarPreferenciasUi(
+  parche: ParchePreferenciasUi,
+): Promise<PerfilComercio> {
+  const guardado = await invocarSeguro<Partial<PerfilComercio>>("guardar_preferencias_ui", {
+    token: obtenerTokenSesion(),
+    tema: parche.tema ?? null,
+    paleta: parche.paleta ?? null,
+    preferencias: parche.preferencias ?? null,
+  });
+  return { ...PERFIL_PREVIEW_DEFAULT, ...guardado };
 }

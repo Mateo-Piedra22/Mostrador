@@ -1,8 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PanelVentas } from "./PanelVentas";
 import { ProveedorPerfil, MODULOS_DEFAULT } from "../lib/ContextoPerfil";
 import { ProveedorSesion } from "../lib/ContextoSesion";
+import {
+  limpiarDeepLinksPendientes,
+  solicitarFiltroVista,
+  solicitarSeleccionEntidad,
+} from "../lib/navegacion";
 import type {
   DevolucionResumen,
   MedioPago,
@@ -138,6 +143,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  limpiarDeepLinksPendientes();
   limpiarMockTauri();
 });
 
@@ -432,6 +438,69 @@ describe("PanelVentas (pruebas reales con mock IPC y RBAC)", () => {
         { comando: "reintentar_item_arca", args: { token: "token-mock-prueba", id: 15 } },
       ]);
       expect(screen.getByRole("status")).toHaveTextContent(/Comprobante fiscal reenviado/i);
+    });
+  });
+
+  it("consume deep-links de selección/filtro al montar y en eventos, y cierra el QR con Escape", async () => {
+    instalarMockTauri(
+      {
+        listar_ventas: () => [VENTA_RESUMEN_BASE],
+        listar_devoluciones: () => [],
+        listar_medios_pago: () => MEDIOS_BASE,
+        obtener_venta_detalle: () => crearDetalle(true),
+        listar_cola_arca: () => [
+          {
+            id: 21,
+            venta_id: 42,
+            devolucion_id: null,
+            tipo_comprobante: 6,
+            punto_venta: 1,
+            numero_comprobante: 15,
+            estado: "emitido",
+            cae: "74123456789012",
+            cae_vencimiento: "2027-01-10",
+            qr_payload: "https://www.arca.gob.ar/fe/qr/?p=eyJ2ZXIiOjF9",
+            error_ultimo: "",
+            intentos: 1,
+            creado_en: "2026-12-28 10:01",
+            qr_geometria: {
+              size: 21,
+              rects: [{ x: 0, y: 0, w: 7, h: 1 }],
+            },
+          },
+        ],
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    solicitarFiltroVista("ventas", "Admin Test");
+    solicitarSeleccionEntidad({ tipo: "venta", id: 42, texto: "Ticket #42" });
+
+    render(
+      <ProveedorPerfil modulosIniciales={{ ...MODULOS_DEFAULT, mod_arca_fiscal: true }}>
+        <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+          <PanelVentas />
+        </ProveedorSesion>
+      </ProveedorPerfil>,
+    );
+
+    expect(await screen.findByRole("region", { name: /Detalle de venta #42/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Buscar ventas/i)).toHaveValue("Admin Test");
+
+    // También atiende eventos disparados con la vista ya montada.
+    act(() => {
+      solicitarFiltroVista("ventas", "Consumidor final");
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Buscar ventas/i)).toHaveValue("Consumidor final");
+    });
+
+    // El modal nativo de QR gestionado por useModalAccesible se cierra con Escape.
+    fireEvent.click(await screen.findByRole("button", { name: /^Ver QR$/i }));
+    const dialogoQr = await screen.findByRole("dialog", { name: /Código QR fiscal/i });
+    fireEvent.keyDown(dialogoQr, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Código QR fiscal/i })).not.toBeInTheDocument();
     });
   });
 });

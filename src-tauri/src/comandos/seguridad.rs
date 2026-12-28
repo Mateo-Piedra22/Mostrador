@@ -33,20 +33,34 @@ pub fn obtener_sesion_actual(
     bd.con_conexion(|conn| seguridad::resolver_sesion(conn, token.as_deref()))
 }
 
-/// Inicia sesión con usuario y PIN (Argon2id + rate-limiting) y devuelve un token CSPRNG.
+/// Inicia sesión con usuario y PIN (Argon2id fuera del lock y del hilo principal + rate-limiting).
 #[tauri::command]
-pub fn iniciar_sesion(
+pub async fn iniciar_sesion(
     usuario_nombre: String,
     pin: String,
     bd: State<'_, BaseDatos>,
 ) -> Result<ResultadoLogin, ErrorMostrador> {
-    bd.con_conexion(|conn| seguridad::iniciar_sesion(conn, &usuario_nombre, &pin))
+    let bd_clon = bd.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        seguridad::iniciar_sesion_sin_lock(&bd_clon, &usuario_nombre, &pin)
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error iniciando sesión: {e}")))?
 }
 
-/// Cierra y revoca la sesión activa.
+/// Cierra y revoca la sesión activa, deteniendo el servidor del escáner móvil.
 #[tauri::command]
-pub fn cerrar_sesion(token: String, bd: State<'_, BaseDatos>) -> Result<(), ErrorMostrador> {
-    bd.con_conexion(|conn| seguridad::cerrar_sesion(conn, &token))
+pub fn cerrar_sesion(
+    token: String,
+    gestor_escaner: State<'_, crate::escaner::servidor::GestorEscanerMovil>,
+    bd: State<'_, BaseDatos>,
+) -> Result<(), ErrorMostrador> {
+    bd.con_conexion(|conn| seguridad::cerrar_sesion(conn, &token))?;
+    gestor_escaner.detener_con_motivo(
+        "sesion_cerrada",
+        "Se cerró la sesión de usuario y se detuvo el escáner móvil.",
+    );
+    Ok(())
 }
 
 /// Lista los supervisores activos con PIN que poseen el permiso requerido (`BE-19`).
@@ -62,9 +76,9 @@ pub fn listar_supervisores_autorizacion(
     })
 }
 
-/// Solicita autorización puntual con PIN de supervisor y devuelve token CSPRNG single-use (`BE-04`, `BE-19`).
+/// Solicita autorización puntual con PIN de supervisor fuera del lock y del hilo principal (`BE-04`, `BE-19`, `N-P1-22`).
 #[tauri::command]
-pub fn autorizar_supervisor(
+pub async fn autorizar_supervisor(
     token: Option<String>,
     usuario_supervisor: String,
     pin: String,
@@ -72,10 +86,20 @@ pub fn autorizar_supervisor(
     motivo: String,
     bd: State<'_, BaseDatos>,
 ) -> Result<AutorizacionSupervisor, ErrorMostrador> {
-    bd.con_conexion(|conn| {
-        let actor = seguridad::resolver_sesion(conn, token.as_deref())?;
-        seguridad::autorizar_supervisor(conn, &actor, &usuario_supervisor, &pin, &permiso, &motivo)
+    let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, token.as_deref()))?;
+    let bd_clon = bd.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        seguridad::autorizar_supervisor_sin_lock(
+            &bd_clon,
+            &actor,
+            &usuario_supervisor,
+            &pin,
+            &permiso,
+            &motivo,
+        )
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error en autorización de supervisor: {e}")))?
 }
 
 /// Lee las políticas de seguridad vigentes (requiere `config.manage` o `users.manage`, `BE-06`).
@@ -94,7 +118,7 @@ pub fn obtener_config_seguridad(
                 "No tenés permiso para consultar las políticas de seguridad.".to_string(),
             ));
         }
-        Ok(seguridad::obtener_config_seguridad(conn))
+        seguridad::obtener_config_seguridad(conn)
     })
 }
 

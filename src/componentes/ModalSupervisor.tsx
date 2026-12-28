@@ -8,6 +8,8 @@ import {
   type SupervisorDisponible,
 } from "../lib/seguridad";
 import { validarPin } from "../lib/validacion";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
+import { useModalAccesible } from "./ui/useModalAccesible";
 
 interface Props {
   abierto: boolean;
@@ -80,6 +82,20 @@ export function ModalSupervisor({
     return undefined;
   }, [abierto, permiso]);
 
+  useEffect(() => {
+    const dlg = refDialog.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
+
+  useModalAccesible({
+    abierto,
+    contenedor: refDialog,
+    focoInicial: `#${CSS.escape(idPin)}`,
+    alEscape: verificando ? undefined : onCerrar,
+  });
+
   async function manejarSubmit(ev: FormEvent) {
     ev.preventDefault();
     setError(null);
@@ -135,11 +151,7 @@ export function ModalSupervisor({
           <p className="texto-suave">
             {descripcion} Permiso requerido: <span className="mono">{permiso}</span>.
           </p>
-          {error && (
-            <div className="alerta err" role="alert">
-              <span>{error}</span>
-            </div>
-          )}
+          {error && <AvisoEnLinea tono="err">{error}</AvisoEnLinea>}
           <div className="campo">
             <label htmlFor={idSupervisor}>Supervisor</label>
             {supervisores.length > 0 ? (
@@ -178,7 +190,6 @@ export function ModalSupervisor({
               inputMode="numeric"
               minLength={4}
               maxLength={12}
-              autoFocus
               value={pin}
               onChange={(e) => setPin(e.target.value)}
               placeholder="4 a 12 dígitos"

@@ -1,5 +1,6 @@
 //! Comandos IPC de Tauri para el core transaccional de Fase 2.
 
+use rusqlite::OptionalExtension;
 use tauri::State;
 
 use crate::db::BaseDatos;
@@ -13,7 +14,7 @@ use crate::transacciones::clientes::{
     self, ClienteResumen, EntradaCliente, EntradaPagoCliente, ExportacionCliente, LibroCliente,
 };
 use crate::transacciones::devoluciones::{self, DevolucionResumen, EntradaDevolucion};
-use crate::transacciones::medios_pago::{self, DenominacionEfectivo, EntradaMedioPago, MedioPago};
+use crate::transacciones::medios_pago::{self, DenominacionEfectivo, MedioPago};
 use crate::transacciones::presupuestos::{
     self, EntradaPresupuesto, PresupuestoDetalle, PresupuestoResumen,
 };
@@ -33,19 +34,6 @@ pub fn listar_medios_pago(
             let _actor = seguridad::resolver_sesion(conn, token.as_deref())?;
         }
         medios_pago::listar_medios_pago(conn, solo_activos)
-    })
-}
-
-/// Crea o actualiza un medio de pago dinámico (requiere `config.manage`).
-#[tauri::command]
-pub fn guardar_medio_pago(
-    token: Option<String>,
-    entrada: EntradaMedioPago,
-    bd: State<'_, BaseDatos>,
-) -> Result<MedioPago, ErrorMostrador> {
-    bd.con_conexion(|conn| {
-        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "config.manage")?;
-        medios_pago::guardar_medio_pago(conn, &actor, &entrada)
     })
 }
 
@@ -140,20 +128,6 @@ pub fn retomar_carrito(
     })
 }
 
-/// Descarta un ticket en espera.
-#[tauri::command]
-pub fn descartar_espera(
-    token: Option<String>,
-    clave_sesion: String,
-    espera_id: i64,
-    bd: State<'_, BaseDatos>,
-) -> Result<CarritoYEsperas, ErrorMostrador> {
-    bd.con_conexion(|conn| {
-        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
-        carritos::descartar_espera(conn, &clave_sesion, espera_id)
-    })
-}
-
 /// Confirma una venta en una única transacción ACID (requiere `pos.sell`).
 /// Si `impresion_automatica` está activa y falla la impresora, NO revierte la venta e informa en `advertencia_impresion`.
 #[tauri::command]
@@ -164,10 +138,23 @@ pub fn confirmar_venta(
 ) -> Result<VentaDetalle, ErrorMostrador> {
     let (mut detalle, auto_print, cfg_imp) = bd.con_conexion(|conn| {
         let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        // P0-C: en un replay idempotente no reimprimir el ticket original.
+        let clave_existente: bool = if let Some(ref clave) = entrada.idempotency_key {
+            let existe: Option<i64> = conn
+                .query_row(
+                    "SELECT venta_id FROM ventas_idempotencia WHERE clave = ?1",
+                    [clave.trim()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            existe.is_some()
+        } else {
+            false
+        };
         let det = ventas::confirmar_venta(conn, &actor, &entrada)?;
         let perf = crate::db::perfil::obtener_perfil_completo(conn)?;
         let cfg = crate::impresion::escpos::obtener_config_impresora(conn)?;
-        Ok((det, perf.impresion_automatica, cfg))
+        Ok((det, !clave_existente && perf.impresion_automatica, cfg))
     })?;
     if auto_print && cfg_imp.tipo_conexion != "navegador" {
         let res_imp = bd
@@ -307,29 +294,50 @@ pub fn anular_movimiento_caja(
 }
 
 /// Cierra el turno de caja activo con conteo por billetes o monto directo (requiere `cash.close`).
-/// Si `respaldar_al_cerrar_turno` está activo, dispara un respaldo silencioso no bloqueante.
+/// Si `respaldar_al_cerrar_turno` está activo, dispara el respaldo **fuera del lock SQLite** y del hilo principal.
 #[tauri::command]
-pub fn cerrar_turno(
+pub async fn cerrar_turno(
     token: Option<String>,
     entrada: EntradaCerrarTurno,
     bd: State<'_, BaseDatos>,
 ) -> Result<TurnoCaja, ErrorMostrador> {
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| {
+    let (turno, debe_respaldar) = bd.con_conexion(|conn| {
         let actor = seguridad::exigir_permiso(conn, token.as_deref(), "cash.close")?;
         let turno = caja::cerrar_turno(conn, &actor, &entrada)?;
-        if let Ok(cfg_bk) = crate::reportes::respaldos::obtener_config_respaldo(conn) {
-            if cfg_bk.respaldar_al_cerrar_turno {
-                if let Err(err) = crate::reportes::respaldos::crear_respaldo_comprimido(conn, &dir)
-                {
-                    eprintln!(
-                        "Advertencia al respaldar automáticamente tras cierre de turno: {err}"
-                    );
-                }
+        let respaldar = crate::reportes::respaldos::obtener_config_respaldo(conn)
+            .map(|cfg| cfg.respaldar_al_cerrar_turno)
+            .unwrap_or(false);
+        Ok((turno, respaldar))
+    })?;
+    if debe_respaldar {
+        let bd_clon = bd.inner().clone();
+        let dir_log = dir.clone();
+        let res_bk = tauri::async_runtime::spawn_blocking(move || {
+            crate::reportes::respaldos::crear_respaldo_comprimido_sin_lock(&bd_clon, &dir)
+        })
+        .await;
+        match res_bk {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                crate::logging::escribir_log_archivo(
+                    &dir_log,
+                    "WARN",
+                    "respaldos",
+                    &format!("Advertencia al respaldar tras cierre de turno: {err}"),
+                );
+            }
+            Err(err) => {
+                crate::logging::escribir_log_archivo(
+                    &dir_log,
+                    "WARN",
+                    "respaldos",
+                    &format!("Fallo en tarea de respaldo post-cierre de turno: {err}"),
+                );
             }
         }
-        Ok(turno)
-    })
+    }
+    Ok(turno)
 }
 
 /// Lista los últimos turnos de caja (requiere `sales.view`, `cash.open` o `reports.view`, `BE-06`).

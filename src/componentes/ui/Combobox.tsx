@@ -2,7 +2,7 @@
  * Combobox buscable ARIA 1.2 con coincidencia sin tildes, subtexto, miniatura y acción `+ Crear`.
  */
 
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Plus, Search, X } from "lucide-react";
 import { normalizarTextoBusqueda } from "../../lib/soporte";
 
@@ -43,6 +43,22 @@ export function Combobox({
   const [query, setQuery] = useState("");
   const [activa, setActiva] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const blurTimerRef = useRef<number | null>(null);
+  const listboxRef = useRef<HTMLUListElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!abierto) return;
+    const el = listboxRef.current?.querySelector<HTMLElement>(`#${CSS.escape(listId)}-op-${activa}`);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [abierto, activa, listId]);
 
   const seleccionada = useMemo(
     () => opciones.find((o) => o.valor === valor) ?? null,
@@ -91,6 +107,10 @@ export function Combobox({
         setAbierto(false);
       }
     } else if (ev.key === "Escape") {
+      if (abierto) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
       setAbierto(false);
       setQuery("");
     }
@@ -119,11 +139,19 @@ export function Combobox({
           placeholder={seleccionada ? seleccionada.etiqueta : placeholder || etiquetaVacio}
           value={textoMostrado}
           onFocus={() => {
+            if (blurTimerRef.current !== null) {
+              window.clearTimeout(blurTimerRef.current);
+              blurTimerRef.current = null;
+            }
             setAbierto(true);
             setQuery("");
           }}
           onBlur={() => {
-            window.setTimeout(() => setAbierto(false), 140);
+            if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = window.setTimeout(() => {
+              setAbierto(false);
+              blurTimerRef.current = null;
+            }, 140);
           }}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -148,7 +176,7 @@ export function Combobox({
       </div>
 
       {abierto && (
-        <ul id={listId} role="listbox" className="combobox-listbox">
+        <ul ref={listboxRef} id={listId} role="listbox" className="combobox-listbox">
           {filtradas.map((op, idx) => (
             <li
               key={op.valor}

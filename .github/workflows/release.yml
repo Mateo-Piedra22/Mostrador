@@ -46,14 +46,65 @@ jobs:
       - name: Ejecutar ESLint
         run: pnpm lint
 
-      - name: Ejecutar pruebas unitarias (Vitest)
-        run: pnpm test
+      - name: Ejecutar pruebas unitarias con cobertura (Vitest)
+        run: pnpm test:coverage
 
       - name: Compilar frontend de producción
         run: pnpm build
 
       - name: Verificar documentación y versiones sincronizadas
         run: pnpm docs:verificar
+
+      - name: Verificar diseño, tokens y copy humano (UI gate)
+        run: node scripts/verificar-ui.mjs
+
+      - name: Verificar contrato IPC (camelCase)
+        run: node scripts/verificar-ipc.mjs
+
+  e2e:
+    name: Pre-release E2E, Visual, Responsive y WCAG (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Obtener código fuente
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (Node 24)
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node 24)
+        with:
+          node-version: "22.22.2"
+          cache: pnpm
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Verificar contrato IPC (camelCase)
+        run: node scripts/verificar-ipc.mjs
+
+      - name: Instalar Chromium para Playwright
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Compilar frontend de producción
+        run: pnpm build
+
+      - name: Ejecutar pruebas E2E y WCAG 2.2 AA+
+        env:
+          PW_SCREENSHOT_DIR: test-results
+        run: pnpm exec playwright test
+
+      - name: Subir artefactos Playwright ante fallo
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-release-fallos
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   verificar-rust:
     name: Pre-release Rust (Fmt, Clippy y Tests)
@@ -103,17 +154,17 @@ jobs:
       - name: Auditar dependencias npm/pnpm (bloqueante)
         run: pnpm audit --audit-level=high
 
-      - name: Instalar cargo-audit precompilado
+      - name: Instalar cargo-audit precompilado (versión fijada)
         uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11 (composite)
         with:
-          tool: cargo-audit
+          tool: cargo-audit@0.23.0
 
       - name: Auditar dependencias Cargo (bloqueante)
         run: cargo audit --file src-tauri/Cargo.lock
 
   publicar:
     name: Compilar, firmar y publicar release
-    needs: [verificar-frontend, verificar-rust, verificar-seguridad]
+    needs: [verificar-frontend, verificar-rust, verificar-seguridad, e2e]
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:
@@ -176,9 +227,9 @@ jobs:
           args: --latest --strip header
 
       - name: Compilar instalador Windows NSIS y publicar latest.json
-        # En push de tag se publica directamente solo tras aprobar los 3 jobs de verificación
-        # para mantener operativo el endpoint latest.json del actualizador; en ejecución manual
-        # se respeta inputs.es_borrador (borrador por defecto).
+        # En push de tag se publica como borrador por defecto para evitar publicaciones
+        # automáticas accidentales; la promoción a release público es manual. En ejecución
+        # manual (workflow_dispatch) se respeta inputs.es_borrador (borrador por defecto).
         uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1 (Node 24)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -188,10 +239,35 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Mostrador v__VERSION__"
           releaseBody: ${{ steps.notas.outputs.content }}
-          releaseDraft: ${{ github.event_name == 'workflow_dispatch' && inputs.es_borrador == true }}
+          releaseDraft: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.es_borrador == true) }}
           prerelease: false
           updaterJsonPreferNsis: true
           args: -- --locked
+
+      - name: Validar estructura de latest.json del actualizador
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $dirTmp = Join-Path $env:RUNNER_TEMP "validar-latest"
+          New-Item -ItemType Directory -Force -Path $dirTmp | Out-Null
+          gh release download "${{ steps.version.outputs.tag }}" --pattern "latest.json" --dir $dirTmp --clobber
+          $ruta = Join-Path $dirTmp "latest.json"
+          if (-not (Test-Path $ruta)) {
+            throw "No se encontró latest.json en el release '${{ steps.version.outputs.tag }}'."
+          }
+          $latest = Get-Content $ruta -Raw | ConvertFrom-Json
+          if ($latest.version -ne "${{ steps.version.outputs.version }}") {
+            throw "latest.json version '$($latest.version)' no coincide con '${{ steps.version.outputs.version }}'."
+          }
+          if (-not $latest.pub_date) {
+            throw "latest.json no contiene 'pub_date'."
+          }
+          $win = $latest.platforms.'windows-x86_64'
+          if (-not $win -or -not $win.url -or -not $win.signature) {
+            throw "latest.json no contiene plataforma 'windows-x86_64' con 'url' y 'signature'."
+          }
+          Write-Host "latest.json validado correctamente para v$($latest.version)."
 
       - name: Generar y subir SHA256SUMS.txt al release
         shell: pwsh

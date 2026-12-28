@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Printer, RefreshCw, Save } from "lucide-react";
-import { toast } from "sonner";
+import { notificar } from "../../lib/avisos";
 import { parsearEnteroNoNegativo } from "../../lib/dinero";
 import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
 import {
@@ -43,7 +43,13 @@ export function FormularioImpresora({
       puedeImprimir ? listarImpresorasSistema() : Promise.resolve([]),
     ]);
     if (impRes.status === "fulfilled") setCfgImp(impRes.value);
-    else toast.error(extraerMensajeError(impRes.reason, "No se pudo leer la configuración de impresora."));
+    else {
+      notificar({
+        id: "impresora-cargar-err",
+        tono: "error",
+        texto: extraerMensajeError(impRes.reason, "No se pudo leer la configuración de impresora."),
+      });
+    }
     if (listaRes.status === "fulfilled") setImpresoras(listaRes.value);
   }, [puedeImprimir]);
 
@@ -61,9 +67,17 @@ export function FormularioImpresora({
       if (onGuardarExtra) {
         await onGuardarExtra();
       }
-      toast.success("Configuración de impresora guardada.");
+      notificar({
+        id: "impresora-guardar-ok",
+        tono: "exito",
+        texto: "Configuración de impresora guardada.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo guardar la impresora."));
+      notificar({
+        id: "impresora-guardar-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo guardar la impresora."),
+      });
     } finally {
       setProcesando(false);
     }
@@ -245,9 +259,19 @@ export function FormularioImpresora({
               disabled={!puedeImprimir || !enEntornoTauri()}
               onClick={() =>
                 void imprimirTicketPrueba()
-                  .then((msg) => toast.success(msg))
+                  .then((msg) =>
+                    notificar({
+                      id: "impresora-prueba-ok",
+                      tono: "exito",
+                      texto: msg,
+                    }),
+                  )
                   .catch((err) =>
-                    toast.error(extraerMensajeError(err, "No se pudo imprimir el ticket de prueba.")),
+                    notificar({
+                      id: "impresora-prueba-err",
+                      tono: "error",
+                      texto: extraerMensajeError(err, "No se pudo imprimir el ticket de prueba."),
+                    }),
                   )
               }
             >
@@ -260,9 +284,19 @@ export function FormularioImpresora({
               disabled={!puedeImprimir || !enEntornoTauri()}
               onClick={() =>
                 void abrirCajonDinero()
-                  .then((msg) => toast.success(msg))
+                  .then((msg) =>
+                    notificar({
+                      id: "impresora-cajon-ok",
+                      tono: "exito",
+                      texto: msg,
+                    }),
+                  )
                   .catch((err) =>
-                    toast.error(extraerMensajeError(err, "No se pudo abrir el cajón.")),
+                    notificar({
+                      id: "impresora-cajon-err",
+                      tono: "error",
+                      texto: extraerMensajeError(err, "No se pudo abrir el cajón."),
+                    }),
                   )
               }
             >

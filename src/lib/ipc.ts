@@ -108,6 +108,22 @@ export async function invocarSeguro<T>(
     ) {
       manejadorSesionInvalida?.(err.codigo, err.mensaje);
     }
+    if (comando !== "registrar_error_front" && !esErrorMostrador(err)) {
+      const mensaje = extraerMensajeError(
+        err,
+        "Error inesperado en la comunicación con el backend.",
+      );
+      const stack = err instanceof Error && err.stack ? err.stack.slice(0, 4000) : null;
+      void invoke("registrar_error_front", {
+        token: obtenerTokenSesion(),
+        codigo: "IPC_ERROR",
+        mensaje,
+        stack,
+        modulo: "ipc",
+      }).catch(() => {
+        // Best-effort: si falla el propio registro no se reintenta ni se altera el error original.
+      });
+    }
     throw err;
   }
 }

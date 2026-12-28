@@ -2,7 +2,7 @@
  * Alta de compra multi-ítem con buscador server-side (sin tope fijo de 200 productos — `CHW-013`).
  */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Combobox, type OpcionCombobox } from "../ui/Combobox";
 import { TablaDatos } from "../ui/TablaDatos";
@@ -30,6 +30,7 @@ import {
 } from "../../lib/escanerHid";
 import { useConfigEscanerHid } from "../../lib/escaner_movil";
 import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
 
 export function FormNuevaCompra({
   proveedores,
@@ -118,12 +119,18 @@ export function FormNuevaCompra({
         .then((pag) => {
           if (seq === searchSeqRef.current) setResultados(pag.items);
         })
-        .catch(() => {
-          if (seq === searchSeqRef.current) setResultados([]);
+        .catch((err) => {
+          if (seq === searchSeqRef.current) {
+            setResultados([]);
+            onAviso({
+              tipo: "err",
+              texto: extraerMensajeError(err, "No se pudo buscar productos en el catálogo."),
+            });
+          }
         });
     }, busqProd.trim() ? 180 : 0);
     return () => window.clearTimeout(timer);
-  }, [busqProd]);
+  }, [busqProd, onAviso]);
 
   const opcionesProd = useMemo<OpcionCombobox[]>(
     () =>
@@ -232,6 +239,7 @@ export function FormNuevaCompra({
       setItemsCompra([]);
       setCompNro("");
       setActualizarPrecioVenta(false);
+      emitirDatosActualizados();
       if (res.alertas_suba_costo && res.alertas_suba_costo.length > 0) {
         const resumen = res.alertas_suba_costo
           .map((a) => `${a.nombre} (+${a.suba_pct_texto})`)
@@ -375,6 +383,7 @@ export function FormNuevaCompra({
         </div>
 
         {itemsCompra.length > 0 && (
+          <div style={{ "--tabla-max-h": "var(--tabla-max-h-drawer)" } as CSSProperties}>
           <TablaDatos
             ariaLabel="Renglones de compra"
             filas={itemsCompra}
@@ -433,6 +442,7 @@ export function FormNuevaCompra({
               },
             ]}
           />
+          </div>
         )}
 
         <div className="acciones-fila" style={{ justifyContent: "space-between" }}>

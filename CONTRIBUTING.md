@@ -3,8 +3,8 @@
 ¡Gracias por contribuir a **Mostrador (ArgenPOS Lite Local)**!
 
 ## Requisitos del entorno
-- **Node.js** `>= 22.22.2` (`engines` en `package.json` y workflows; exigido por `jsdom 31.3.0`) y **pnpm** `11.x`
-- **Rust** `>= 1.89` (`rust-version` en `src-tauri/Cargo.toml`) con `rustfmt`, `clippy` y, recomendado, `cargo-audit`
+- **Node.js** `>= 22.22.2` (`.nvmrc`/`.node-version` = `22.22.2`, `engines` en `package.json` y workflows; exigido por `jsdom 31.3.0`) y **pnpm** `11.x`
+- **Rust** `>= 1.89` (`rust-version` en `src-tauri/Cargo.toml`) con `rustfmt`, `clippy` y, recomendado, `cargo-audit@0.23.0`
 - **Git** `>= 2.40`
 - **Playwright Chromium** *(para E2E local: `pnpm exec playwright install chromium`)*
 - **Python 3** *(opcional, solo para regenerar iconos PNG/ICO con `pnpm iconos:generar`)*
@@ -62,8 +62,8 @@ pnpm audit --audit-level=high
 cargo audit --file src-tauri/Cargo.lock   # si tenés cargo-audit instalado
 ```
 
-`pnpm verificar:todo` ejecuta: `typecheck`, `lint`, `test` (Vitest), `build`, `docs:verificar`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test`.
-En `.github/workflows/ci.yml` también corren **`pnpm test:coverage`**, **`node scripts/verificar-ui.mjs`**, **`pnpm exec playwright test`** (`axe-core` WCAG 2.2 AA+) y los audits bloqueantes de `pnpm` y `cargo`.
+`pnpm verificar:todo` ejecuta: `typecheck` (`tsconfig.json` + `tsconfig.e2e.json`), `lint`, `test:coverage` (Vitest), `build`, `docs:verificar`, `verificar-ui.mjs`, `verificar-ipc.mjs`, `playwright test`, `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` y `cargo test --locked`.
+En `.github/workflows/ci.yml` también corren los audits bloqueantes de `pnpm` y `cargo-audit@0.23.0` y se suben artefactos de Playwright ante fallos (`if: failure()`).
 
 *(Nota sobre `scripts/generar-docs.mjs`: resuelve permisos fijos, `match` dinámicos como `exportar_csv_reporte`, expresiones `OR`, helpers locales `fn exigir_*` y accesos públicos parciales; también reporta claves foráneas sin índice líder y duplicaciones SSOT en `docs/ESQUEMA_BD.md`.)*
 

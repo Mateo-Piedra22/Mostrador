@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Download, Edit3, FileSpreadsheet, Plus, UserX } from "lucide-react";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
@@ -14,6 +15,15 @@ import {
 } from "../lib/dinero";
 import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
 import { etiquetaCondicionIva } from "../lib/etiquetas";
+import {
+  consumirFiltroPendiente,
+  consumirSeleccionEntidad,
+  emitirDatosActualizados,
+  EVENTO_APLICAR_FILTRO,
+  EVENTO_SELECCIONAR_ENTIDAD,
+  type FiltroPendiente,
+  type SeleccionEntidadPendiente,
+} from "../lib/navegacion";
 import { descargarArchivoTexto, exportarCsvReporte } from "../lib/reportes_impresion";
 import {
   anonimizarCliente,
@@ -61,6 +71,8 @@ export function PanelClientes() {
   const [pagoAAnularId, setPagoAAnularId] = useState<number | null>(null);
   const [clienteAAnonimizar, setClienteAAnonimizar] = useState<ClienteResumen | null>(null);
   const [procesando, setProcesando] = useState(false);
+  const [guardandoCli, setGuardandoCli] = useState(false);
+  const [registrandoPago, setRegistrandoPago] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
   const cargar = useCallback(async () => {
@@ -79,6 +91,46 @@ export function PanelClientes() {
   useEffect(() => {
     void cargar();
   }, [cargar]);
+
+  const abrirLibroCliente = useCallback(async (id: number) => {
+    try {
+      setLibro(await obtenerLibroCliente(id));
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "No se pudo abrir el libro."),
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    const pendiente = consumirSeleccionEntidad("cliente");
+    if (pendiente) {
+      void abrirLibroCliente(pendiente.id);
+    }
+    const filtroPend = consumirFiltroPendiente("clientes");
+    if (filtroPend) {
+      setBusqueda(filtroPend.termino);
+    }
+    const onSeleccion = (ev: Event) => {
+      const det = (ev as CustomEvent<SeleccionEntidadPendiente>).detail;
+      if (det?.tipo === "cliente") {
+        void abrirLibroCliente(det.id);
+      }
+    };
+    const onFiltro = (ev: Event) => {
+      const det = (ev as CustomEvent<FiltroPendiente>).detail;
+      if (det?.vista === "clientes") {
+        setBusqueda(det.termino);
+      }
+    };
+    window.addEventListener(EVENTO_SELECCIONAR_ENTIDAD, onSeleccion);
+    window.addEventListener(EVENTO_APLICAR_FILTRO, onFiltro);
+    return () => {
+      window.removeEventListener(EVENTO_SELECCIONAR_ENTIDAD, onSeleccion);
+      window.removeEventListener(EVENTO_APLICAR_FILTRO, onFiltro);
+    };
+  }, [abrirLibroCliente]);
 
   const clientesFiltrados = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
@@ -153,11 +205,13 @@ export function PanelClientes() {
 
   async function manejarGuardar(ev: FormEvent) {
     ev.preventDefault();
+    if (guardandoCli) return;
     const limite = parsearCentavosEs(limiteTexto || "0");
     if (limite === null) {
       setAviso({ tipo: "err", texto: "Límite de crédito inválido." });
       return;
     }
+    setGuardandoCli(true);
     try {
       await guardarCliente({
         id: editId,
@@ -173,6 +227,7 @@ export function PanelClientes() {
       const eraEdicion = editId !== null;
       limpiarForm();
       setDrawerFormAbierto(false);
+      emitirDatosActualizados();
       await cargar();
       setAviso({
         tipo: "ok",
@@ -183,17 +238,20 @@ export function PanelClientes() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo guardar el cliente."),
       });
+    } finally {
+      setGuardandoCli(false);
     }
   }
 
   async function manejarPago(ev: FormEvent) {
     ev.preventDefault();
-    if (!libro) return;
+    if (!libro || registrandoPago) return;
     const monto = parsearCentavosEs(pagoMonto);
     if (!monto || monto <= 0) {
       setAviso({ tipo: "err", texto: "Ingresá un monto válido mayor a cero." });
       return;
     }
+    setRegistrandoPago(true);
     try {
       const actualizado = await registrarPagoCliente({
         cliente_id: libro.cliente.id,
@@ -204,6 +262,7 @@ export function PanelClientes() {
       });
       setLibro(actualizado);
       setPagoMonto("");
+      emitirDatosActualizados();
       await cargar();
       setAviso({ tipo: "ok", texto: "Movimiento registrado en la cuenta corriente." });
     } catch (err) {
@@ -211,16 +270,19 @@ export function PanelClientes() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo registrar el movimiento."),
       });
+    } finally {
+      setRegistrandoPago(false);
     }
   }
 
   async function confirmarAnularPago() {
-    if (pagoAAnularId === null) return;
+    if (pagoAAnularId === null || procesando) return;
     setProcesando(true);
     try {
       const res = await anularPagoCliente(pagoAAnularId);
       setLibro(res);
       setPagoAAnularId(null);
+      emitirDatosActualizados();
       await cargar();
       setAviso({ tipo: "ok", texto: "Movimiento revertido en la cuenta corriente." });
     } catch (err) {
@@ -279,6 +341,7 @@ export function PanelClientes() {
       if (libro?.cliente.id === actualizado.id) {
         setLibro({ ...libro, cliente: actualizado });
       }
+      emitirDatosActualizados();
       await cargar();
       setAviso({
         tipo: "ok",
@@ -310,18 +373,16 @@ export function PanelClientes() {
       </div>
 
       {!ctaCteActiva && (
-        <div className="alerta info" role="status">
-          <span>
-            El módulo de cuentas corrientes está desactivado en Configuración. Podés consultar el
-            historial y editar clientes, pero no generar nuevos fiados.
-          </span>
-        </div>
+        <AvisoEnLinea tono="info">
+          El módulo de cuentas corrientes está desactivado en Configuración. Podés consultar el
+          historial y editar clientes, pero no generar nuevos fiados.
+        </AvisoEnLinea>
       )}
 
       {!libro && !drawerFormAbierto && aviso && (
-        <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-          <span>{aviso.texto}</span>
-        </div>
+        <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
+          {aviso.texto}
+        </AvisoEnLinea>
       )}
 
       <Drawer
@@ -333,9 +394,9 @@ export function PanelClientes() {
       >
         <form onSubmit={(e) => void manejarGuardar(e)} className="form-stack">
           {aviso && (
-            <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-              <span>{aviso.texto}</span>
-            </div>
+            <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
+              {aviso.texto}
+            </AvisoEnLinea>
           )}
           <div className="form-grid">
             <div className="campo">
@@ -424,8 +485,12 @@ export function PanelClientes() {
             </div>
           </div>
           <div className="acciones-fila">
-            <button type="submit" className="btn btn-primario">
-              {editId !== null ? "Guardar cambios" : "Registrar cliente"}
+            <button type="submit" className="btn btn-primario" disabled={guardandoCli}>
+              {guardandoCli
+                ? "Guardando…"
+                : editId !== null
+                  ? "Guardar cambios"
+                  : "Registrar cliente"}
             </button>
             <button
               type="button"
@@ -565,53 +630,43 @@ export function PanelClientes() {
               clave: "acciones",
               titulo: "Acciones",
               render: (c) => (
-                <div className="acciones-fila">
+                <div className="acciones-fila" style={{ gap: 4, flexWrap: "nowrap" }}>
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() =>
-                      void obtenerLibroCliente(c.id)
-                        .then(setLibro)
-                        .catch((err) =>
-                          setAviso({
-                            tipo: "err",
-                            texto: extraerMensajeError(err, "No se pudo abrir el libro."),
-                          }),
-                        )
-                    }
+                    onClick={() => void abrirLibroCliente(c.id)}
                   >
-                    Ver libro
+                    Libro
                   </button>
                   {puedeGestionar && (
                     <>
                       <button
                         type="button"
-                        className="btn btn-sm"
+                        className="btn btn-sm btn-icon"
                         aria-label={`Editar ${c.nombre}`}
+                        title={`Editar ${c.nombre}`}
                         onClick={() => cargarParaEdicion(c)}
                       >
                         <Edit3 size={14} aria-hidden="true" />
-                        <span>Editar</span>
                       </button>
                       <button
                         type="button"
-                        className="btn btn-sm"
+                        className="btn btn-sm btn-icon"
                         aria-label={`JSON de ${c.nombre}`}
                         title={`Exportar datos personales de ${c.nombre} en JSON`}
                         onClick={() => void manejarExportarDatos(c)}
                       >
                         <Download size={14} aria-hidden="true" />
-                        <span>JSON</span>
                       </button>
                       {!c.anonimizado && (
                         <button
                           type="button"
-                          className="btn btn-sm"
+                          className="btn btn-sm btn-icon"
                           aria-label={`Anonimizar ${c.nombre}`}
+                          title={`Anonimizar ${c.nombre}`}
                           onClick={() => setClienteAAnonimizar(c)}
                         >
                           <UserX size={14} aria-hidden="true" />
-                          <span>Anonimizar</span>
                         </button>
                       )}
                     </>
@@ -633,9 +688,9 @@ export function PanelClientes() {
         {libro && (
           <div className="form-stack" aria-label="Libro de cuenta corriente">
             {aviso && (
-              <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-                <span>{aviso.texto}</span>
-              </div>
+              <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
+                {aviso.texto}
+              </AvisoEnLinea>
             )}
             <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
               <span
@@ -681,8 +736,8 @@ export function PanelClientes() {
                   onChange={(e) => setPagoMonto(e.target.value)}
                   required
                 />
-                <button type="submit" className="btn btn-primario btn-sm">
-                  Registrar
+                <button type="submit" className="btn btn-primario btn-sm" disabled={registrandoPago}>
+                  {registrandoPago ? "Registrando…" : "Registrar"}
                 </button>
               </form>
             )}

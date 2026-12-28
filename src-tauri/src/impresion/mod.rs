@@ -5,7 +5,6 @@ pub mod escpos;
 pub mod etiquetas;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::escpos::{
         columnas_por_ancho, comando_abrir_cajon, generar_bytes_ticket, texto_a_pc858,
@@ -53,13 +52,13 @@ mod tests {
     }
 
     #[test]
-    fn genera_svg_ean13_y_code128() {
+    fn genera_svg_ean13_y_code128() -> Result<(), crate::error::ErrorMostrador> {
         assert_eq!(calcular_dv_ean13("779000112233"), Some('9'));
-        let svg_ean = generar_svg_ean13("779000112233").unwrap();
+        let svg_ean = generar_svg_ean13("779000112233")?;
         assert!(svg_ean.contains("7790001122339"));
         assert!(svg_ean.contains("<svg"));
 
-        let svg_128 = generar_svg_code128("SKU-ABC-01").unwrap();
+        let svg_128 = generar_svg_code128("SKU-ABC-01")?;
         assert!(svg_128.contains("SKU-ABC-01"));
         assert!(svg_128.contains("<rect"));
 
@@ -67,12 +66,13 @@ mod tests {
         assert!(generar_svg_ean13("7790895000998").is_err());
 
         // BE-30: Escape de comillas dobles/simples en aria-label y geometría JSX segura
-        let svg_xss = generar_svg_code128("ABC\" onmouseover=\"alert(1)").unwrap();
+        let svg_xss = generar_svg_code128("ABC\" onmouseover=\"alert(1)")?;
         assert!(!svg_xss.contains("onmouseover=\"alert"));
         assert!(svg_xss.contains("&quot;"));
 
-        let geom = super::etiquetas::generar_geometria_code128("SKU-12").unwrap();
+        let geom = super::etiquetas::generar_geometria_code128("SKU-12")?;
         assert!(!geom.bars.is_empty());
         assert_eq!(geom.formato, "code128");
+        Ok(())
     }
 }

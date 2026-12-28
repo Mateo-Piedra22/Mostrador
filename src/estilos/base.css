@@ -6,6 +6,10 @@
   box-sizing: border-box;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 html,
 body {
   margin: 0;
@@ -39,6 +43,38 @@ h2 {
 :focus-visible {
   outline: 3px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* Scrollbars coherentes y cómodos en todos los contenedores con scroll */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border: 2px solid var(--scrollbar-track);
+  border-radius: var(--radius-full);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
+}
+
+*::-webkit-scrollbar-corner {
+  background: var(--scrollbar-track);
+}
+
+/* Bloqueo de scroll de fondo solo para modales reales (no popovers noModal) (P1-18 / N-P1-04) */
+html:has(dialog[open]),
+body:has(dialog[open]),
+html[data-modal-abierto],
+body[data-modal-abierto] {
+  overflow: hidden;
 }
 
 button,
@@ -253,9 +289,20 @@ textarea {
 .app-shell.sidebar-colapsada .sb-brand-texto,
 .app-shell.sidebar-colapsada .sb-grupo-titulo,
 .app-shell.sidebar-colapsada .sb-item span,
-.app-shell.sidebar-colapsada .sb-item-badge,
-.app-shell.sidebar-colapsada .menu-usuario-texto {
+.app-shell.sidebar-colapsada .sb-item-badge {
   display: none;
+}
+
+.app-shell.sidebar-colapsada .menu-usuario-texto {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
 }
 
 .app-shell.sidebar-colapsada .sb-item {
@@ -437,6 +484,10 @@ textarea {
   color: var(--accent-ink);
 }
 
+:root[data-theme="obsidiana"] .btn-primario {
+  border-color: var(--sidebar-focus-ring);
+}
+
 @media (hover: hover) and (pointer: fine) {
   .btn-primario:hover:not(:disabled) {
     background: var(--accent-hover);
@@ -445,15 +496,19 @@ textarea {
 }
 
 .btn-peligro {
-  background: var(--err);
-  border-color: var(--err);
+  background: var(--danger-bg);
+  border-color: var(--danger-bg);
   color: var(--danger-ink);
+}
+
+.btn-peligro:focus-visible {
+  outline-color: var(--danger-focus-ring);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .btn-peligro:hover:not(:disabled) {
-    background: var(--err-text);
-    border-color: var(--err-text);
+    background: var(--danger-bg-hover);
+    border-color: var(--danger-bg-hover);
   }
 }
 
@@ -608,19 +663,6 @@ label.btn:focus-within {
   color: var(--ink-muted);
 }
 
-.banner-update {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
 .alerta {
   display: flex;
   align-items: center;
@@ -660,6 +702,13 @@ label.btn:focus-within {
   gap: 8px;
   flex-wrap: wrap;
   align-items: center;
+}
+
+.acciones-fila > input,
+.acciones-fila > select {
+  flex: 1 1 150px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Diálogo nativo con entrada suave */
@@ -728,6 +777,11 @@ dialog.modal::backdrop {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+[role="dialog"] {
+  overscroll-behavior: contain;
 }
 
 .modal-foot {
@@ -843,12 +897,28 @@ textarea[aria-invalid="true"] {
   border-bottom-color: var(--accent);
 }
 
-/* Tablas */
+/* Tablas con scroll interno y encabezado sticky real (P0-H) */
 .table-wrap {
-  overflow-x: auto;
+  overflow: auto;
+  max-height: var(--tabla-max-h);
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
+  background: var(--surface);
   container-type: inline-size;
+}
+
+dialog.drawer .table-wrap,
+dialog.modal .table-wrap,
+[role="dialog"] .table-wrap {
+  max-height: var(--tabla-max-h-drawer);
+}
+
+.table-wrap.tabla-sec,
+.panel-dos-columnas > :last-child .table-wrap,
+.panel-dos-columnas-inv > :first-child .table-wrap {
+  max-height: var(--tabla-max-h-sec);
 }
 
 table.data {
@@ -867,13 +937,166 @@ table.data td {
 
 table.data thead th {
   background: var(--surface-sub);
+  box-shadow: inset 0 -1px 0 var(--line);
   font-size: 0.74rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--ink-muted);
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
+}
+
+/* Reagrupación de bloques en dos columnas y utilidades SSOT de listas (P0-H) */
+.panel-dos-columnas {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+  gap: var(--gap, 14px);
+  align-items: start;
+}
+
+.panel-dos-columnas-inv {
+  grid-template-columns: minmax(280px, 1fr) minmax(0, 1.6fr);
+}
+
+.lista-scroll {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: var(--lista-max-h, min(42dvh, 380px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lista-editable {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lista-editable-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-sub);
+}
+
+.lista-editable-etiqueta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Aviso en línea reutilizable */
+.aviso-en-linea {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.aviso-en-linea-icono {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.aviso-en-linea-contenido {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.aviso-en-linea-titulo {
+  font-size: 0.88rem;
+}
+
+.aviso-en-linea-texto {
+  font-size: 0.85rem;
+}
+
+.aviso-en-linea-acciones {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Densidad compacta global */
+:root[data-densidad="compacta"] .card {
+  padding: 10px 12px;
+}
+
+:root[data-densidad="compacta"] .btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 0.84rem;
+}
+
+:root[data-densidad="compacta"] .btn-sm {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 0.8rem;
+}
+
+:root[data-densidad="compacta"] table.data th,
+:root[data-densidad="compacta"] table.data td {
+  padding: 6px 8px;
+}
+
+:root[data-densidad="compacta"] .campo input,
+:root[data-densidad="compacta"] .campo select,
+:root[data-densidad="compacta"] .campo textarea {
+  min-height: 32px;
+  font-size: 0.86rem;
+}
+
+@media (max-width: 1023px) {
+  .panel-dos-columnas,
+  .panel-dos-columnas-inv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1439px) {
+  .panel-dos-columnas.solo-wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.etiquetas-preview-scroll {
+  max-height: var(--tabla-max-h-sec);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.arqueo-scroll {
+  max-height: min(58dvh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (min-width: 1280px) {
+  .sticky-aside {
+    position: sticky;
+    top: 12px;
+    align-self: start;
+  }
 }
 
 .grupo-permisos {
@@ -1079,8 +1302,7 @@ tr.item-recien-agregado {
   .chip,
   .btn,
   .card,
-  .modulo-check,
-  .banner-update {
+  .modulo-check {
     border: 1px solid CanvasText;
   }
   .sb-item.activo {

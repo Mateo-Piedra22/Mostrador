@@ -53,7 +53,12 @@
       { "total": 11050, "tasa_bps": 1050, "esperado": 1050 },
       { "total": 12700, "tasa_bps": 2700, "esperado": 2700 },
       { "total": 10000, "tasa_bps": 0, "esperado": 0 },
-      { "total": -12100, "tasa_bps": 2100, "esperado": -2100 }
+      { "total": -12100, "tasa_bps": 2100, "esperado": -2100 },
+      { "total": 10000, "tasa_bps": 1051, "esperado": 951 },
+      { "total": 12345, "tasa_bps": 2151, "esperado": 2185 },
+      { "total": 9999, "tasa_bps": 271, "esperado": 264 },
+      { "total": 50000, "tasa_bps": 1051, "esperado": 4755 },
+      { "total": 13, "tasa_bps": 400, "esperado": 1 }
     ],
     "calcular_total_linea": [
       { "precio_unit": 1800000, "cantidad": 250, "esperado": 450000 },
@@ -64,7 +69,8 @@
       { "monto": 14500, "paso_pesos": 10, "esperado": 15000 },
       { "monto": 14499, "paso_pesos": 10, "esperado": 14000 },
       { "monto": 14500, "paso_pesos": 0, "esperado": 14500 },
-      { "monto": -14500, "paso_pesos": 10, "esperado": -15000 }
+      { "monto": -14500, "paso_pesos": 10, "esperado": -15000 },
+      { "monto": 1050, "paso_pesos": 1, "esperado": 1100 }
     ],
     "precio_desde_markup": [
       { "costo": 10000, "markup_bps": 4500, "redondeo_pesos": 10, "esperado": 15000 },
@@ -74,7 +80,42 @@
     "calcular_margen_bps": [
       { "costo": 5000, "precio": 10000, "esperado": 5000 },
       { "costo": 20000, "precio": 10000, "esperado": -10000 },
-      { "costo": 5000, "precio": 0, "esperado": 0 }
+      { "costo": 5000, "precio": 0, "esperado": 0 },
+      { "costo": 1, "precio": 10001, "esperado": 9999 },
+      { "costo": 19999, "precio": 20000, "esperado": 1 },
+      { "costo": 1, "precio": 3, "esperado": 6667 }
+    ],
+    "parsear_bps_es": [
+      { "entrada": "10,5", "permitir_negativo": false, "esperado": 1050 },
+      { "entrada": "21%", "permitir_negativo": false, "esperado": 2100 },
+      { "entrada": "+3,25", "permitir_negativo": false, "esperado": 325 },
+      { "entrada": "-5,5", "permitir_negativo": true, "esperado": -550 },
+      { "entrada": "-5", "permitir_negativo": false, "esperado": null },
+      { "entrada": "-0", "permitir_negativo": true, "esperado": 0 },
+      { "entrada": "", "permitir_negativo": true, "esperado": null },
+      { "entrada": ".", "permitir_negativo": false, "esperado": null },
+      { "entrada": "10,123", "permitir_negativo": false, "esperado": null },
+      { "entrada": "1001", "permitir_negativo": false, "esperado": null }
+    ],
+    "formatear_bps_es": [
+      { "bps": 1050, "decimales": 1, "esperado": "10,5%" },
+      { "bps": -534, "decimales": 1, "esperado": "-5,3%" },
+      { "bps": 1999, "decimales": 1, "esperado": "20,0%" },
+      { "bps": 1050, "decimales": 0, "esperado": "11%" },
+      { "bps": 1050, "decimales": 2, "esperado": "10,50%" },
+      { "bps": 0, "decimales": 1, "esperado": "0,0%" }
+    ],
+    "rechazos_bps_negativo": [
+      { "bps": -1, "esperado_valido": false },
+      { "bps": 0, "esperado_valido": true },
+      { "bps": 10000, "esperado_valido": true },
+      { "bps": 10001, "esperado_valido": false }
+    ],
+    "overflow_limites": [
+      { "funcion": "parsear_centavos_es", "entrada": "99999999999,99", "esperado": 9999999999999 },
+      { "funcion": "parsear_centavos_es", "entrada": "100000000000,00", "esperado": null },
+      { "funcion": "parsear_milesimas", "entrada": "1000000,000", "esperado": 1000000000 },
+      { "funcion": "parsear_milesimas", "entrada": "1000001", "esperado": null }
     ]
   },
   "validacion": {

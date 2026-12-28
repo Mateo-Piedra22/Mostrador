@@ -14,6 +14,19 @@
   --sidebar-w: 256px;
   --sidebar-collapsed-w: 64px;
   --topbar-h: 52px;
+  --pos-mobile-bar-h: 64px;
+  --gap: 14px;
+
+  /* Alturas contenidas para tablas y listas con scroll interno (P0-H / P1-18) */
+  --tabla-max-h: min(56dvh, 520px);
+  --tabla-max-h-drawer: 38dvh;
+  --tabla-max-h-sec: 28dvh;
+  --lista-max-h: min(42dvh, 380px);
+
+  /* Scrollbar coherente con la superficie (≥ 3:1 de contraste UI) */
+  --scrollbar-thumb: var(--line-strong);
+  --scrollbar-track: var(--surface-sub);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
   --shadow-md: 0 6px 18px rgba(15, 23, 42, 0.12);
@@ -66,7 +79,24 @@
   --err-soft: #fee2e2;
   --err-text: #991b1b;
 
+  /* Estados destructivos y advertencia con contraste AA+ (≥ 4,5:1 texto) */
+  --danger-bg: #b91c1c; /* 6,47:1 con --danger-ink */
+  --danger-bg-hover: #991b1b; /* 8,31:1 con --danger-ink */
   --danger-ink: #ffffff;
+  --danger-focus-ring: #020617; /* 3,12:1 sobre --danger-bg y > 19:1 sobre --surface */
+  --warn-badge-bg: #fef3c7;
+  --warn-badge-ink: #451a03; /* 13,45:1 sobre --warn-badge-bg */
+
+  /* Paleta fija de categorías (--cat-1..--cat-8) */
+  --cat-1: #1d4ed8;
+  --cat-2: #0f6e49;
+  --cat-3: #92400e;
+  --cat-4: #b91c1c;
+  --cat-5: #6d28d9;
+  --cat-6: #0e7490;
+  --cat-7: #be185d;
+  --cat-8: #475569;
+
   --backdrop: rgba(15, 23, 42, 0.55);
   --focus-ring: #1d4ed8;
 
@@ -101,7 +131,7 @@
   --surface-sub: #172033;
   --surface-hover: #1f293d;
   --line: #384761;
-  --line-strong: #64748b; /* ≥ 3.3:1 sobre #111827 */
+  --line-strong: #7c8fa8; /* ≥ 5,0:1 sobre #111827 para bordes y scrollbar */
   --ink: #f8fafc;
   --ink-muted: #cbd5e1;
 
@@ -128,11 +158,154 @@
   --warn-soft: #451a03;
   --warn-text: #fcd34d;
 
-  --err: #ef4444;
+  --err: #ef4444; /* 4,29:1 sobre --err-soft como borde UI (≥ 3:1) */
   --err-soft: #450a0a;
-  --err-text: #fca5a5;
+  --err-text: #fca5a5; /* 8,51:1 sobre --err-soft */
 
+  /* En Obsidiana --err (#ef4444) con blanco da 3,76:1 y --warn (#f59e0b) 2,15:1:
+     los fondos destructivos y badges de advertencia usan tokens dedicados AA+. */
+  --danger-bg: #b91c1c; /* 6,47:1 con --danger-ink */
+  --danger-bg-hover: #991b1b; /* 8,31:1 con --danger-ink */
   --danger-ink: #ffffff;
+  --danger-focus-ring: #fca5a5; /* 9,35:1 sobre --surface, 3,41:1 sobre --danger-bg */
+  --warn-badge-bg: #fef3c7;
+  --warn-badge-ink: #451a03; /* 13,45:1 sobre --warn-badge-bg */
+
+  /* Paleta fija de categorías en modo oscuro (--cat-1..--cat-8) */
+  --cat-1: #60a5fa;
+  --cat-2: #34d399;
+  --cat-3: #fbbf24;
+  --cat-4: #f87171;
+  --cat-5: #a78bfa;
+  --cat-6: #22d3ee;
+  --cat-7: #f472b6;
+  --cat-8: #cbd5e1;
+
   --backdrop: rgba(2, 6, 23, 0.72);
   --focus-ring: #60a5fa; /* ≥ 6.5:1 sobre #111827 */
+}
+
+/* Paletas adicionales (P1-12 / N-P1-02): disponibles tanto en Papel como en Obsidiana
+   (variantes Lino Noche y ArgenPOS Noche) manteniendo contraste WCAG 2.2 AA+. */
+:root[data-theme="papel"][data-paleta="lino"] {
+  /* Lino: cálida y cómoda para jornadas largas */
+  --bg: #faf7f0;
+  --surface: #fffdf8;
+  --surface-sub: #f5f0e6;
+  --surface-hover: #ece5d8;
+  --line: #c9bfa9;
+  --line-strong: #57534e;
+  --ink: #1c1917;
+  --ink-muted: #57534e;
+  --accent: #155e75;
+  --accent-hover: #0e4d60;
+  --accent-ink: #ffffff;
+  --accent-soft: #cffafe;
+  --accent-text: #164e63;
+  --focus-ring: #155e75;
+  --danger-focus-ring: #020617;
+  --cat-1: #155e75;
+  --cat-2: #0f6e49;
+  --cat-3: #92400e;
+  --cat-4: #b91c1c;
+  --cat-5: #6d28d9;
+  --cat-6: #1d4ed8;
+  --cat-7: #be185d;
+  --cat-8: #57534e;
+}
+
+:root[data-theme="obsidiana"][data-paleta="lino"] {
+  /* Lino Noche: cálida oscura con acento petróleo accesible */
+  --bg: #141210;
+  --surface: #1d1a17;
+  --surface-sub: #26221e;
+  --surface-hover: #302b26;
+  --line: #4a433b;
+  --line-strong: #9c9184;
+  --ink: #faf7f2;
+  --ink-muted: #d6cfc5;
+  --sidebar-bg: #100e0c;
+  --sidebar-hover: #24201c;
+  --sidebar-active: #0e7490;
+  --sidebar-active-ink: #ffffff;
+  --sidebar-focus-ring: #67e8f9;
+  --accent: #0e7490;
+  --accent-hover: #155e75;
+  --accent-ink: #ffffff;
+  --accent-soft: #10323c;
+  --accent-text: #a5f3fc;
+  --focus-ring: #67e8f9;
+  --danger-focus-ring: #fca5a5;
+  --cat-1: #67e8f9;
+  --cat-2: #6ee7b7;
+  --cat-3: #fcd34d;
+  --cat-4: #fca5a5;
+  --cat-5: #c4b5fd;
+  --cat-6: #93c5fd;
+  --cat-7: #f9a8d4;
+  --cat-8: #d6cfc5;
+}
+
+:root[data-theme="papel"][data-paleta="argenpos"] {
+  /* ArgenPOS Cobalto: identidad de marca */
+  --bg: #f2f6fc;
+  --surface: #ffffff;
+  --surface-sub: #e8effa;
+  --surface-hover: #dbe5f4;
+  --line: #b8c6dc;
+  --line-strong: #54657e;
+  --ink: #0b1b33;
+  --ink-muted: #44546d;
+  --accent: #1244a5;
+  --accent-hover: #0d3584;
+  --accent-ink: #ffffff;
+  --accent-soft: #dbe8ff;
+  --accent-text: #12326e;
+  --focus-ring: #1244a5;
+  --danger-focus-ring: #020617;
+  --cat-1: #1244a5;
+  --cat-2: #0f6e49;
+  --cat-3: #92400e;
+  --cat-4: #b91c1c;
+  --cat-5: #6d28d9;
+  --cat-6: #0e7490;
+  --cat-7: #be185d;
+  --cat-8: #44546d;
+}
+
+:root[data-theme="obsidiana"][data-paleta="argenpos"] {
+  /* ArgenPOS Noche: azul profundo de marca con contraste AA+ */
+  --bg: #081020;
+  --surface: #0f1b33;
+  --surface-sub: #162544;
+  --surface-hover: #1e3157;
+  --line: #344a72;
+  --line-strong: #7b93be;
+  --ink: #f2f6fc;
+  --ink-muted: #c6d4ec;
+  --sidebar-bg: #050b16;
+  --sidebar-hover: #14223d;
+  --sidebar-active: #1d4ed8;
+  --sidebar-active-ink: #ffffff;
+  --sidebar-focus-ring: #7dd3fc;
+  --accent: #1d4ed8;
+  --accent-hover: #1e40af;
+  --accent-ink: #ffffff;
+  --accent-soft: #142857;
+  --accent-text: #bfdbfe;
+  --focus-ring: #7dd3fc;
+  --danger-focus-ring: #fca5a5;
+  --cat-1: #93c5fd;
+  --cat-2: #6ee7b7;
+  --cat-3: #fcd34d;
+  --cat-4: #fca5a5;
+  --cat-5: #c4b5fd;
+  --cat-6: #67e8f9;
+  --cat-7: #f9a8d4;
+  --cat-8: #c6d4ec;
+}
+
+:root[data-densidad="compacta"] {
+  --gap: 10px;
+  --topbar-h: 46px;
 }

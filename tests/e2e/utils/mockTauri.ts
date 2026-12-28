@@ -8,16 +8,27 @@
  *   `1 ticket`, turno de día anterior, lotes vencidos y respaldo atrasado).
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import type { Page } from "@playwright/test";
+
+const CONTRATOS_E2E = JSON.parse(
+  fs.readFileSync(path.resolve(process.cwd(), "fixtures/contratos.json"), "utf8"),
+) as {
+  alerta_ids_validas: string[];
+  modos_conteo_movil: string[];
+};
 
 export type EscenarioMock = "demo" | "worst";
 export type RolMock = "admin" | "cajero";
 export type TemaMock = "papel" | "obsidiana";
+export type PaletaMock = "ninguna" | "lino" | "argenpos";
 
 export interface OpcionesMockBrowser {
   escenario?: EscenarioMock;
   rol?: RolMock;
   tema?: TemaMock;
+  paleta?: PaletaMock;
   onboardingCompletado?: boolean;
   modulosOverride?: Partial<{
     mod_variantes: boolean;
@@ -78,6 +89,7 @@ export async function instalarMockTauriEnPagina(
   const escenario = opciones.escenario ?? "demo";
   const rol = opciones.rol ?? "admin";
   const tema = opciones.tema ?? "papel";
+  const paleta = opciones.paleta ?? "ninguna";
   const onboardingCompletado = opciones.onboardingCompletado ?? true;
   const permisos = rol === "admin" ? PERMISOS_ADMIN : PERMISOS_CAJERO;
   const modulos = {
@@ -94,10 +106,11 @@ export async function instalarMockTauriEnPagina(
   };
 
   await page.addInitScript(
-    ({ escenario, rol, tema, onboardingCompletado, permisos, modulos }) => {
+    ({ escenario, rol, tema, paleta, onboardingCompletado, permisos, modulos, alertaIdsValidas, modosConteoValidos }) => {
       // Marca detectable si alguna carga XSS intentara ejecutarse.
       (window as unknown as Record<string, unknown>).__xss_disparado = false;
       window.localStorage.setItem("mostrador_tema", tema);
+      window.localStorage.setItem("mostrador_paleta", paleta);
       window.sessionStorage.setItem("mostrador_token_sesion", "tok-e2e-mock");
 
       const esWorst = escenario === "worst";
@@ -259,7 +272,6 @@ export async function instalarMockTauriEnPagina(
       const perfilComercio = {
         nombre_comercio: esWorst ? "Supermercado y Distribuidora Mayorista del Sur S.R.L." : "Almacén Los Andes",
         subtitulo: "Punto de venta",
-        rubro_activo: modulos.rubro_activo,
         razon_social: "Los Andes S.R.L.",
         cuit: "30-71122334-3",
         condicion_iva: "IVA Responsable Inscripto",
@@ -274,7 +286,7 @@ export async function instalarMockTauriEnPagina(
         politica_cambio: "Cambios dentro de los 30 días con ticket.",
         ancho_ticket: "80mm",
         moneda_simbolo: "$",
-        tema,
+        tema: tema as string,
         ...modulos,
         formato_sku_modo: "secuencial",
         formato_sku_prefijo: "ART",
@@ -290,7 +302,7 @@ export async function instalarMockTauriEnPagina(
         copias_a4: 1,
         alerta_suba_costo_bps: 1000,
         codepage_escpos: 19,
-        preferencias_json: "{}",
+        preferencias_json: JSON.stringify(paleta === "ninguna" ? {} : { paleta }),
         onboarding_completado: onboardingCompletado,
         publico: false,
         actualizado_en: "2026-12-28T10:00:00-03:00",
@@ -613,6 +625,9 @@ export async function instalarMockTauriEnPagina(
           dispositivo_nombre: "Celular depósito",
           estado: "pendiente",
           creado_en: "2026-12-28T11:20:00-03:00",
+          stock_actual_milli: 24000,
+          controla_stock: true,
+          tiene_lotes_o_series: false,
         },
       ];
 
@@ -654,6 +669,14 @@ export async function instalarMockTauriEnPagina(
         ],
       };
 
+      let alertasDescartadas: Array<{
+        id: string;
+        clave_entidad: string;
+        descartada_en: string;
+        reaparecer_en: string | null;
+        motivo: string | null;
+      }> = [];
+
       const dispatch = (cmd: string, args: Record<string, unknown> = {}) => {
         switch (cmd) {
           case "obtener_sesion_actual":
@@ -667,9 +690,9 @@ export async function instalarMockTauriEnPagina(
             };
           case "obtener_estado_sistema":
             return {
-              version_app: "0.6.0",
-              version_esquema: 7,
-              ruta_bd: esAdmin ? "C:\\Users\\Demo\\AppData\\Local\\Mostrador\\mostrador.sqlite" : null,
+              version_app: "0.7.0",
+              version_esquema: 16,
+              ruta_bd: esAdmin ? "C:\\Users\\Demo\\AppData\\Local\\Mostrador\\Mostrador\\data\\mostrador.db" : null,
               modo_journal: "wal",
               integridad_ok: true,
               en_vista_previa: false,
@@ -691,18 +714,146 @@ export async function instalarMockTauriEnPagina(
             return modulos;
           case "obtener_preset_rubro":
             return modulos;
-          case "obtener_alertas_operativas":
-            return {
-              turno_dia_anterior: esWorst,
-              turno_abierto_desde: turnoActivo.abierto_en,
-              productos_stock_bajo: 2,
-              productos_sin_stock: 1,
-              lotes_por_vencer_30d: 1,
-              lotes_vencidos: esWorst ? 1 : 0,
-              respaldo_atrasado_horas: esWorst ? 48 : null,
-              comprobantes_arca_error: esWorst ? 2 : 0,
-              cert_arca_vence_dias: esWorst ? 12 : null,
+          case "guardar_preferencias_ui": {
+            const fusionarProfundo = (
+              base: Record<string, unknown>,
+              parche: Record<string, unknown>,
+            ): Record<string, unknown> => {
+              const salida: Record<string, unknown> = { ...base };
+              for (const [k, v] of Object.entries(parche)) {
+                const prev = salida[k];
+                if (
+                  v &&
+                  typeof v === "object" &&
+                  !Array.isArray(v) &&
+                  prev &&
+                  typeof prev === "object" &&
+                  !Array.isArray(prev)
+                ) {
+                  salida[k] = fusionarProfundo(
+                    prev as Record<string, unknown>,
+                    v as Record<string, unknown>,
+                  );
+                } else {
+                  salida[k] = v;
+                }
+              }
+              return salida;
             };
+            let actuales: Record<string, unknown> = {};
+            try {
+              actuales = JSON.parse(perfilComercio.preferencias_json || "{}") as Record<string, unknown>;
+            } catch {
+              actuales = {};
+            }
+            const prefs = args.preferencias as Record<string, unknown> | null | undefined;
+            if (prefs && typeof prefs === "object" && !Array.isArray(prefs)) {
+              actuales = fusionarProfundo(actuales, prefs);
+            }
+            if (typeof args.paleta === "string" && args.paleta) {
+              actuales.paleta = args.paleta;
+            }
+            if (typeof args.tema === "string" && args.tema) {
+              actuales.tema = args.tema;
+              perfilComercio.tema = args.tema;
+            }
+            perfilComercio.preferencias_json = JSON.stringify(actuales);
+            return perfilComercio;
+          }
+          case "obtener_alertas_operativas": {
+            const descAgregadas = new Set(
+              alertasDescartadas.filter((d) => !d.clave_entidad).map((d) => d.id),
+            );
+            return {
+              turno_dia_anterior: esWorst && !descAgregadas.has("turno_dia_anterior"),
+              turno_abierto_desde: turnoActivo.abierto_en,
+              productos_stock_bajo: descAgregadas.has("productos_stock_bajo") ? 0 : 2,
+              productos_sin_stock: descAgregadas.has("productos_sin_stock") ? 0 : 1,
+              lotes_por_vencer_30d: descAgregadas.has("lotes_por_vencer_30d") ? 0 : 1,
+              lotes_vencidos: esWorst && !descAgregadas.has("lotes_vencidos") ? 1 : 0,
+              respaldo_atrasado_horas:
+                esWorst && !descAgregadas.has("respaldo_atrasado_horas") ? 48 : null,
+              comprobantes_arca_error:
+                esWorst && !descAgregadas.has("comprobantes_arca_error") ? 2 : 0,
+              cert_arca_vence_dias:
+                esWorst && !descAgregadas.has("cert_arca_vence_dias") ? 12 : null,
+              turnos_abiertos_duplicados: 0,
+              descartadas: alertasDescartadas,
+            };
+          }
+          case "descartar_alerta": {
+            const id = String(args.id ?? "");
+            const clave = String(args.claveEntidad ?? "");
+            if (!alertaIdsValidas.includes(id)) {
+              throw {
+                codigo: "VALIDACION",
+                mensaje: `Identificador de alerta inválido: '${id}'.`,
+              };
+            }
+            const criticas = new Set([
+              "cert_arca_vence_dias",
+              "comprobantes_arca_error",
+              "respaldo_atrasado_horas",
+              "turno_dia_anterior",
+            ]);
+            const puedeCritica =
+              permisos.includes("config.manage") || permisos.includes("reports.view");
+            if (criticas.has(id) && !puedeCritica) {
+              throw {
+                codigo: "PERMISO_DENEGADO",
+                mensaje: "Permiso denegado para descartar esta alerta crítica.",
+              };
+            }
+            alertasDescartadas = [
+              ...alertasDescartadas.filter((d) => !(d.id === id && d.clave_entidad === clave)),
+              {
+                id,
+                clave_entidad: clave,
+                descartada_en: new Date().toISOString(),
+                reaparecer_en: null,
+                motivo: typeof args.motivo === "string" ? args.motivo : null,
+              },
+            ];
+            return undefined;
+          }
+          case "restaurar_alertas_descartadas": {
+            const id = typeof args.id === "string" && args.id ? args.id : null;
+            const clave = typeof args.claveEntidad === "string" ? args.claveEntidad : "";
+            const criticas = new Set([
+              "cert_arca_vence_dias",
+              "comprobantes_arca_error",
+              "respaldo_atrasado_horas",
+              "turno_dia_anterior",
+            ]);
+            const puedeCritica =
+              permisos.includes("config.manage") || permisos.includes("reports.view");
+            if (id) {
+              if (!alertaIdsValidas.includes(id)) {
+                throw {
+                  codigo: "VALIDACION",
+                  mensaje: `Identificador de alerta inválido: '${id}'.`,
+                };
+              }
+              if (criticas.has(id) && !puedeCritica) {
+                throw {
+                  codigo: "PERMISO_DENEGADO",
+                  mensaje: "Permiso denegado para restaurar esta alerta crítica.",
+                };
+              }
+              const antes = alertasDescartadas.length;
+              alertasDescartadas = alertasDescartadas.filter(
+                (d) => !(d.id === id && d.clave_entidad === clave),
+              );
+              return antes - alertasDescartadas.length;
+            }
+            const antes = alertasDescartadas.length;
+            alertasDescartadas = alertasDescartadas.filter(
+              (d) => criticas.has(d.id) && !puedeCritica,
+            );
+            return antes - alertasDescartadas.length;
+          }
+          case "registrar_error_front":
+            return undefined;
           case "buscar_rapido_global": {
             const q = String(args.q ?? "").toLowerCase();
             return {
@@ -1000,12 +1151,12 @@ export async function instalarMockTauriEnPagina(
           case "consultar_estado_cobro_digital":
           case "cancelar_cobro_digital":
             return {
-              id: Number(args.cobro_id ?? 1),
+              id: Number(args.cobroId ?? 1),
               proveedor: cmd === "crear_intencion_mercadopago_point" ? "mercadopago_point" : "mercadopago_qr",
               external_reference: String(args.referencia ?? "MOSTRADOR-E2E-1"),
               order_id: "ORD-E2E-1",
-              venta_id: args.venta_id ? Number(args.venta_id) : null,
-              monto_centavos: Number(args.monto_centavos ?? 450000),
+              venta_id: args.ventaId ? Number(args.ventaId) : null,
+              monto_centavos: Number(args.montoCentavos ?? 450000),
               estado: cmd === "cancelar_cobro_digital" ? "cancelado" : "pendiente",
               qr_payload: "0002010102125204541153030325802AR6304ABCD",
               qr_geometria: {
@@ -1125,19 +1276,38 @@ export async function instalarMockTauriEnPagina(
               : conteosMoviles;
           }
           case "aplicar_conteo_movil": {
+            const modoConteo = String(args.modoConteo ?? "sumar");
+            if (!modosConteoValidos.includes(modoConteo)) {
+              throw {
+                codigo: "VALIDACION",
+                mensaje: `Modo de conteo inválido: '${modoConteo}'.`,
+              };
+            }
             const ids = Array.isArray(args.ids) ? args.ids.map(Number) : [];
             let aplicados = 0;
             let omitidos = 0;
+            let omitidosSinControl = 0;
             conteosMoviles = conteosMoviles.map((c) => {
               if (!ids.includes(c.id) || c.estado !== "pendiente") return c;
               if (c.producto_id == null) {
                 omitidos += 1;
                 return c;
               }
+              if (c.controla_stock === false) {
+                omitidosSinControl += 1;
+                return c;
+              }
               aplicados += 1;
               return { ...c, estado: "aplicado" };
             });
-            return { aplicados, omitidos_sin_producto: omitidos };
+            return {
+              aplicados,
+              omitidos_sin_producto: omitidos,
+              omitidos_sin_control_stock: omitidosSinControl,
+              modo_conteo: modoConteo,
+              productos: [],
+              advertencias: [],
+            };
           }
           case "descartar_conteo_movil": {
             const ids = Array.isArray(args.ids) ? args.ids.map(Number) : [];
@@ -1151,31 +1321,83 @@ export async function instalarMockTauriEnPagina(
           }
           case "obtener_comando_firewall_escaner":
             return comandoFirewallEscaner;
-          case "plugin:event|listen":
-            return 1;
-          case "plugin:event|unlisten":
+          case "extender_sesion_escaner_movil": {
+            const minutos = Number(args.minutos ?? 60);
+            const deltaMs = Math.max(5, Math.min(720, Number.isFinite(minutos) ? minutos : 60)) * 60_000;
+            estadoEscanerMovil = {
+              ...estadoEscanerMovil,
+              expira_en: new Date(Date.now() + deltaMs).toISOString(),
+            };
+            return estadoEscanerMovil;
+          }
+          case "plugin:event|listen": {
+            const evento = String(args.event ?? "");
+            const handlerId = Number(args.handler ?? 0);
+            const id = siguienteListenerId++;
+            listenersEventos.set(id, { evento, handlerId });
+            return id;
+          }
+          case "plugin:event|unlisten": {
+            const eventId = Number(args.eventId ?? 0);
+            listenersEventos.delete(eventId);
             return null;
+          }
           case "verificar_actualizacion":
-            return { version_actual: "0.6.0", disponible: false, version_nueva: null, fecha: null, notas: null, mensaje: "Tenés la última versión." };
+            return { version_actual: "0.7.0", disponible: false, version_nueva: null, fecha: null, notas: null, mensaje: "Tenés la última versión.", error: null };
           case "previsualizar_proximo_sku":
             return "ART-1006";
           case "exportar_diagnostico_soporte":
-            return { nombre_archivo: "diagnostico-mostrador.json", contenido_json: JSON.stringify({ version: "0.6.0", integridad: "ok" }) };
+            return { nombre_archivo: "diagnostico-mostrador.json", contenido_json: JSON.stringify({ version: "0.7.0", integridad: "ok" }) };
           default:
-            return null;
+            throw new Error(`Comando no registrado en el mock: ${cmd}`);
         }
       };
 
-      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      let siguienteCallbackId = 1;
+      let siguienteListenerId = 1;
+      const callbacksRegistrados = new Map<number, (datos: unknown) => void>();
+      const listenersEventos = new Map<number, { evento: string; handlerId: number }>();
+
+      const winMock = window as unknown as Record<string, unknown>;
+      winMock.__emitirEventoTauriMock = (evento: string, payload: unknown) => {
+        for (const [id, info] of listenersEventos.entries()) {
+          if (info.evento !== evento) continue;
+          const cb = callbacksRegistrados.get(info.handlerId);
+          cb?.({ event: evento, id, payload });
+        }
+      };
+
+      winMock.__TAURI_INTERNALS__ = {
         invoke: async (cmd: string, args?: Record<string, unknown>) => dispatch(cmd, args),
-        transformCallback: () => 0,
+        transformCallback: (cb?: (datos: unknown) => void) => {
+          const id = siguienteCallbackId++;
+          if (typeof cb === "function") {
+            callbacksRegistrados.set(id, cb);
+          }
+          return id;
+        },
+        unregisterCallback: (id: number) => {
+          callbacksRegistrados.delete(id);
+        },
         convertFileSrc: (src: string) => src,
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
       };
-      (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-        unregisterListener: () => undefined,
+      winMock.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+        unregisterListener: (_evento: string, eventId: number) => {
+          listenersEventos.delete(eventId);
+        },
       };
     },
-    { escenario, rol, tema, onboardingCompletado, permisos, modulos },
+    {
+      escenario,
+      rol,
+      tema,
+      paleta,
+      onboardingCompletado,
+      permisos,
+      modulos,
+      alertaIdsValidas: CONTRATOS_E2E.alerta_ids_validas,
+      modosConteoValidos: CONTRATOS_E2E.modos_conteo_movil,
+    },
   );
 }

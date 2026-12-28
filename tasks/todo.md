@@ -4,7 +4,7 @@
 
 ---
 
-## Fases 0–5 (`v0.4.0` — Base inicial, saneada luego en Fases 6–10)
+## Fases 0–5 (`v0.4.0` — Base inicial, saneada luego en Fases 6–20)
 - [x] Fundación Tauri v2 + SQLite WAL + React 19 + TS estricto + actualizador firmado minisign
 - [x] Seguridad Argon2id, sesiones SHA-256, rate-limiting, 25 permisos y auditoría
 - [x] Core transaccional ACID (POS N-mixto, devoluciones, caja ARS, cta. cte., presupuestos)
@@ -42,12 +42,85 @@
 - [x] WSAA CMS/PKCS#7 + cache TA + `alreadyAuthenticated` y WSFEv1 RG 5616/5614 (`AlicIva`, `CbtesAsoc`, backoff `1m–6h`, worker automático, `reintentar_item_arca`, cero CAE ficticio)
 - [x] Transferencias 3.0 EMVCo (`ar.com.coelsa`, CUIT Módulo 11, CBU/CVU doble DV BCRA, CRC-16) y Mercado Pago Orders/Point (`cargo test --locked`: **54/54 pass**)
 - [x] Frontend: `<CodigoQr />` SVG declarativo, `PanelArcaCobros.tsx` (6 sub-pestañas), `ModalCobroDigital.tsx`, integración POS/Ventas/Comprobantes y `React.lazy` (`index` `399,58 kB`, **0** warnings `> 500 kB`)
-- [x] Higiene `.gitignore` (`test-results/`, `playwright-report/`), `CodigoQr.test.tsx` (5/5), `PanelArcaCobros.test.tsx` (3/3), `PanelVentas.test.tsx` (6/6, estado fiscal + modal QR)
+- [x] Higiene `.gitignore` (`test-results/`, `playwright-report/`), `CodigoQr.test.tsx`, `PanelArcaCobros.test.tsx`, `PanelVentas.test.tsx`
 - [x] Documentación `v0.5.0` fiel (`README.md`, `PRODUCT.md`, `ARCHITECTURE.md`, `DESIGN.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/{GUIA_USUARIO,LANZAMIENTOS,MATRIZ_CUMPLIMIENTO_NORMAS}.md`, `tasks/{plan,todo}.md`)
 
-## Pendientes de cierre `v0.5.0` (coordinador / release)
-- [ ] Ejecutar `pnpm docs:generar && pnpm docs:verificar` (`docs/ESQUEMA_BD.md` y `docs/COMANDOS_IPC.md` con migración `008` y comandos Fase 10)
-- [ ] Bump de versión a `0.5.0` en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` + commit y tag `v0.5.0`
+## Fase 11 — Presupuestos Reales y Reporte Z Real (`v0.6.0`)
+- [x] `obtenerPresupuesto` con `alicuota_iva_bps` por ítem y datos fiscales reales del cliente (`cliente_documento`, `cliente_condicion_iva`, `cliente_direccion`), estado `'cerrado'` (`BED-024`)
+- [x] Reporte Z con `usuario_nombre`, `cantidad_pagos` y `devoluciones_efectivo_centavos` reales (`CHW-016`)
+- [x] Retiro de QR fiscal falso FNV-1a y migración de modales QR a `<dialog showModal()>`
+- [x] Lock anti doble cobro, recálculo en vivo de lista de precios, guards de secuencia, validación MIME/10 MB y CSV con tope `15 MB`
+- [x] `async` + `spawn_blocking` en los 6 comandos HTTPS de ARCA/Mercado Pago y RBAC de `pos.price_override` en presupuestos
+
+## Fase 12 — Shell Global, Modales y Contraste AA+
+- [x] `PopoverAlertas` en topbar reemplazando `.franja-alerta` y `BannerActualizacion` invasivo (`UI-002`)
+- [x] Layout POS `100dvh`, pestañas móviles `Catálogo`/`Ticket` + barra sticky en `390×844`
+- [x] Drawers amplios en `Ver` (`PanelVentas`, `PanelClientes`, `PanelCompras`, `PanelPresupuestos` con `+ Nuevo`), 7 tablas migradas a `<TablaDatos />`
+- [x] `ModalComprobante` flex con footer A4 siempre visible y barras HTML/CSS responsivas en Reportes
+- [x] Contraste AA+ de `.btn-filtros-con-activos` y avisos en Obsidiana; retiro de banners fijos en ARCA y urgencia real por vencimiento de certificado
+
+## Fase 13 — POS bajo Presión
+- [x] `.pos-prod-card` uniformes (`diff <= 4px`) con borde lateral semántico y pill de stock en la fila del precio (`UI-011`)
+- [x] `Vaciar` con `DialogoConfirmacion` (`UI-013`), `paso_milli` real y cantidad inline editable (`UI-014`), `Nota` compacta
+- [x] Descuento con debounce y error explícito `>100%`, `onAprobado` en `ModalCobroDigital`, validación `faltanteMulti`/`excedenteMulti` (`UI-015..018`)
+- [x] Filtros flotantes en escritorio y pausa de `F2..F12` ante `<dialog open>`
+
+## Fase 14 — Modularización y CRUDs en Drawer
+- [x] Descomposición de 5 monolitos (`PanelCatalogo` `2402→487`, `PanelConfiguracionComercio` `1367→345`, `PanelArcaCobros` `1064→462`, `PanelCompras` `855→480`, `PanelSeguridad` `668→390`)
+- [x] `<Drawer>` de producto con los 11 campos antes ocultos (`CHW-006`/`CHW-012`), `Drawer` en Clientes (`UI-021`) y Usuarios
+- [x] Buscador server-side en Compras sin tope de 200 (`CHW-013`), componentes SSOT `SeccionRespaldos` y `FormularioImpresora`, `src/lib/etiquetas.ts`
+
+## Fase 15 — Pistola USB HID v2 y Escáner Móvil por QR LAN
+- [x] `escanerHid.ts` v2: cola FIFO async (`CHW-004`), limpieza de ráfaga en `data-scanner-ok` (`CHW-003`), mapa `ev.code` US ASCII + `CapsLock` (`CHW-018`), GS1-128, QR fiscal/internos (`MST-PRES:`/`MST-VTA:`) y calibrador en vivo
+- [x] Migración `009_escaner_movil.sql` (`conteos_moviles` idempotente) y módulo pure-Rust `src-tauri/src/escaner/` (`axum`/`tokio-rustls`/`rcgen`/`rxing`, opt-in, apagado con `tokio::sync::watch`)
+- [x] **Vía A** HTTPS `48731` (CA local ECDSA P-256, `.crt`/`.mobileconfig`, `#TOKEN`, `subtle` tiempo constante + SAS 4 dígitos), **Vía B** HTTP `48732`, 4 modos con RBAC mínimo
+- [x] 12 comandos IPC + evento `escaner-movil://lectura`, `ModalEscanerMovil.tsx`, botón `Escáner` icon-only y fix de overflow `390×844`
+
+## Fase 16 — Integridad Fiscal, Nativa y Documentación `v0.6.0`
+- [x] Migración `010_indices_y_integridad.sql` (38 índices FK + `venta_item_lotes`)
+- [x] Bloque RG 5614/Ley 27.743, validación de tope RG 5700/2025 (`$10.000.000`), doble `OCTET STRING` CMS WSAA (`BED-003`) e idempotencia `FECompConsultar` (`BED-005`)
+- [x] NC con `estado='emitido'` y `AlicIva` real (`BED-006`/`BED-014`), cuadratura exacta `ImpTotal` (`BED-015`), rechazo de `condicion_iva_receptor_id` desconocido (`BED-016`)
+- [x] Consistencia caja/lotes/series (`BED-011`/`BED-012`), CMV en devoluciones sin reposición (`BED-013`), anti *zip-slip* (`BED-023`), DPAPI sin fallback fuera de Windows (`BED-008`), timeouts y `image::Limits` pre-decode
+- [x] Documentación `v0.6.0` fiel (`README.md`, `PRODUCT.md`, `ARCHITECTURE.md`, `DESIGN.md`, `SECURITY.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/*.md`)
+
+## Fase 17 — Estabilización IPC e Integridad
+- [x] 18 claves IPC top-level migradas a `camelCase` (Tauri v2 `ArgumentCase::Camel`)
+- [x] Gate estático `scripts/verificar-ipc.mjs` + script `verificar:ipc` + `src/lib/ipc.contrato.test.ts` y mocks endurecidos
+- [x] Stock relativo (`UPDATE ... RETURNING`) en ventas, anulaciones y devoluciones
+- [x] Idempotencia de ventas (`idempotency_key` + `ventas_idempotencia`, migración `011_integridad_idempotencia.sql`)
+- [x] Lease atómico de cola ARCA (`proceso_id`/`lease_expira_en`, recuperación de leases vencidos y reserva propagada como error)
+
+## Fase 18 — Persistencia, Sesión y Contraste
+- [x] `guardar_preferencias_ui` + migración `012_preferencias_ui.sql` (tema/paleta SSOT en SQLite, `localStorage` como caché anti-FOUC)
+- [x] Paletas **Lino** y **ArgenPOS Cobalto** además de **Predeterminada**
+- [x] Contraste WCAG 2.2 AA+ de acciones destructivas y badges de aviso en Obsidiana
+- [x] `cerrar_sesion` detiene el servidor LAN del escáner móvil y limpia el estado de UI al salir
+
+## Fase 19 — Escáner, Respaldos y Operación Transaccional
+- [x] Eventos `escaner-movil://por-vencer` y `escaner-movil://expirado` + comando `extender_sesion_escaner_movil`
+- [x] Respaldos sin retener el lock de conexión y restauración con rollback (`rollback_actual.sqlite`)
+- [x] Caja transaccional con turno abierto único por caja física (`uq_turnos_caja_abierto`, migración `013_integridad_operativa.sql`)
+- [x] Reposición FEFO exacta de lotes en devoluciones y venta con lotes insuficientes revertida
+- [x] Robustez de Mercado Pago (timeouts, sanitización de URLs y manejo de errores)
+
+## Fase 20 — UX/UI Masiva, Avisos y Calidad
+- [x] Scrollbars internos con cabecera fija en tablas (`TablaDatos` / `.table-wrap`) y paneles de 2 columnas
+- [x] Toasts SSOT (`src/lib/avisos.ts` + `AvisosToast.tsx`) en ubicación cómoda y configurables
+- [x] Atajos SSOT en `src/lib/atajos.ts` (guía `?`, documentación y manejadores globales)
+- [x] Modal accesible (`useModalAccesible.ts`) y tests de accesibilidad UI (`AccesibilidadUi.test.tsx`, `MenuUsuario.test.tsx`)
+
+## Auditoría Integral R1–R5 (`v0.7.0`)
+- [x] R1–R2: `ALERTA_IDS_VALIDAS` SSOT, idempotencia con hash SHA-256, `modo_conteo` (`sumar`/`fijar`), `alertas_descartadas` (`014`), `usuario_preferencias` (`015`), fixes de `ContextoPerfil`, actualizador y restauración de respaldos
+- [x] R3–R4: aviso `60 s` escáner móvil + motivos de detención, `Lino Noche`/`ArgenPOS Noche`, `densidad`, `--cat-1..--cat-8`, `AvisoEnLinea`, 6 posiciones toasts, `MenuUsuario` portal sin `label-content-name-mismatch`, migración total fuera de `sonner` y `useModalAccesible` LIFO
+- [x] R5 frontend/calidad: `verificar-ipc.mjs` (`.ts`/`.tsx` + `fixtures/contratos.json`), `verificar-ui.mjs` multilínea/seguridad, `generar-docs.mjs` (reconstrucciones SQLite `RENAME TO`), `tsconfig.e2e.json`, `playwright.config.ts` (`reuseExistingServer: false`), `vite.config.ts` `manualChunks` (`index` `225,77 kB`), `.nvmrc`/`.node-version` `22.22.2`, artefactos Playwright + `cargo-audit@0.23.0` + validación `latest.json`, limpieza de código muerto (`Button.tsx`, `MultiSelect.tsx`, `.banner-update`), pisos de cobertura `56/55/52/46` (`156/156` Vitest) y `tests/e2e/r5-blindaje.spec.ts` (`25/25` Playwright)
+- [x] R5 backend: migración `016_snapshot_y_fks.sql` (`59` tablas, `64/64` FKs), 5 comandos muertos retirados (`147` IPC), 4 claves nuevas en `fixtures/vectores_paridad.json`, `en_onedrive` en diagnóstico, `series?: string[]` en devoluciones, `allow(clippy::unwrap_used|expect_used)` = 0 y `123/123` tests Rust (`--locked`)
+
+## Cierre `v0.7.0` (coordinador / release)
+- [x] `pnpm docs:generar && pnpm docs:verificar` (`docs/ESQUEMA_BD.md` con migraciones `001–016` y `docs/COMANDOS_IPC.md` con 147 comandos)
+- [x] Versión `0.7.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` (`VERSION_APP`) y `CHANGELOG.md`
+- [x] `pnpm verificar:todo` alineado a los gates de `AGENTS.md §5` (coverage, docs, UI, IPC, Playwright, fmt, clippy `--locked`, cargo test `--locked`)
+- [x] `release.yml` con 4 jobs de verificación (incluye E2E Playwright con artefactos `if: failure()`), `cargo-audit@0.23.0`, validación `latest.json` y release en **borrador** por defecto en tags `v*`
+- [ ] Publicar tag `v0.7.0` y promover el release borrador a público tras revisión manual
 
 ## Validaciones externas / físicas pendientes (hacia `v1.0.0`)
 - [ ] Emitir Factura A/B/C + NC real en **Homologación / Producción ARCA** con certificado propio y verificar QR `arca.gob.ar`

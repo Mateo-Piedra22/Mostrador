@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AlertTriangle, RotateCcw } from "lucide-react";
+import { registrarErrorFront } from "../../lib/soporte";
 
 interface Props {
   children: ReactNode;
@@ -22,7 +23,13 @@ export class ErrorBoundary extends Component<Props, Estado> {
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("[ErrorBoundary]", error, info.componentStack);
+    const stack = `${error.stack ?? ""}\n${info.componentStack ?? ""}`.slice(0, 4000);
+    void registrarErrorFront({
+      codigo: "REACT_ERROR",
+      mensaje: error.message || "Error inesperado en la interfaz.",
+      stack,
+      modulo: "frontend",
+    });
   }
 
   override render() {

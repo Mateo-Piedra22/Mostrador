@@ -5,13 +5,16 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { HardDriveDownload, RotateCcw } from "lucide-react";
-import { toast } from "sonner";
 import { DialogoConfirmacion } from "../ui/DialogoConfirmacion";
 import { TablaDatos } from "../ui/TablaDatos";
+import { notificar } from "../../lib/avisos";
 import { formatearTamanoBytesEs, parsearEnteroNoNegativo } from "../../lib/dinero";
-import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
+import { detenerServidorEscanerMovil } from "../../lib/escaner_movil";
+import { enEntornoTauri, extraerMensajeError, limpiarTokenSesion } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
 import {
   crearRespaldoComprimido,
+  EVENTO_RESPALDO_RESTAURADO,
   guardarConfigRespaldo,
   listarRespaldos,
   obtenerConfigRespaldo,
@@ -19,6 +22,7 @@ import {
   type ArchivoRespaldo,
   type ConfigRespaldo,
 } from "../../lib/reportes_impresion";
+import { limpiarIdempotenciaVenta } from "../../lib/transacciones";
 
 export const MAX_FRECUENCIA_RESPALDO_HORAS = 720;
 export const MAX_RETENCION_RESPALDOS = 200;
@@ -47,7 +51,11 @@ export function SeccionRespaldos({
       if (cfg.status === "fulfilled") setCfgResp(cfg.value);
       if (lista.status === "fulfilled") setRespaldos(lista.value);
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo cargar la configuración de respaldos."));
+      notificar({
+        id: "respaldos-cargar-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo cargar la configuración de respaldos."),
+      });
     }
   }, [puedeBackup]);
 
@@ -57,18 +65,29 @@ export function SeccionRespaldos({
 
   async function manejarCrearRespaldo() {
     if (!enEntornoTauri()) {
-      toast.info("Los respaldos locales se crean desde la aplicación de escritorio.");
+      notificar({
+        id: "respaldos-preview-info",
+        tono: "info",
+        texto: "Los respaldos locales se crean desde la aplicación de escritorio.",
+      });
       return;
     }
     setProcesando(true);
     try {
       const arch = await crearRespaldoComprimido();
-      toast.success(
-        `Respaldo creado: ${arch.nombre} (${formatearTamanoBytesEs(arch.tamano_bytes)}).`,
-      );
+      notificar({
+        id: "respaldos-crear-ok",
+        tono: "exito",
+        texto: `Respaldo creado: ${arch.nombre} (${formatearTamanoBytesEs(arch.tamano_bytes)}).`,
+      });
+      emitirDatosActualizados();
       await cargar();
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo crear el respaldo."));
+      notificar({
+        id: "respaldos-crear-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo crear el respaldo."),
+      });
     } finally {
       setProcesando(false);
     }
@@ -81,9 +100,18 @@ export function SeccionRespaldos({
     try {
       const guardada = await guardarConfigRespaldo(cfgResp);
       setCfgResp(guardada);
-      toast.success("Política de respaldos guardada.");
+      emitirDatosActualizados();
+      notificar({
+        id: "respaldos-politica-ok",
+        tono: "exito",
+        texto: "Política de respaldos guardada.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo guardar la política de respaldos."));
+      notificar({
+        id: "respaldos-politica-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo guardar la política de respaldos."),
+      });
     } finally {
       setProcesando(false);
     }
@@ -95,10 +123,28 @@ export function SeccionRespaldos({
     try {
       const res = await restaurarRespaldo(respaldoARestaurar.nombre);
       setRespaldoARestaurar(null);
-      toast.success(res.mensaje || "Respaldo restaurado. Reiniciá la aplicación para recargar datos.");
-      await cargar();
+      limpiarIdempotenciaVenta();
+      limpiarTokenSesion();
+      try {
+        await detenerServidorEscanerMovil();
+      } catch {
+        // Best-effort: la sesión y la BD ya fueron restauradas.
+      }
+      notificar({
+        id: "respaldos-restaurar-ok",
+        tono: "exito",
+        texto: res.mensaje || "Respaldo restaurado. Iniciá sesión nuevamente para continuar.",
+      });
+      emitirDatosActualizados();
+      window.dispatchEvent(
+        new CustomEvent(EVENTO_RESPALDO_RESTAURADO, { detail: { mensaje: res.mensaje } }),
+      );
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo restaurar el respaldo."));
+      notificar({
+        id: "respaldos-restaurar-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo restaurar el respaldo."),
+      });
     } finally {
       setProcesando(false);
     }

@@ -5,7 +5,7 @@
 
 import { useState, type FormEvent } from "react";
 import { Edit3 } from "lucide-react";
-import { toast } from "sonner";
+import { ListaEditable } from "../ui/ListaEditable";
 import {
   guardarCategoria,
   guardarListaPrecio,
@@ -15,6 +15,65 @@ import {
 } from "../../lib/catalogo";
 import { formatearBpsEs, parsearBpsEs } from "../../lib/dinero";
 import { extraerMensajeError } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
+
+/**
+ * Paleta fija de 8 colores para categorías definida en `src/estilos/tokens.css` (`--cat-1..--cat-8`).
+ * Garantiza contraste y diferenciación estable tanto en Papel como en Obsidiana.
+ */
+export const COLORES_CATEGORIA = [
+  { etiqueta: "Cobalto", token: "var(--cat-1)" },
+  { etiqueta: "Esmeralda", token: "var(--cat-2)" },
+  { etiqueta: "Ámbar", token: "var(--cat-3)" },
+  { etiqueta: "Carmesí", token: "var(--cat-4)" },
+  { etiqueta: "Violeta", token: "var(--cat-5)" },
+  { etiqueta: "Petróleo", token: "var(--cat-6)" },
+  { etiqueta: "Magenta", token: "var(--cat-7)" },
+  { etiqueta: "Pizarra", token: "var(--cat-8)" },
+] as const;
+
+const MAPA_COLORES_LEGACY: Readonly<Record<string, string>> = {
+  "var(--accent)": "var(--cat-1)",
+  "var(--accent-text)": "var(--cat-1)",
+  "var(--ok)": "var(--cat-2)",
+  "var(--ok-text)": "var(--cat-2)",
+  "var(--warn)": "var(--cat-3)",
+  "var(--warn-text)": "var(--cat-3)",
+  "var(--err)": "var(--cat-4)",
+  "var(--err-text)": "var(--cat-4)",
+};
+
+export function tokenCategoria(color: string | undefined): string {
+  if (!color) return COLORES_CATEGORIA[0].token;
+  if (COLORES_CATEGORIA.some((opcion) => opcion.token === color)) return color;
+  const legacy = MAPA_COLORES_LEGACY[color];
+  if (legacy) return legacy;
+  return COLORES_CATEGORIA[0].token;
+}
+
+function formatearBpsParaInput(bps: number): string {
+  const sinPorcentaje = formatearBpsEs(bps, 2).replace(/%$/, "");
+  return sinPorcentaje.includes(",")
+    ? sinPorcentaje.replace(/0+$/, "").replace(/,$/, "")
+    : sinPorcentaje;
+}
+
+function SwatchCategoria({ color }: { color: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        display: "inline-block",
+        width: 12,
+        height: 12,
+        borderRadius: "var(--radius-full)",
+        border: "1px solid var(--line-strong)",
+        backgroundColor: tokenCategoria(color),
+        flexShrink: 0,
+      }}
+    />
+  );
+}
 
 export function TabAuxiliares({
   categorias,
@@ -49,17 +108,12 @@ export function TabAuxiliares({
     try {
       const colorExistente =
         editCatId !== null
-          ? editCatColor || categorias.find((c) => c.id === editCatId)?.color || ""
-          : "";
-      const colorToken =
-        colorExistente ||
-        (typeof document !== "undefined"
-          ? getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()
-          : "");
+          ? editCatColor || categorias.find((c) => c.id === editCatId)?.color
+          : editCatColor;
       await guardarCategoria({
         id: editCatId,
         nombre: nuevaCat,
-        color: colorToken,
+        color: tokenCategoria(colorExistente),
         orden: categorias.length,
         activa: true,
       });
@@ -67,7 +121,11 @@ export function TabAuxiliares({
       setEditCatId(null);
       setEditCatColor("");
       setNuevaCat("");
-      toast.success(eraEdicion ? "Categoría actualizada." : "Categoría creada.");
+      emitirDatosActualizados();
+      onMensaje({
+        tipo: "ok",
+        texto: eraEdicion ? "Categoría actualizada." : "Categoría creada.",
+      });
       await onRecargar();
     } catch (err) {
       onMensaje({
@@ -100,6 +158,7 @@ export function TabAuxiliares({
       setNuevaListaCod("");
       setNuevaListaNom("");
       setNuevaListaAjustePct("0");
+      emitirDatosActualizados();
       onMensaje({ tipo: "ok", texto: "Lista de precios guardada." });
       await onRecargar();
     } catch (err) {
@@ -124,6 +183,20 @@ export function TabAuxiliares({
               onChange={(e) => setNuevaCat(e.target.value)}
               required
             />
+            <div className="acciones-fila" style={{ gap: 6 }}>
+              <SwatchCategoria color={editCatColor} />
+              <select
+                aria-label="Color de categoría"
+                value={tokenCategoria(editCatColor)}
+                onChange={(e) => setEditCatColor(e.target.value)}
+              >
+                {COLORES_CATEGORIA.map((opcion) => (
+                  <option key={opcion.token} value={opcion.token}>
+                    {opcion.etiqueta}
+                  </option>
+                ))}
+              </select>
+            </div>
             <button type="submit" className="btn btn-primario btn-sm">
               {editCatId !== null ? "Actualizar" : "Agregar"}
             </button>
@@ -142,26 +215,43 @@ export function TabAuxiliares({
             )}
           </form>
         )}
-        <ul>
-          {categorias.map((c) => (
-            <li key={c.id} className="acciones-fila" style={{ marginBottom: 4 }}>
-              <span>{c.nombre}</span>
-              {puedeEditar && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setEditCatId(c.id);
-                    setEditCatColor(c.color);
-                    setNuevaCat(c.nombre);
-                  }}
-                >
-                  <Edit3 size={12} aria-hidden="true" /> Editar
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
+        <ListaEditable
+          ariaLabel="Categorías registradas"
+          elementos={categorias}
+          obtenerClave={(c) => String(c.id)}
+          obtenerTexto={(c) => c.nombre}
+          vacio="Aún no hay categorías cargadas."
+          renderEtiqueta={(c) => (
+            <span className="acciones-fila" style={{ gap: 8, minWidth: 0, flexWrap: "nowrap" }}>
+              <SwatchCategoria color={c.color} />
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  minWidth: 0,
+                }}
+              >
+                {c.nombre}
+              </span>
+            </span>
+          )}
+          renderAcciones={(c) =>
+            puedeEditar ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setEditCatId(c.id);
+                  setEditCatColor(tokenCategoria(c.color));
+                  setNuevaCat(c.nombre);
+                }}
+              >
+                <Edit3 size={12} aria-hidden="true" /> Editar
+              </button>
+            ) : null
+          }
+        />
       </section>
 
       <section className="card form-stack">
@@ -217,43 +307,55 @@ export function TabAuxiliares({
             )}
           </form>
         )}
-        <ul>
-          {listas.map((l) => (
-            <li key={l.id} className="acciones-fila" style={{ marginBottom: 4 }}>
-              <span>
-                <strong>{l.nombre}</strong> ({formatearBpsEs(l.ajuste_bps, 1)})
-              </span>
-              {puedeEditar && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setEditListaId(l.id);
-                    setEditListaPredeterminada(l.predeterminada);
-                    setEditListaActiva(l.activa);
-                    setNuevaListaCod(l.codigo);
-                    setNuevaListaNom(l.nombre);
-                    setNuevaListaAjustePct(String(l.ajuste_bps / 100).replace(".", ","));
-                  }}
-                >
-                  <Edit3 size={12} aria-hidden="true" /> Editar
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
+        <ListaEditable
+          ariaLabel="Listas de precios"
+          elementos={listas}
+          obtenerClave={(l) => String(l.id)}
+          obtenerTexto={(l) => `${l.nombre} (${formatearBpsEs(l.ajuste_bps, 1)})`}
+          vacio="Aún no hay listas de precios."
+          renderEtiqueta={(l) => (
+            <>
+              <strong>{l.nombre}</strong> ({formatearBpsEs(l.ajuste_bps, 1)})
+            </>
+          )}
+          renderAcciones={(l) =>
+            puedeEditar ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setEditListaId(l.id);
+                  setEditListaPredeterminada(l.predeterminada);
+                  setEditListaActiva(l.activa);
+                  setNuevaListaCod(l.codigo);
+                  setNuevaListaNom(l.nombre);
+                  setNuevaListaAjustePct(formatearBpsParaInput(l.ajuste_bps));
+                }}
+              >
+                <Edit3 size={12} aria-hidden="true" /> Editar
+              </button>
+            ) : null
+          }
+        />
       </section>
 
       <section className="card form-stack">
         <h2>Alícuotas IVA (ARCA)</h2>
-        <ul>
-          {alicuotas.map((a) => (
-            <li key={a.id}>
-              Cód. {a.codigo_arca} — <strong>{a.nombre}</strong> (
-              {formatearBpsEs(a.tasa_bps, 1)})
-            </li>
-          ))}
-        </ul>
+        <ListaEditable
+          ariaLabel="Alícuotas de IVA"
+          elementos={alicuotas}
+          obtenerClave={(a) => String(a.id)}
+          obtenerTexto={(a) => `Cód. ${a.codigo_arca} — ${a.nombre} (${formatearBpsEs(a.tasa_bps, 1)})`}
+          vacio="Sin alícuotas configuradas."
+          renderEtiqueta={(a) => (
+            <>
+              Cód. {a.codigo_arca} — <strong>{a.nombre}</strong> ({formatearBpsEs(a.tasa_bps, 1)})
+            </>
+          )}
+          renderAcciones={(a) =>
+            a.predeterminada ? <span className="chip info">Predet.</span> : null
+          }
+        />
       </section>
     </div>
   );

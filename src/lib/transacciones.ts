@@ -66,6 +66,13 @@ export interface LineaCarrito {
   costo_unit_centavos: number | null;
   alicuota_iva_bps: number;
   nota: string;
+  /** Snapshot opcional para validar stock/decimales si el producto sale del tope inicial de 500. */
+  permite_decimales?: boolean | undefined;
+  paso_milli?: number | undefined;
+  stock_milli?: number | undefined;
+  controla_stock?: boolean | undefined;
+  es_combo?: boolean | undefined;
+  permitir_stock_negativo?: boolean | undefined;
 }
 
 export interface EstadoCarrito {
@@ -435,7 +442,7 @@ export async function retomarCarrito(
   });
 }
 
-export async function confirmarVenta(entrada: {
+export interface EntradaConfirmarVenta {
   items: Array<{
     producto_id: number | null;
     variante_id?: number | null;
@@ -458,11 +465,127 @@ export async function confirmarVenta(entrada: {
   presupuesto_origen_id: number | null;
   clave_sesion_carrito: string;
   token_autorizacion?: string | null;
-}): Promise<VentaDetalle> {
-  return invocarSeguro<VentaDetalle>("confirmar_venta", {
-    token: obtenerTokenSesion(),
-    entrada,
+  idempotency_key?: string | null;
+}
+
+const PREFIJO_IDEMPOTENCIA_VENTA = "mostrador_idempotencia_venta:";
+
+interface RegistroIdempotenciaVenta {
+  clave: string;
+  hash: string;
+}
+
+function serializarPayloadVentaCanonico(entrada: EntradaConfirmarVenta): string {
+  const items = entrada.items.map((it) => ({
+    producto_id: it.producto_id ?? null,
+    variante_id: it.variante_id ?? null,
+    sku: it.sku,
+    nombre: it.nombre,
+    variante: it.variante,
+    unidad: it.unidad,
+    cantidad_milli: it.cantidad_milli,
+    precio_unit_centavos: it.precio_unit_centavos,
+    costo_unit_centavos: it.costo_unit_centavos ?? null,
+    alicuota_iva_bps: it.alicuota_iva_bps,
+    nota: it.nota,
+  }));
+  const pagos = entrada.pagos.map((p) => ({
+    medio_pago_codigo: p.medio_pago_codigo,
+    monto_centavos: p.monto_centavos,
+    cuotas: p.cuotas,
+    referencia: p.referencia,
+  }));
+  return JSON.stringify({
+    items,
+    pagos,
+    descuento_bps: entrada.descuento_bps,
+    cliente_id: entrada.cliente_id ?? null,
+    lista_precio_id: entrada.lista_precio_id ?? null,
+    abonado_centavos: entrada.abonado_centavos,
+    nota: entrada.nota,
+    presupuesto_origen_id: entrada.presupuesto_origen_id ?? null,
   });
+}
+
+async function calcularHashPayloadVenta(entrada: EntradaConfirmarVenta): Promise<string> {
+  const canonico = serializarPayloadVentaCanonico(entrada);
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const bytes = new TextEncoder().encode(canonico);
+    const digest = await subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `canon:${canonico}`;
+}
+
+function leerRegistroIdempotencia(claveStorage: string): RegistroIdempotenciaVenta | null {
+  if (typeof window === "undefined") return null;
+  const crudo = window.sessionStorage.getItem(claveStorage);
+  if (!crudo) return null;
+  try {
+    const parsed = JSON.parse(crudo) as Partial<RegistroIdempotenciaVenta>;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.clave === "string" &&
+      parsed.clave.length > 0 &&
+      typeof parsed.hash === "string" &&
+      parsed.hash.length > 0
+    ) {
+      return { clave: parsed.clave, hash: parsed.hash };
+    }
+  } catch {
+    // Formato legado sin hash: se descarta para evitar colisiones con ventas distintas.
+  }
+  return null;
+}
+
+/**
+ * Limpia la clave de idempotencia de venta en `sessionStorage`.
+ * Si se omite `claveSesion`, elimina todas las claves `mostrador_idempotencia_venta:*`.
+ */
+export function limpiarIdempotenciaVenta(claveSesion?: string): void {
+  if (typeof window === "undefined") return;
+  if (claveSesion !== undefined) {
+    window.sessionStorage.removeItem(`${PREFIJO_IDEMPOTENCIA_VENTA}${claveSesion}`);
+    return;
+  }
+  const porBorrar: string[] = [];
+  for (let i = 0; i < window.sessionStorage.length; i += 1) {
+    const k = window.sessionStorage.key(i);
+    if (k && k.startsWith(PREFIJO_IDEMPOTENCIA_VENTA)) {
+      porBorrar.push(k);
+    }
+  }
+  for (const k of porBorrar) {
+    window.sessionStorage.removeItem(k);
+  }
+}
+
+export async function confirmarVenta(
+  entrada: EntradaConfirmarVenta,
+  idempotencyKey?: string,
+): Promise<VentaDetalle> {
+  const claveStorage = `${PREFIJO_IDEMPOTENCIA_VENTA}${entrada.clave_sesion_carrito}`;
+  const claveExplicita = idempotencyKey?.trim() || entrada.idempotency_key?.trim() || null;
+  let claveEfectiva = claveExplicita;
+  if (!claveEfectiva) {
+    const hash = await calcularHashPayloadVenta(entrada);
+    const previo = leerRegistroIdempotencia(claveStorage);
+    claveEfectiva = previo && previo.hash === hash ? previo.clave : crypto.randomUUID();
+    if (typeof window !== "undefined") {
+      const registro: RegistroIdempotenciaVenta = { clave: claveEfectiva, hash };
+      window.sessionStorage.setItem(claveStorage, JSON.stringify(registro));
+    }
+  }
+  const detalle = await invocarSeguro<VentaDetalle>("confirmar_venta", {
+    token: obtenerTokenSesion(),
+    entrada: { ...entrada, idempotency_key: claveEfectiva },
+  });
+  if (!claveExplicita) {
+    limpiarIdempotenciaVenta(entrada.clave_sesion_carrito);
+  }
+  return detalle;
 }
 
 export async function listarVentas(

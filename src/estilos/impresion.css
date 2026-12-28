@@ -388,7 +388,6 @@ dialog.modal-comprobante {
   .vista-header,
   .topbar,
   .skip-link,
-  .banner-update,
   .modal-head,
   .modal-foot,
   .pos-shortcuts {
@@ -439,6 +438,12 @@ dialog.modal-comprobante {
 
   html[data-print-mode="etiquetas-a4"] .etiquetas-grid {
     page: etiquetasA4;
+  }
+
+  .etiquetas-grid,
+  .etiquetas-preview-scroll {
+    max-height: none !important;
+    overflow: visible !important;
   }
 
   html[data-print-mode="reporte-a4"] .workspace {

@@ -86,11 +86,26 @@ pub struct ArchivoCsvExportado {
 }
 
 /// Escapa una celda CSV con separador `;` y neutraliza inyección de fórmulas Excel/Calc (`=`, `+`, `-`, `@`, `\t`, `\r`).
+///
+/// No prefija importes o cantidades numéricas con signo (p. ej. `-450,00` o `-2,5`) para que Excel
+/// los conserve como números; sí neutraliza cualquier `+`/`-` seguido de expresiones no numéricas.
 #[must_use]
 pub fn escapar_celda_csv(valor: &str) -> String {
     let protegido = if let Some(primer) = valor.chars().next() {
-        if matches!(primer, '=' | '+' | '-' | '@' | '\t' | '\r') {
+        if matches!(primer, '=' | '@' | '\t' | '\r') {
             format!("'{valor}")
+        } else if matches!(primer, '+' | '-') {
+            let resto = &valor[primer.len_utf8()..];
+            let es_numero_localizado = !resto.is_empty()
+                && resto.chars().any(|c| c.is_ascii_digit())
+                && resto
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == ',');
+            if es_numero_localizado {
+                valor.to_string()
+            } else {
+                format!("'{valor}")
+            }
         } else {
             valor.to_string()
         }
@@ -174,87 +189,37 @@ fn parsear_linea_csv(linea: &str, delim: char) -> Vec<String> {
     campos
 }
 
-/// Parsea un importe en texto (`1234,50`, `1.234,50`, `1234.50` o `$ 1.234,50`) a centavos enteros sin flotantes.
-fn parsear_decimal_a_escala(raw: &str, decimales: usize) -> Option<i64> {
-    let mut s = raw.trim().replace(['$', ' ', '\u{00A0}'], "");
-    if s.is_empty() {
+/// Parsea un importe monetario desde CSV usando el parser oficial `core::dinero::parsear_centavos_es`.
+///
+/// Acepta `"1.234.567"`, `"1.234,50"`, `"1234,50"`, `"$ 1.234,50"`. Rechaza importes
+/// negativos y formatos ambiguos como `"1234.500"` (nunca corrompe 1000×).
+fn parsear_centavos_csv(raw: &str) -> Option<i64> {
+    let limpio = raw.trim();
+    if limpio.is_empty() {
         return Some(0);
     }
-    let neg = if let Some(rest) = s.strip_prefix('-') {
-        s = rest.to_string();
-        true
-    } else if let Some(rest) = s.strip_prefix('+') {
-        s = rest.to_string();
-        false
+    crate::core::dinero::parsear_centavos_es(limpio)
+        .ok()
+        .map(|c| c.0)
+}
+
+/// Parsea una cantidad/stock desde CSV reutilizando `core::dinero::parsear_milesimas`.
+/// Admite valores negativos para stock heredado.
+fn parsear_milesimas_csv(raw: &str) -> Option<i64> {
+    let limpio = raw.trim();
+    if limpio.is_empty() {
+        return Some(0);
+    }
+    let (neg, sin_signo) = if let Some(rest) = limpio.strip_prefix('-') {
+        (true, rest.trim())
+    } else if let Some(rest) = limpio.strip_prefix('+') {
+        (false, rest.trim())
     } else {
-        false
+        (false, limpio)
     };
-    let (entero_str, frac_str) = match (s.rfind(','), s.rfind('.')) {
-        (Some(ic), Some(ip)) => {
-            if ic > ip {
-                // formato es-AR: 1.234,56
-                let (e, f) = s.split_at(ic);
-                (e.replace('.', ""), f[1..].to_string())
-            } else {
-                // formato en-US: 1,234.56
-                let (e, f) = s.split_at(ip);
-                (e.replace(',', ""), f[1..].to_string())
-            }
-        }
-        (Some(ic), None) => {
-            let (e, f) = s.split_at(ic);
-            (e.to_string(), f[1..].to_string())
-        }
-        (None, Some(ip)) => {
-            let (e, f) = s.split_at(ip);
-            // Si hay exactamente 3 dígitos luego del único punto y no hay decimales pedidos mayores,
-            // podría ser separador de miles en pesos (ej. 1.500 -> 1500), salvo para cantidades.
-            if f.len() == 4 && decimales == 2 {
-                // ej. ".500" -> 3 chars tras el punto
-                (format!("{e}{}", &f[1..]), String::new())
-            } else {
-                (e.to_string(), f[1..].to_string())
-            }
-        }
-        (None, None) => (s, String::new()),
-    };
-    if (!entero_str.is_empty() && !entero_str.bytes().all(|b| b.is_ascii_digit()))
-        || !frac_str.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let entero: i128 = if entero_str.is_empty() {
-        0
-    } else {
-        entero_str.parse().ok()?
-    };
-    let mut escala: i128 = 1;
-    for _ in 0..decimales {
-        escala *= 10;
-    }
-    let mut frac_padded = String::with_capacity(decimales);
-    for ch in frac_str.chars().take(decimales) {
-        frac_padded.push(ch);
-    }
-    while frac_padded.len() < decimales {
-        frac_padded.push('0');
-    }
-    let frac: i128 = if frac_padded.is_empty() {
-        0
-    } else {
-        frac_padded.parse().ok()?
-    };
-    // Redondeo half-up si sobran dígitos
-    let extra = frac_str
-        .chars()
-        .nth(decimales)
-        .and_then(|c| c.to_digit(10))
-        .unwrap_or(0);
-    let mut total = entero.checked_mul(escala)?.checked_add(frac)?;
-    if extra >= 5 {
-        total = total.checked_add(1)?;
-    }
-    let val = i64::try_from(total).ok()?;
+    let val = crate::core::dinero::parsear_milesimas(sin_signo, true)
+        .ok()
+        .map(|m| m.0)?;
     Some(if neg { -val } else { val })
 }
 
@@ -386,8 +351,7 @@ fn parsear_documento(
         }
 
         let precio_raw = obtener_campo(&cols, &mapa, "precio");
-        let Some(precio_centavos) = parsear_decimal_a_escala(precio_raw, 2).filter(|p| *p >= 0)
-        else {
+        let Some(precio_centavos) = parsear_centavos_csv(precio_raw).filter(|p| *p >= 0) else {
             errores.push(ErrorFilaCsv {
                 linea: num_linea,
                 mensaje: format!("Precio inválido: '{precio_raw}'."),
@@ -396,8 +360,7 @@ fn parsear_documento(
         };
 
         let costo_raw = obtener_campo(&cols, &mapa, "costo");
-        let Some(costo_centavos) = parsear_decimal_a_escala(costo_raw, 2).filter(|c| *c >= 0)
-        else {
+        let Some(costo_centavos) = parsear_centavos_csv(costo_raw).filter(|c| *c >= 0) else {
             errores.push(ErrorFilaCsv {
                 linea: num_linea,
                 mensaje: format!("Costo inválido: '{costo_raw}'."),
@@ -406,7 +369,7 @@ fn parsear_documento(
         };
 
         let stock_raw = obtener_campo(&cols, &mapa, "stock");
-        let Some(stock_milli) = parsear_decimal_a_escala(stock_raw, 3) else {
+        let Some(stock_milli) = parsear_milesimas_csv(stock_raw) else {
             errores.push(ErrorFilaCsv {
                 linea: num_linea,
                 mensaje: format!("Stock inválido: '{stock_raw}'."),
@@ -418,7 +381,7 @@ fn parsear_documento(
         let iva_bps = if iva_raw.is_empty() {
             2100
         } else {
-            match parsear_decimal_a_escala(iva_raw, 2) {
+            match parsear_centavos_csv(iva_raw) {
                 Some(v) if (0..=2700).contains(&v) => v,
                 _ => {
                     errores.push(ErrorFilaCsv {
@@ -898,4 +861,41 @@ pub fn exportar_csv_reporte(
         nombre_archivo,
         contenido_csv: csv,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsea_importes_csv_con_miles_y_sin_corrupcion_1000x() {
+        assert_eq!(parsear_centavos_csv("1.234.567"), Some(123_456_700));
+        assert_eq!(parsear_centavos_csv("1.234,50"), Some(123_450));
+        assert_eq!(parsear_centavos_csv("$ 1.234,50"), Some(123_450));
+        // Nunca debe multiplicar por 1000x: formato ambiguo de 3 dígitos tras punto se rechaza.
+        assert_eq!(parsear_centavos_csv("1234.500"), None);
+        // Negativos rechazados en precios/costos.
+        assert_eq!(parsear_centavos_csv("-150,00"), None);
+
+        // Cantidades/stock sí aceptan 3 decimales y negativos heredados.
+        assert_eq!(parsear_milesimas_csv("1234.500"), Some(1_234_500));
+        assert_eq!(parsear_milesimas_csv("-2,5"), Some(-2_500));
+        assert_eq!(parsear_milesimas_csv("1.234,5"), Some(1_234_500));
+    }
+
+    #[test]
+    fn escapar_celda_csv_preserva_numeros_negativos_y_neutraliza_formulas() {
+        assert_eq!(escapar_celda_csv("-450,00"), "-450,00");
+        assert_eq!(escapar_celda_csv("-1.234,50"), "-1.234,50");
+        assert_eq!(escapar_celda_csv("-2,5"), "-2,5");
+        assert_eq!(escapar_celda_csv("+10,00"), "+10,00");
+        assert_eq!(escapar_celda_csv("=1+1"), "'=1+1");
+        assert_eq!(escapar_celda_csv("-1+1"), "'-1+1");
+        assert_eq!(
+            escapar_celda_csv("+cmd|' /C calc'!A0"),
+            "'+cmd|' /C calc'!A0"
+        );
+        assert_eq!(escapar_celda_csv("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(escapar_celda_csv("-"), "'-");
+    }
 }

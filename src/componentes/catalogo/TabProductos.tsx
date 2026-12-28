@@ -6,6 +6,7 @@ import { useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Pencil, Plus, Power, RefreshCw, Search, Sparkles } from "lucide-react";
 import { MiniaturaProducto } from "./SelectorImagenProducto";
+import { tokenCategoria } from "./TabAuxiliares";
 import { Combobox } from "../ui/Combobox";
 import { FiltrosColapsables, type FiltroActivoResumen } from "../ui/FiltrosBar";
 import { Select } from "../ui/Select";
@@ -136,6 +137,10 @@ export function TabProductos({
     });
   }
 
+  const categoriaColorPorNombre = new Map(
+    categorias.map((c) => [c.nombre, tokenCategoria(c.color)]),
+  );
+
   return (
     <div className="form-stack">
       <section className="card form-stack">
@@ -239,6 +244,7 @@ export function TabProductos({
         <div
           ref={listaScrollRef}
           className="lista-virtual-contenedor"
+          style={{ containerType: "inline-size" }}
           tabIndex={0}
           role="region"
           aria-label="Listado virtualizado de productos"
@@ -348,8 +354,35 @@ export function TabProductos({
                               )}
                             </span>
                           </div>
-                          <span role="cell" className="virtual-col-desktop">
-                            {p.categoria_nombre || "—"}
+                          <span
+                            role="cell"
+                            className="virtual-col-desktop acciones-fila"
+                            style={{ gap: 6, flexWrap: "nowrap", minWidth: 0 }}
+                          >
+                            {p.categoria_nombre && (
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  display: "inline-block",
+                                  width: 10,
+                                  height: 10,
+                                  borderRadius: "var(--radius-full)",
+                                  border: "1px solid var(--line-strong)",
+                                  backgroundColor: categoriaColorPorNombre.get(p.categoria_nombre),
+                                  flexShrink: 0,
+                                }}
+                              />
+                            )}
+                            <span
+                              style={{
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                minWidth: 0,
+                              }}
+                            >
+                              {p.categoria_nombre || "—"}
+                            </span>
                           </span>
                           <span role="cell" className="mono virtual-col-desktop">
                             {formatearBpsEs(p.alicuota_iva_bps, 1)}

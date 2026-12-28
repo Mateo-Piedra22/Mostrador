@@ -3,6 +3,7 @@ import { Lock } from "lucide-react";
 import { extraerMensajeError } from "../../lib/ipc";
 import { iniciarSesion, type ContextoSesion } from "../../lib/seguridad";
 import { validarPin } from "../../lib/validacion";
+import { useModalAccesible } from "./useModalAccesible";
 
 interface Props {
   abierto: boolean;
@@ -41,6 +42,19 @@ export function ModalReautenticacion({
       dlg.close();
     }
   }, [abierto]);
+
+  useEffect(() => {
+    const dlg = refDialog.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
+
+  useModalAccesible({
+    abierto,
+    contenedor: refDialog,
+    focoInicial: 'input[type="password"]',
+  });
 
   async function manejarSubmit(ev: FormEvent) {
     ev.preventDefault();
@@ -98,7 +112,6 @@ export function ModalReautenticacion({
               autoComplete="current-password"
               minLength={4}
               maxLength={12}
-              autoFocus
               value={pin}
               onChange={(e) => setPin(e.target.value)}
               placeholder="4 a 12 dígitos"

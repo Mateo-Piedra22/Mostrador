@@ -4,6 +4,7 @@
  */
 
 import { useState, type ChangeEvent } from "react";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { DialogoConfirmacion } from "../ui/DialogoConfirmacion";
 import { TablaDatos } from "../ui/TablaDatos";
 import {
@@ -13,6 +14,7 @@ import {
 } from "../../lib/catalogo";
 import { formatearCentavosEs, formatearEnteroEs } from "../../lib/dinero";
 import { extraerMensajeError } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
 
 const MAX_BYTES_CSV = 15 * 1024 * 1024;
 
@@ -63,6 +65,7 @@ export function TabImportacionCsv({
       setCsvPreview(null);
       setCsvTexto("");
       setConfirmarCsvAbierto(false);
+      emitirDatosActualizados();
       onMensaje({
         tipo: "ok",
         texto: `Importación completada: ${res.creados} creados, ${res.actualizados} actualizados, ${res.omitidos} omitidos.`,
@@ -166,14 +169,12 @@ export function TabImportacionCsv({
             </span>
           </div>
           {csvPreview.errores.length > 0 && (
-            <div className="alerta err" role="alert">
-              <span>
-                {csvPreview.errores
-                  .slice(0, 5)
-                  .map((er) => `Línea ${er.linea}: ${er.mensaje}`)
-                  .join(" · ")}
-              </span>
-            </div>
+            <AvisoEnLinea tono="err">
+              {csvPreview.errores
+                .slice(0, 5)
+                .map((er) => `Línea ${er.linea}: ${er.mensaje}`)
+                .join(" · ")}
+            </AvisoEnLinea>
           )}
           {csvPreview.muestra.length > 0 && (
             <TablaDatos

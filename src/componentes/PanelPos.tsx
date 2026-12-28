@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Minus, Pause, Plus, Printer, ShieldCheck, ShoppingCart, StickyNote, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { Minus, Pause, Plus, Printer, ShieldCheck, ShoppingCart, StickyNote, Trash2, X } from "lucide-react";
 import { MiniaturaProducto } from "./catalogo/SelectorImagenProducto";
 import { type DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
@@ -15,6 +14,7 @@ import { MoneyInput } from "./ui/MoneyInput";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
+import { useModalAccesible } from "./ui/useModalAccesible";
 import {
   crearIntencionMercadopagoPoint,
   crearOrdenMercadopagoQr,
@@ -22,6 +22,7 @@ import {
   type CobroDigital,
   type GeometriaQr,
 } from "../lib/arca";
+import { notificar } from "../lib/avisos";
 import {
   guardarProducto,
   listarCategorias,
@@ -53,6 +54,7 @@ import {
 } from "../lib/dinero";
 import { comprobanteDtoADatos, ventaAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
+import { emitirDatosActualizados, EVENTO_DATOS_ACTUALIZADOS } from "../lib/navegacion";
 import { imprimirVentaTicket, obtenerComprobanteVenta } from "../lib/reportes_impresion";
 import { truncarMedio } from "../lib/soporte";
 import { enEntornoTauri } from "../lib/tauri";
@@ -63,6 +65,7 @@ import {
   guardarCarritoActivo,
   guardarCliente,
   guardarPresupuesto,
+  limpiarIdempotenciaVenta,
   listarClientes,
   listarMediosPago,
   listarProductosPos,
@@ -96,13 +99,29 @@ function aplicarListaPrecio(precioBase: number, lista: ListaPrecio | null): numb
   return Math.max(0, precioBase + aplicarBpsHalfUp(precioBase, lista.ajuste_bps));
 }
 
+function leerPosLocal(clave: string): string | null {
+  try {
+    return window.localStorage.getItem(clave);
+  } catch {
+    return null;
+  }
+}
+
+function guardarPosLocal(clave: string, valor: string): void {
+  try {
+    window.localStorage.setItem(clave, valor);
+  } catch {
+    // Ignorar errores de cuota/sandbox.
+  }
+}
+
 /**
  * Punto de venta ergonómico `100dvh`:
  * izquierda con buscador `F2`, favoritos/categorías y grilla con miniaturas;
  * derecha con renglones editables en línea y footer fijo (`Total` y `Cobrar (F12)` siempre visibles).
  */
 export function PanelPos() {
-  const { perfil, moduloActivo } = usePerfil();
+  const { perfil, moduloActivo, preferenciasUi, guardarPreferenciasUi } = usePerfil();
   const listasActivas = moduloActivo("mod_listas_precios");
   const combosActivos = moduloActivo("mod_combos_promos");
   const balanzaActiva = moduloActivo("mod_balanzas_ean13");
@@ -114,22 +133,48 @@ export function PanelPos() {
   const colaEscanerRef = useRef(crearColaFifoAsync());
 
   const [busqueda, setBusqueda] = useState("");
-  const [vistaPos, setVistaPos] = useState<"todos" | "favoritos">("todos");
+  const [vistaPos, setVistaPos] = useState<"todos" | "favoritos">(() => {
+    const pref = preferenciasUi.pos.vistaPos;
+    if (pref === "todos" || pref === "favoritos") return pref;
+    const local = leerPosLocal("mostrador_pos_vista");
+    return local === "favoritos" ? "favoritos" : "todos";
+  });
   const [categoriaFiltroId, setCategoriaFiltroId] = useState<string>("");
   const [ocultarSinStock, setOcultarSinStock] = useState<boolean>(() => {
-    try {
-      const raw = window.localStorage.getItem("mostrador_pos_ocultar_sin_stock");
-      return raw === null ? true : raw === "1";
-    } catch {
-      return true;
+    if (typeof preferenciasUi.pos.ocultarSinStock === "boolean") {
+      return preferenciasUi.pos.ocultarSinStock;
     }
+    const raw = leerPosLocal("mostrador_pos_ocultar_sin_stock");
+    return raw === null ? true : raw === "1";
   });
   const [soloBajoStock, setSoloBajoStock] = useState(false);
   const [soloCombos, setSoloCombos] = useState(false);
   const [soloPesables, setSoloPesables] = useState(false);
   const [ordenPos, setOrdenPos] = useState<
     "favoritos" | "nombre" | "precio_asc" | "precio_desc" | "stock_desc"
-  >("favoritos");
+  >(() => {
+    const pref = preferenciasUi.pos.ordenPos;
+    if (
+      pref === "favoritos" ||
+      pref === "nombre" ||
+      pref === "precio_asc" ||
+      pref === "precio_desc" ||
+      pref === "stock_desc"
+    ) {
+      return pref;
+    }
+    const local = leerPosLocal("mostrador_pos_orden");
+    if (
+      local === "favoritos" ||
+      local === "nombre" ||
+      local === "precio_asc" ||
+      local === "precio_desc" ||
+      local === "stock_desc"
+    ) {
+      return local;
+    }
+    return "favoritos";
+  });
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [productos, setProductos] = useState<ProductoPos[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
@@ -173,6 +218,9 @@ export function PanelPos() {
   const cobrarBtnRef = useRef<HTMLButtonElement>(null);
   const descTimerRef = useRef<number | null>(null);
   const notaTimerRef = useRef<number | null>(null);
+  const lineaFlashTimerRef = useRef<number | null>(null);
+  const focoTimerRef = useRef<number | null>(null);
+  const montadoRef = useRef(true);
 
   // Alta rápida cuando un código escaneado no existe
   const [altaCodigo, setAltaCodigo] = useState<string | null>(null);
@@ -183,6 +231,11 @@ export function PanelPos() {
 
   const [cobrando, setCobrando] = useState(false);
   const cobrandoRef = useRef(false);
+  const [generandoCobro, setGenerandoCobro] = useState(false);
+  const generandoCobroRef = useRef(false);
+  const [creandoAlta, setCreandoAlta] = useState(false);
+  const creandoAltaRef = useRef(false);
+  const busquedaMontadaRef = useRef(false);
   const [vistaMovilPos, setVistaMovilPos] = useState<"catalogo" | "ticket">("catalogo");
 
   const lineasRef = useRef<LineaCarrito[]>(lineas);
@@ -205,21 +258,61 @@ export function PanelPos() {
     return Math.max(0, parsed);
   }, [descuentoTexto]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    montadoRef.current = true;
+    return () => {
+      montadoRef.current = false;
       if (descTimerRef.current !== null) window.clearTimeout(descTimerRef.current);
       if (notaTimerRef.current !== null) window.clearTimeout(notaTimerRef.current);
+      if (lineaFlashTimerRef.current !== null) window.clearTimeout(lineaFlashTimerRef.current);
+      if (focoTimerRef.current !== null) window.clearTimeout(focoTimerRef.current);
+    };
+  }, []);
+
+  const persistirPrefPos = useCallback(
+    (parche: {
+      ocultarSinStock?: boolean;
+      ordenPos?: "favoritos" | "nombre" | "precio_asc" | "precio_desc" | "stock_desc";
+      vistaPos?: "todos" | "favoritos";
+    }) => {
+      if (enEntornoTauri()) {
+        void guardarPreferenciasUi({
+          pos: { ...preferenciasUi.pos, ...parche },
+        });
+        return;
+      }
+      if (parche.ocultarSinStock !== undefined) {
+        guardarPosLocal("mostrador_pos_ocultar_sin_stock", parche.ocultarSinStock ? "1" : "0");
+      }
+      if (parche.ordenPos !== undefined) {
+        guardarPosLocal("mostrador_pos_orden", parche.ordenPos);
+      }
+      if (parche.vistaPos !== undefined) {
+        guardarPosLocal("mostrador_pos_vista", parche.vistaPos);
+      }
     },
-    [],
+    [guardarPreferenciasUi, preferenciasUi.pos],
   );
 
+  // Sincroniza preferencias POS cuando llegan desde la base del usuario en Tauri.
   useEffect(() => {
-    try {
-      window.localStorage.setItem("mostrador_pos_ocultar_sin_stock", ocultarSinStock ? "1" : "0");
-    } catch {
-      // Ignorar errores de cuota/sandbox.
+    if (!enEntornoTauri()) return;
+    if (typeof preferenciasUi.pos.ocultarSinStock === "boolean") {
+      setOcultarSinStock(preferenciasUi.pos.ocultarSinStock);
     }
-  }, [ocultarSinStock]);
+    const v = preferenciasUi.pos.vistaPos;
+    if (v === "todos" || v === "favoritos") setVistaPos(v);
+    const o = preferenciasUi.pos.ordenPos;
+    if (
+      o === "favoritos" ||
+      o === "nombre" ||
+      o === "precio_asc" ||
+      o === "precio_desc" ||
+      o === "stock_desc"
+    ) {
+      setOrdenPos(o);
+    }
+  }, [preferenciasUi.pos.ocultarSinStock, preferenciasUi.pos.vistaPos, preferenciasUi.pos.ordenPos]);
 
   const cargarCatalogoPos = useCallback(
     async (q = busqueda, catIdStr = categoriaFiltroId, ocultar = ocultarSinStock) => {
@@ -233,13 +326,19 @@ export function PanelPos() {
             thumbsPedidosRef.current.add(h);
             void obtenerImagenDataUrl(h, "thumb")
               .then((url) => {
-                if (url) setThumbs((prev) => ({ ...prev, [h]: url }));
+                if (url && montadoRef.current) setThumbs((prev) => ({ ...prev, [h]: url }));
               })
-              .catch(() => {});
+              .catch(() => {
+                thumbsPedidosRef.current.delete(h);
+              });
           }
         }
       } catch (err) {
-        toast.error(extraerMensajeError(err, "No se pudo cargar el catálogo."));
+        notificar({
+          id: "pos-catalogo-error",
+          tono: "error",
+          texto: extraerMensajeError(err, "No se pudo cargar el catálogo."),
+        });
       }
     },
     [busqueda, categoriaFiltroId, ocultarSinStock],
@@ -268,9 +367,11 @@ export function PanelPos() {
           thumbsPedidosRef.current.add(h);
           void obtenerImagenDataUrl(h, "thumb")
             .then((url) => {
-              if (url) setThumbs((prev) => ({ ...prev, [h]: url }));
+              if (url && montadoRef.current) setThumbs((prev) => ({ ...prev, [h]: url }));
             })
-            .catch(() => {});
+            .catch(() => {
+              thumbsPedidosRef.current.delete(h);
+            });
         }
       }
       setLineas(ce.activo.lineas);
@@ -293,13 +394,38 @@ export function PanelPos() {
         );
       }
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo cargar el punto de venta."));
+      notificar({
+        id: "pos-carga-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo cargar el punto de venta."),
+      });
     }
   }, []);
 
   useEffect(() => {
     void cargarInicial();
   }, [cargarInicial]);
+
+  // Refresca el catálogo ante cambios externos (ajuste de stock, compras, conteo móvil).
+  useEffect(() => {
+    const alActualizar = () => {
+      void cargarCatalogoPos(busqueda, categoriaFiltroId, ocultarSinStock);
+    };
+    window.addEventListener(EVENTO_DATOS_ACTUALIZADOS, alActualizar);
+    return () => window.removeEventListener(EVENTO_DATOS_ACTUALIZADOS, alActualizar);
+  }, [busqueda, cargarCatalogoPos, categoriaFiltroId, ocultarSinStock]);
+
+  // Búsqueda reactiva con debounce corto sin obligar a presionar Enter.
+  useEffect(() => {
+    if (!busquedaMontadaRef.current) {
+      busquedaMontadaRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void cargarCatalogoPos(busqueda, categoriaFiltroId, ocultarSinStock);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [busqueda, cargarCatalogoPos, categoriaFiltroId, ocultarSinStock]);
 
   const productosPorId = useMemo(() => {
     const mapa = new Map<number, ProductoPos>();
@@ -335,11 +461,15 @@ export function PanelPos() {
     for (const l of lineas) {
       if (l.producto_id === null) continue;
       const p = productosPorId.get(l.producto_id);
-      if (!p || p.permitir_stock_negativo || !p.controla_stock || p.es_combo) continue;
+      const permitirNeg = p?.permitir_stock_negativo ?? l.permitir_stock_negativo ?? false;
+      const controlaStk = p?.controla_stock ?? l.controla_stock ?? false;
+      const esCombo = p?.es_combo ?? l.es_combo ?? false;
+      const stockMax = p?.stock_milli ?? l.stock_milli;
+      if (permitirNeg || !controlaStk || esCombo || stockMax === undefined) continue;
       const tot = (acumulado.get(l.producto_id) ?? 0) + l.cantidad_milli;
       acumulado.set(l.producto_id, tot);
-      if (tot > p.stock_milli) {
-        excedidas.set(l.linea_id, Math.max(0, p.stock_milli));
+      if (tot > stockMax) {
+        excedidas.set(l.linea_id, Math.max(0, stockMax));
       }
     }
     return excedidas;
@@ -424,7 +554,14 @@ export function PanelPos() {
   const filtrosActivosPos = useMemo<FiltroActivoResumen[]>(() => {
     const lista: FiltroActivoResumen[] = [];
     if (vistaPos === "favoritos") {
-      lista.push({ clave: "vista", etiqueta: "Favoritos", onQuitar: () => setVistaPos("todos") });
+      lista.push({
+        clave: "vista",
+        etiqueta: "Favoritos",
+        onQuitar: () => {
+          setVistaPos("todos");
+          persistirPrefPos({ vistaPos: "todos" });
+        },
+      });
     }
     if (categoriaFiltroId) {
       const cat = categorias.find((c) => String(c.id) === categoriaFiltroId);
@@ -460,6 +597,7 @@ export function PanelPos() {
         etiqueta: "Incluye sin stock",
         onQuitar: () => {
           setOcultarSinStock(true);
+          persistirPrefPos({ ocultarSinStock: true });
           void cargarCatalogoPos(busqueda, categoriaFiltroId, true);
         },
       });
@@ -474,7 +612,10 @@ export function PanelPos() {
       lista.push({
         clave: "orden",
         etiqueta: `Orden: ${labels[ordenPos]}`,
-        onQuitar: () => setOrdenPos("favoritos"),
+        onQuitar: () => {
+          setOrdenPos("favoritos");
+          persistirPrefPos({ ordenPos: "favoritos" });
+        },
       });
     }
     return lista;
@@ -485,6 +626,7 @@ export function PanelPos() {
     categorias,
     ocultarSinStock,
     ordenPos,
+    persistirPrefPos,
     soloBajoStock,
     soloCombos,
     soloPesables,
@@ -499,6 +641,7 @@ export function PanelPos() {
     setSoloPesables(false);
     setOcultarSinStock(true);
     setOrdenPos("favoritos");
+    persistirPrefPos({ vistaPos: "todos", ocultarSinStock: true, ordenPos: "favoritos" });
     void cargarCatalogoPos(busqueda, "", true);
   }
 
@@ -617,6 +760,7 @@ export function PanelPos() {
       n = nota,
       presId = presupuestoId,
     ) => {
+      limpiarIdempotenciaVenta("caja-1");
       lineasRef.current = nuevasLineas;
       setLineas(nuevasLineas);
       try {
@@ -628,7 +772,11 @@ export function PanelPos() {
           presupuesto_origen_id: presId,
         });
       } catch (err) {
-        toast.error(extraerMensajeError(err, "No se pudo guardar el ticket."));
+        notificar({
+          id: "pos-guardar-ticket-error",
+          tono: "error",
+          texto: extraerMensajeError(err, "No se pudo guardar el ticket."),
+        });
       }
     },
     [descuentoBps, clienteId, nota, presupuestoId],
@@ -640,14 +788,20 @@ export function PanelPos() {
     if (restante !== null) {
       if (p.stock_milli <= 0) {
         reproducirBeepEscaner("error");
-        toast.error(`Sin stock disponible de “${p.nombre}”.`);
+        notificar({
+          id: "pos-sin-stock",
+          tono: "error",
+          texto: `Sin stock disponible de “${p.nombre}”.`,
+        });
         return;
       }
       if (restante <= 0) {
         reproducirBeepEscaner("error");
-        toast.warning(
-          `Ya agregaste todo el stock disponible de “${p.nombre}” (${formatearMilesimasEs(p.stock_milli)} ${p.unidad}).`,
-        );
+        notificar({
+          id: "pos-tope-stock",
+          tono: "aviso",
+          texto: `Ya agregaste todo el stock disponible de “${p.nombre}” (${formatearMilesimasEs(p.stock_milli)} ${p.unidad}).`,
+        });
         return;
       }
     }
@@ -657,7 +811,16 @@ export function PanelPos() {
     const nuevas = existente
       ? actuales.map((l) =>
           l.linea_id === existente.linea_id
-            ? { ...l, cantidad_milli: l.cantidad_milli + delta }
+            ? {
+                ...l,
+                cantidad_milli: l.cantidad_milli + delta,
+                permite_decimales: p.permite_decimales,
+                paso_milli: p.paso_milli,
+                stock_milli: p.stock_milli,
+                controla_stock: p.controla_stock,
+                es_combo: p.es_combo,
+                permitir_stock_negativo: p.permitir_stock_negativo,
+              }
             : l,
         )
       : [
@@ -675,12 +838,20 @@ export function PanelPos() {
             costo_unit_centavos: p.costo_centavos,
             alicuota_iva_bps: p.alicuota_iva_bps,
             nota: "",
+            permite_decimales: p.permite_decimales,
+            paso_milli: p.paso_milli,
+            stock_milli: p.stock_milli,
+            controla_stock: p.controla_stock,
+            es_combo: p.es_combo,
+            permitir_stock_negativo: p.permitir_stock_negativo,
           },
         ];
     if (restante !== null && delta < p.paso_milli) {
-      toast.warning(
-        `Se agregó el último stock disponible de “${p.nombre}” (${formatearMilesimasEs(delta)} ${p.unidad}).`,
-      );
+      notificar({
+        id: "pos-ultimo-stock",
+        tono: "aviso",
+        texto: `Se agregó el último stock disponible de “${p.nombre}” (${formatearMilesimasEs(delta)} ${p.unidad}).`,
+      });
     }
     await persistir(nuevas);
   }
@@ -691,21 +862,31 @@ export function PanelPos() {
     let deltaEfectivo = deltaMilli;
     if (deltaMilli > 0 && linea.producto_id !== null) {
       const prod = productosPorId.get(linea.producto_id);
-      if (prod) {
-        const restante = stockRestanteDe(prod, lineasRef.current);
-        if (restante !== null) {
-          if (restante <= 0) {
-            toast.warning(
-              `Stock máximo alcanzado para “${prod.nombre}” (${formatearMilesimasEs(prod.stock_milli)} ${prod.unidad}).`,
-            );
-            return;
-          }
-          if (deltaMilli > restante) {
-            deltaEfectivo = restante;
-            toast.warning(
-              `Ajustado al stock disponible de “${prod.nombre}” (${formatearMilesimasEs(prod.stock_milli)} ${prod.unidad}).`,
-            );
-          }
+      const permitirNeg = prod?.permitir_stock_negativo ?? linea.permitir_stock_negativo ?? false;
+      const controlaStk = prod?.controla_stock ?? linea.controla_stock ?? false;
+      const esCombo = prod?.es_combo ?? linea.es_combo ?? false;
+      const stockTotal = prod?.stock_milli ?? linea.stock_milli;
+      if (!permitirNeg && controlaStk && !esCombo && stockTotal !== undefined) {
+        const enTicket = lineasRef.current.reduce(
+          (acc, l) => (l.producto_id === linea.producto_id ? acc + l.cantidad_milli : acc),
+          0,
+        );
+        const restante = stockTotal - enTicket;
+        if (restante <= 0) {
+          notificar({
+            id: "pos-max-stock",
+            tono: "aviso",
+            texto: `Stock máximo alcanzado para “${linea.nombre}” (${formatearMilesimasEs(stockTotal)} ${linea.unidad}).`,
+          });
+          return;
+        }
+        if (deltaMilli > restante) {
+          deltaEfectivo = restante;
+          notificar({
+            id: "pos-ajuste-stock",
+            tono: "aviso",
+            texto: `Ajustado al stock disponible de “${linea.nombre}” (${formatearMilesimasEs(stockTotal)} ${linea.unidad}).`,
+          });
         }
       }
     }
@@ -724,30 +905,49 @@ export function PanelPos() {
     const prod = linea.producto_id !== null ? productosPorId.get(linea.producto_id) : undefined;
     const cantMilli = parsearMilesimas(entradaTexto, false);
     if (cantMilli === null) {
-      toast.error("Ingresá una cantidad válida mayor a cero.");
+      notificar({
+        id: "pos-cant-invalida",
+        tono: "error",
+        texto: "Ingresá una cantidad válida mayor a cero.",
+      });
       return;
     }
-    if (prod && !prod.permite_decimales && cantMilli % 1000 !== 0) {
-      toast.error(`“${prod.nombre}” solo admite unidades enteras.`);
+    const permiteDecimales = prod?.permite_decimales ?? linea.permite_decimales ?? false;
+    if (!permiteDecimales && cantMilli % 1000 !== 0) {
+      notificar({
+        id: "pos-solo-enteros",
+        tono: "error",
+        texto: `“${linea.nombre}” solo admite unidades enteras.`,
+      });
       return;
     }
     let cantFinal = cantMilli;
-    if (prod && !prod.permitir_stock_negativo && prod.controla_stock && !prod.es_combo) {
+    const permitirNeg = prod?.permitir_stock_negativo ?? linea.permitir_stock_negativo ?? false;
+    const controlaStk = prod?.controla_stock ?? linea.controla_stock ?? false;
+    const esCombo = prod?.es_combo ?? linea.es_combo ?? false;
+    const stockTotal = prod?.stock_milli ?? linea.stock_milli;
+    if (!permitirNeg && controlaStk && !esCombo && stockTotal !== undefined) {
       const otras = lineasRef.current.reduce(
         (acc, l) =>
-          l.linea_id !== lineaId && l.producto_id === prod.id ? acc + l.cantidad_milli : acc,
+          l.linea_id !== lineaId && l.producto_id === linea.producto_id ? acc + l.cantidad_milli : acc,
         0,
       );
-      const maxDisponible = Math.max(0, prod.stock_milli - otras);
+      const maxDisponible = Math.max(0, stockTotal - otras);
       if (maxDisponible <= 0) {
-        toast.error(`Sin stock disponible para “${prod.nombre}”.`);
+        notificar({
+          id: "pos-sin-stock",
+          tono: "error",
+          texto: `Sin stock disponible para “${linea.nombre}”.`,
+        });
         return;
       }
       if (cantFinal > maxDisponible) {
         cantFinal = maxDisponible;
-        toast.warning(
-          `Cantidad ajustada al stock disponible de “${prod.nombre}” (${formatearMilesimasEs(maxDisponible)} ${prod.unidad}).`,
-        );
+        notificar({
+          id: "pos-ajuste-stock",
+          tono: "aviso",
+          texto: `Cantidad ajustada al stock disponible de “${linea.nombre}” (${formatearMilesimasEs(maxDisponible)} ${linea.unidad}).`,
+        });
       }
     }
     if (cantFinal === linea.cantidad_milli) return;
@@ -777,24 +977,40 @@ export function PanelPos() {
           await guardarCarritoActivo(carrito);
           await cargarInicial();
           reproducirBeepEscaner("ok", cfgHid.sonido_habilitado);
-          toast.success(`Presupuesto #${parsed.id} cargado en el ticket.`);
+          notificar({
+            id: "pos-presupuesto-cargado",
+            tono: "exito",
+            texto: `Presupuesto #${parsed.id} cargado en el ticket.`,
+          });
         } catch (err) {
           reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
-          toast.error(extraerMensajeError(err, `No se pudo cargar el presupuesto #${parsed.id}.`));
+          notificar({
+            id: "pos-presupuesto-error",
+            tono: "error",
+            texto: extraerMensajeError(err, `No se pudo cargar el presupuesto #${parsed.id}.`),
+          });
         }
         return;
       }
       if (parsed.tipo === "venta") {
         reproducirBeepEscaner("warn", cfgHid.sonido_habilitado);
-        toast.info(`Ticket #${parsed.id} detectado. Abrilo desde la sección Ventas.`);
+        notificar({
+          id: "pos-ticket-detectado",
+          tono: "info",
+          texto: `Ticket #${parsed.id} detectado. Abrilo desde la sección Ventas.`,
+        });
         return;
       }
       if (parsed.tipo === "qr_arca") {
         reproducirBeepEscaner("warn", cfgHid.sonido_habilitado);
         const cuit = parsed.datos?.["cuit"];
-        toast.info(
-          cuit ? `QR fiscal ARCA leído (CUIT ${String(cuit)}).` : "QR fiscal ARCA detectado.",
-        );
+        notificar({
+          id: "pos-qr-arca",
+          tono: "info",
+          texto: cuit
+            ? `QR fiscal ARCA leído (CUIT ${String(cuit)}).`
+            : "QR fiscal ARCA detectado.",
+        });
         return;
       }
       const codigo = parsed.tipo === "gs1" ? (parsed.gtin ?? parsed.raw) : parsed.codigo;
@@ -807,9 +1023,17 @@ export function PanelPos() {
             setAltaNombre("");
             setAltaPrecio("");
             setAltaStock("1");
-            toast.info(`Código ${codigo} no encontrado. Podés crearlo ahora.`);
+            notificar({
+              id: "pos-codigo-no-encontrado",
+              tono: "info",
+              texto: `Código ${codigo} no encontrado. Podés crearlo ahora.`,
+            });
           } else {
-            toast.error(`No se encontró un producto para el código “${codigo}”.`);
+            notificar({
+              id: "pos-codigo-no-encontrado",
+              tono: "error",
+              texto: `No se encontró un producto para el código “${codigo}”.`,
+            });
           }
           return;
         }
@@ -830,19 +1054,24 @@ export function PanelPos() {
           const restante = stockTotal - enTicket;
           if (restante <= 0) {
             reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
-            toast.error(
-              stockTotal <= 0
-                ? `Sin stock disponible de “${res.nombre}”.`
-                : `Ya agregaste todo el stock disponible de “${res.nombre}” (${formatearMilesimasEs(stockTotal)} ${res.unidad}).`,
-            );
+            notificar({
+              id: "pos-sin-stock",
+              tono: "error",
+              texto:
+                stockTotal <= 0
+                  ? `Sin stock disponible de “${res.nombre}”.`
+                  : `Ya agregaste todo el stock disponible de “${res.nombre}” (${formatearMilesimasEs(stockTotal)} ${res.unidad}).`,
+            });
             return;
           }
           if (cantidadSumar > restante) {
             cantidadSumar = restante;
             avisoStockBajo = true;
-            toast.warning(
-              `Se agregó el último stock disponible de “${res.nombre}” (${formatearMilesimasEs(restante)} ${res.unidad}).`,
-            );
+            notificar({
+              id: "pos-ultimo-stock",
+              tono: "aviso",
+              texto: `Se agregó el último stock disponible de “${res.nombre}” (${formatearMilesimasEs(restante)} ${res.unidad}).`,
+            });
           } else if (
             prodEnMemoria &&
             (prodEnMemoria.stock_min_milli ?? 0) > 0 &&
@@ -861,7 +1090,16 @@ export function PanelPos() {
         const nuevas: LineaCarrito[] = existente
           ? actuales.map((l) =>
               l.linea_id === existente.linea_id
-                ? { ...l, cantidad_milli: l.cantidad_milli + cantidadSumar }
+                ? {
+                    ...l,
+                    cantidad_milli: l.cantidad_milli + cantidadSumar,
+                    permite_decimales: prodEnMemoria?.permite_decimales ?? l.permite_decimales,
+                    paso_milli: prodEnMemoria?.paso_milli ?? l.paso_milli,
+                    stock_milli: stockTotal ?? l.stock_milli,
+                    controla_stock: controlaStk,
+                    es_combo: esCombo,
+                    permitir_stock_negativo: permitirNeg,
+                  }
                 : l,
             )
           : [
@@ -879,18 +1117,36 @@ export function PanelPos() {
                 costo_unit_centavos: res.costo_centavos,
                 alicuota_iva_bps: res.alicuota_iva_bps,
                 nota: notaLinea,
+                permite_decimales: prodEnMemoria?.permite_decimales,
+                paso_milli: prodEnMemoria?.paso_milli ?? res.cantidad_milli,
+                stock_milli: stockTotal ?? undefined,
+                controla_stock: controlaStk,
+                es_combo: esCombo,
+                permitir_stock_negativo: permitirNeg,
               },
             ];
         await persistir(nuevas);
         setLineaFlashId(nuevaLineaId);
         reproducirBeepEscaner(avisoStockBajo ? "warn" : "ok", cfgHid.sonido_habilitado);
-        window.setTimeout(() => setLineaFlashId(null), 900);
-        toast.success(
-          `${res.nombre} (+${formatearMilesimasEs(cantidadSumar)} ${res.unidad})${notaLinea ? ` · ${notaLinea}` : ""}`,
-        );
+        if (lineaFlashTimerRef.current !== null) {
+          window.clearTimeout(lineaFlashTimerRef.current);
+        }
+        lineaFlashTimerRef.current = window.setTimeout(() => {
+          setLineaFlashId(null);
+          lineaFlashTimerRef.current = null;
+        }, 900);
+        notificar({
+          id: "pos-codigo-agregado",
+          tono: "exito",
+          texto: `${res.nombre} (+${formatearMilesimasEs(cantidadSumar)} ${res.unidad})${notaLinea ? ` · ${notaLinea}` : ""}`,
+        });
       } catch (err) {
         reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
-        toast.error(extraerMensajeError(err, `Error al leer el código “${codigo}”.`));
+        notificar({
+          id: "pos-codigo-error",
+          tono: "error",
+          texto: extraerMensajeError(err, `Error al leer el código “${codigo}”.`),
+        });
       }
     },
     [cargarInicial, cfgHid.sonido_habilitado, persistir, productosPorId, puedeAltaRapida],
@@ -930,35 +1186,53 @@ export function PanelPos() {
   const manejarCobrar = useCallback(async () => {
     if (cobrandoRef.current) return;
     if (!enEntornoTauri()) {
-      toast.info("El cobro se confirma desde la aplicación de escritorio.");
+      notificar({
+        id: "pos-preview-cobro",
+        tono: "info",
+        texto: "El cobro se confirma desde la aplicación de escritorio.",
+      });
       return;
     }
     if (lineasRef.current.length === 0) {
-      toast.error("Agregá al menos un producto al ticket.");
+      notificar({
+        id: "pos-ticket-vacio",
+        tono: "error",
+        texto: "Agregá al menos un producto al ticket.",
+      });
       return;
     }
     if (lineasConExcesoStock.size > 0) {
-      toast.error("Hay productos en el ticket que superan el stock disponible. Ajustalos antes de cobrar.");
+      notificar({
+        id: "pos-exceso-stock",
+        tono: "error",
+        texto: "Hay productos en el ticket que superan el stock disponible. Ajustalos antes de cobrar.",
+      });
       return;
     }
     if (errorDescuento) {
-      toast.error(errorDescuento);
+      notificar({ id: "pos-error-desc", tono: "error", texto: errorDescuento });
       descRef.current?.focus();
       return;
     }
     if (pagoMixtoDescuadrado) {
-      toast.error(
-        hayTramoInvalido
+      notificar({
+        id: "pos-pago-descuadrado",
+        tono: "error",
+        texto: hayTramoInvalido
           ? "Revisá los importes de los medios de pago."
           : excedenteMulti > 0
             ? `Los pagos exceden el total por ${formatearCentavosEs(excedenteMulti)}.`
             : `Falta cubrir ${formatearCentavosEs(faltanteMulti)} en los medios de pago.`,
-      );
+      });
       return;
     }
     if (descuentoBps > 0 && !puedeDescuento && !tokenAutorizacion) {
       setModalSupAbierto(true);
-      toast.info("Necesitás autorización de un supervisor para aplicar el descuento.");
+      notificar({
+        id: "pos-auth-desc",
+        tono: "info",
+        texto: "Necesitás autorización de un supervisor para aplicar el descuento.",
+      });
       return;
     }
     const pagos =
@@ -1018,6 +1292,7 @@ export function PanelPos() {
         setUltimaVenta(ventaAComprobante(venta, perfil, "venta"));
       }
       await cargarInicial();
+      emitirDatosActualizados();
       setAbonadoTexto("");
       setTramos([
         {
@@ -1029,16 +1304,24 @@ export function PanelPos() {
         },
       ]);
       if (venta.advertencia_impresion) {
-        toast.warning(
-          `Venta #${venta.id} cobrada (${formatearCentavosEs(venta.total_centavos)}). Impresión: ${venta.advertencia_impresion}`,
-        );
+        notificar({
+          id: "pos-venta-ok",
+          tono: "aviso",
+          texto: `Venta #${venta.id} cobrada (${formatearCentavosEs(venta.total_centavos)}). Impresión: ${venta.advertencia_impresion}`,
+        });
       } else {
-        toast.success(
-          `Venta #${venta.id} cobrada: ${formatearCentavosEs(venta.total_centavos)}`,
-        );
+        notificar({
+          id: "pos-venta-ok",
+          tono: "exito",
+          texto: `Venta #${venta.id} cobrada: ${formatearCentavosEs(venta.total_centavos)}`,
+        });
       }
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo confirmar la venta."));
+      notificar({
+        id: "pos-venta-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo confirmar la venta."),
+      });
     } finally {
       cobrandoRef.current = false;
       setCobrando(false);
@@ -1068,7 +1351,22 @@ export function PanelPos() {
   ]);
 
   const manejarAparcar = useCallback(async () => {
-    if (!enEntornoTauri() || lineasRef.current.length === 0) return;
+    if (lineasRef.current.length === 0) {
+      notificar({
+        id: "pos-espera-vacio",
+        tono: "info",
+        texto: "Agregá productos antes de dejar un ticket en espera.",
+      });
+      return;
+    }
+    if (!enEntornoTauri()) {
+      notificar({
+        id: "pos-preview-espera",
+        tono: "info",
+        texto: "Dejar tickets en espera está disponible en la aplicación de escritorio.",
+      });
+      return;
+    }
     try {
       const res = await aparcarCarrito("", {
         lineas: lineasRef.current,
@@ -1080,14 +1378,45 @@ export function PanelPos() {
       lineasRef.current = res.activo.lineas;
       setLineas(res.activo.lineas);
       setEsperas(res.esperas);
-      toast.success("Ticket dejado en espera.");
+      setDescuentoTexto(
+        res.activo.descuento_bps === 0
+          ? "0"
+          : formatearBpsEs(res.activo.descuento_bps, 2).replace("%", ""),
+      );
+      setClienteId(res.activo.cliente_id);
+      setNota(res.activo.nota);
+      setNotaAbierta(false);
+      setPresupuestoId(res.activo.presupuesto_origen_id);
+      setCantidadesDraft({});
+      setAbonadoTexto("");
+      limpiarIdempotenciaVenta("caja-1");
+      notificar({ id: "pos-espera-ok", tono: "exito", texto: "Ticket dejado en espera." });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo dejar el ticket en espera."));
+      notificar({
+        id: "pos-espera-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo dejar el ticket en espera."),
+      });
     }
   }, [clienteId, descuentoBps, nota, presupuestoId]);
 
   const manejarGuardarPresupuesto = useCallback(async () => {
-    if (!enEntornoTauri() || lineasRef.current.length === 0) return;
+    if (lineasRef.current.length === 0) {
+      notificar({
+        id: "pos-presup-vacio",
+        tono: "info",
+        texto: "Agregá productos antes de guardar un presupuesto.",
+      });
+      return;
+    }
+    if (!enEntornoTauri()) {
+      notificar({
+        id: "pos-preview-presup",
+        tono: "info",
+        texto: "Guardar presupuestos está disponible en la aplicación de escritorio.",
+      });
+      return;
+    }
     try {
       await guardarPresupuesto({
         id: null,
@@ -1115,9 +1444,14 @@ export function PanelPos() {
       });
       setTokenAutorizacion(null);
       setAutorizadoPor(null);
-      toast.success("Presupuesto guardado.");
+      emitirDatosActualizados();
+      notificar({ id: "pos-presup-ok", tono: "exito", texto: "Presupuesto guardado." });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo guardar el presupuesto."));
+      notificar({
+        id: "pos-presup-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo guardar el presupuesto."),
+      });
     }
   }, [clienteId, descuentoBps, listaActiva, nota, tokenAutorizacion]);
 
@@ -1140,9 +1474,17 @@ export function PanelPos() {
       } else if (ev.key === "F9") {
         ev.preventDefault();
         void manejarGuardarPresupuesto();
-      } else if (ev.key === "F10" && ultimaVenta) {
+      } else if (ev.key === "F10") {
         ev.preventDefault();
-        setModalCompAbierto(true);
+        if (ultimaVenta) {
+          setModalCompAbierto(true);
+        } else {
+          notificar({
+            id: "pos-sin-ticket",
+            tono: "info",
+            texto: "Todavía no hay un comprobante reciente para reimprimir.",
+          });
+        }
       } else if (ev.key === "F12") {
         ev.preventDefault();
         if (cobrandoRef.current) return;
@@ -1160,6 +1502,20 @@ export function PanelPos() {
     if (altaCodigo === null && dlg.open) dlg.close();
   }, [altaCodigo]);
 
+  useEffect(() => {
+    const dlg = altaDlgRef.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
+
+  useModalAccesible({
+    abierto: altaCodigo !== null,
+    contenedor: altaDlgRef,
+    focoInicial: "#alta-rapida-nom",
+    alEscape: creandoAlta ? undefined : () => setAltaCodigo(null),
+  });
+
   const opcionesClientes = useMemo(
     () =>
       clientes.map((c) => ({
@@ -1173,7 +1529,11 @@ export function PanelPos() {
 
   async function crearClienteRapido(nombreNuevo: string) {
     if (!enEntornoTauri()) {
-      toast.info("Alta rápida de clientes disponible en la aplicación de escritorio.");
+      notificar({
+        id: "pos-preview-cliente",
+        tono: "info",
+        texto: "Alta rápida de clientes disponible en la aplicación de escritorio.",
+      });
       return;
     }
     try {
@@ -1191,9 +1551,17 @@ export function PanelPos() {
       setClientes((prev) => [...prev, creado]);
       setClienteId(creado.id);
       void persistir(lineasRef.current, descuentoBps, creado.id, nota);
-      toast.success(`Cliente “${creado.nombre}” creado.`);
+      notificar({
+        id: "pos-cliente-creado",
+        tono: "exito",
+        texto: `Cliente “${creado.nombre}” creado.`,
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo crear el cliente."));
+      notificar({
+        id: "pos-cliente-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo crear el cliente."),
+      });
     }
   }
 
@@ -1271,7 +1639,10 @@ export function PanelPos() {
             <SegmentedControl
               ariaLabel="Vista de productos"
               valor={vistaPos}
-              onChange={(v) => setVistaPos(v)}
+              onChange={(v) => {
+                setVistaPos(v);
+                persistirPrefPos({ vistaPos: v });
+              }}
               opciones={[
                 { valor: "todos", etiqueta: "Todos" },
                 { valor: "favoritos", etiqueta: "Favoritos" },
@@ -1282,16 +1653,16 @@ export function PanelPos() {
             id="pos-filtro-orden"
             etiqueta="Ordenar por"
             value={ordenPos}
-            onChange={(e) =>
-              setOrdenPos(
-                e.target.value as
-                  | "favoritos"
-                  | "nombre"
-                  | "precio_asc"
-                  | "precio_desc"
-                  | "stock_desc",
-              )
-            }
+            onChange={(e) => {
+              const siguiente = e.target.value as
+                | "favoritos"
+                | "nombre"
+                | "precio_asc"
+                | "precio_desc"
+                | "stock_desc";
+              setOrdenPos(siguiente);
+              persistirPrefPos({ ordenPos: siguiente });
+            }}
             opciones={[
               { valor: "favoritos", etiqueta: "Favoritos primero" },
               { valor: "nombre", etiqueta: "Nombre (A–Z)" },
@@ -1305,6 +1676,7 @@ export function PanelPos() {
             activo={ocultarSinStock}
             onChange={(v) => {
               setOcultarSinStock(v);
+              persistirPrefPos({ ocultarSinStock: v });
               void cargarCatalogoPos(busqueda, categoriaFiltroId, v);
             }}
           />
@@ -1364,16 +1736,11 @@ export function PanelPos() {
                   !p.es_combo &&
                   (restante ?? p.stock_milli) <= umbralBajo;
                 const enTicket = cantidadEnTicketPorId.get(p.id) ?? 0;
-                const claseEstado = sinStockInicial
-                  ? "estado-err"
-                  : agotadoEnTicket || stockBajo
-                    ? "estado-warn"
-                    : "estado-ok";
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    className={`pos-prod-card ${claseEstado}`}
+                    className="pos-prod-card"
                     disabled={bloqueado}
                     aria-disabled={bloqueado}
                     title={
@@ -1439,8 +1806,24 @@ export function PanelPos() {
                     lineasRef.current = res.activo.lineas;
                     setLineas(res.activo.lineas);
                     setEsperas(res.esperas);
+                    setDescuentoTexto(
+                      res.activo.descuento_bps === 0
+                        ? "0"
+                        : formatearBpsEs(res.activo.descuento_bps, 2).replace("%", ""),
+                    );
+                    setClienteId(res.activo.cliente_id);
+                    setNota(res.activo.nota);
+                    setNotaAbierta(Boolean(res.activo.nota.trim()));
+                    setPresupuestoId(res.activo.presupuesto_origen_id);
+                    setCantidadesDraft({});
+                    setAbonadoTexto("");
+                    limpiarIdempotenciaVenta("caja-1");
                   } catch (err) {
-                    toast.error(extraerMensajeError(err, "No se pudo retomar el ticket."));
+                    notificar({
+                      id: "pos-retomar-error",
+                      tono: "error",
+                      texto: extraerMensajeError(err, "No se pudo retomar el ticket."),
+                    });
                   }
                 }}
               >
@@ -1648,6 +2031,7 @@ export function PanelPos() {
                 value={nota}
                 onChange={(e) => {
                   const txt = e.target.value;
+                  limpiarIdempotenciaVenta("caja-1");
                   setNota(txt);
                   if (notaTimerRef.current !== null) window.clearTimeout(notaTimerRef.current);
                   notaTimerRef.current = window.setTimeout(() => {
@@ -1696,6 +2080,7 @@ export function PanelPos() {
                   value={descuentoTexto}
                   onChange={(e) => {
                     const txt = e.target.value;
+                    limpiarIdempotenciaVenta("caja-1");
                     setDescuentoTexto(txt);
                     if (descTimerRef.current !== null) window.clearTimeout(descTimerRef.current);
                     const limpio = txt.trim();
@@ -1746,7 +2131,10 @@ export function PanelPos() {
             <select
               aria-label="Lista de precios"
               value={listaPrecioId ?? ""}
-              onChange={(e) => setListaPrecioId(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) => {
+                limpiarIdempotenciaVenta("caja-1");
+                setListaPrecioId(e.target.value ? Number(e.target.value) : null);
+              }}
               style={{ minHeight: 34, fontSize: "0.84rem" }}
             >
               <option value="">Lista base</option>
@@ -1769,11 +2157,12 @@ export function PanelPos() {
                   aria-label={`Medio de pago ${idx + 1}`}
                   value={t.codigo}
                   style={{ flex: 1, minHeight: 34, fontSize: "0.84rem" }}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    limpiarIdempotenciaVenta("caja-1");
                     setTramos((prev) =>
                       prev.map((x) => (x.id === t.id ? { ...x, codigo: e.target.value } : x)),
-                    )
-                  }
+                    );
+                  }}
                 >
                   {medios.map((m) => (
                     <option key={m.codigo} value={m.codigo}>
@@ -1791,18 +2180,22 @@ export function PanelPos() {
                         ariaLabel={`Monto para medio de pago ${idx + 1}`}
                         placeholder="0,00"
                         valor={t.montoTexto}
-                        onChange={(v) =>
+                        onChange={(v) => {
+                          limpiarIdempotenciaVenta("caja-1");
                           setTramos((prev) =>
                             prev.map((x) => (x.id === t.id ? { ...x, montoTexto: v } : x)),
-                          )
-                        }
+                          );
+                        }}
                       />
                     </div>
                     <button
                       type="button"
                       className="btn btn-sm btn-icon"
                       aria-label={`Quitar medio de pago ${idx + 1}`}
-                      onClick={() => setTramos((prev) => prev.filter((x) => x.id !== t.id))}
+                      onClick={() => {
+                        limpiarIdempotenciaVenta("caja-1");
+                        setTramos((prev) => prev.filter((x) => x.id !== t.id));
+                      }}
                     >
                       <Trash2 size={13} aria-hidden="true" />
                     </button>
@@ -1814,7 +2207,8 @@ export function PanelPos() {
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() =>
+                onClick={() => {
+                  limpiarIdempotenciaVenta("caja-1");
                   setTramos((prev) => [
                     ...prev,
                     {
@@ -1824,8 +2218,8 @@ export function PanelPos() {
                       cuotas: 1,
                       referencia: "",
                     },
-                  ])
-                }
+                  ]);
+                }}
               >
                 + Agregar medio de pago
               </button>
@@ -1839,6 +2233,7 @@ export function PanelPos() {
                     const actual = parsearCentavosEs(last.montoTexto) ?? 0;
                     const nuevo = actual + faltanteMulti;
                     const txt = `${Math.trunc(nuevo / 100)},${String(nuevo % 100).padStart(2, "0")}`;
+                    limpiarIdempotenciaVenta("caja-1");
                     setTramos((prev) =>
                       prev.map((x) => (x.id === last.id ? { ...x, montoTexto: txt } : x)),
                     );
@@ -1852,7 +2247,9 @@ export function PanelPos() {
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={generandoCobro}
                     onClick={async () => {
+                      if (generandoCobroRef.current) return;
                       const tramo = tramos.find((t) =>
                         /qr|mp|mercado|point|transfer/i.test(t.codigo),
                       );
@@ -1862,6 +2259,8 @@ export function PanelPos() {
                           ? totalNeto
                           : (parsearCentavosEs(tramo.montoTexto) ?? totalNeto);
                       const ref = `POS-${Date.now()}`;
+                      generandoCobroRef.current = true;
+                      setGenerandoCobro(true);
                       try {
                         if (tramo.codigo.includes("point")) {
                           const cobro = await crearIntencionMercadopagoPoint({
@@ -1903,11 +2302,18 @@ export function PanelPos() {
                           });
                         }
                       } catch (err) {
-                        toast.error(extraerMensajeError(err, "No se pudo generar el cobro digital."));
+                        notificar({
+                          id: "pos-cobro-digital-error",
+                          tono: "error",
+                          texto: extraerMensajeError(err, "No se pudo generar el cobro digital."),
+                        });
+                      } finally {
+                        generandoCobroRef.current = false;
+                        setGenerandoCobro(false);
                       }
                     }}
                   >
-                    Generar cobro
+                    {generandoCobro ? "Generando…" : "Generar cobro"}
                   </button>
                 )}
             </div>
@@ -1948,7 +2354,10 @@ export function PanelPos() {
                 ariaLabel="Abona con"
                 placeholder="Abona con…"
                 valor={abonadoTexto}
-                onChange={setAbonadoTexto}
+                onChange={(v) => {
+                  limpiarIdempotenciaVenta("caja-1");
+                  setAbonadoTexto(v);
+                }}
               />
             </div>
             {billetesRapidos.slice(0, 2).map((monto) => (
@@ -1956,11 +2365,12 @@ export function PanelPos() {
                 key={monto}
                 type="button"
                 className="btn btn-sm mono"
-                onClick={() =>
+                onClick={() => {
+                  limpiarIdempotenciaVenta("caja-1");
                   setAbonadoTexto(
                     `${Math.trunc(monto / 100)},${String(monto % 100).padStart(2, "0")}`,
-                  )
-                }
+                  );
+                }}
               >
                 {monto === totalNeto ? "Exacto" : formatearCentavosEs(monto).replace(",00", "")}
               </button>
@@ -2054,6 +2464,9 @@ export function PanelPos() {
           <span>
             <kbd>F8</kbd> Desc.
           </span>
+          <span className="pos-shortcut-sec">
+            <kbd>F9</kbd> Presup.
+          </span>
           <span>
             <kbd>F10</kbd> Ticket
           </span>
@@ -2085,10 +2498,22 @@ export function PanelPos() {
           <button
             type="button"
             className="btn btn-primario btn-sm"
-            disabled={cobrando || lineasConExcesoStock.size > 0 || lineas.length === 0}
+            disabled={
+              cobrando ||
+              lineasConExcesoStock.size > 0 ||
+              lineas.length === 0 ||
+              Boolean(errorDescuento) ||
+              pagoMixtoDescuadrado
+            }
             onClick={() => void manejarCobrar()}
           >
-            {cobrando ? "Cobrando…" : "Cobrar"}
+            {cobrando
+              ? "Cobrando…"
+              : errorDescuento
+                ? "Revisar desc."
+                : pagoMixtoDescuadrado
+                  ? "Ajustar pagos"
+                  : "Cobrar"}
           </button>
         )}
       </div>
@@ -2117,29 +2542,52 @@ export function PanelPos() {
       >
         <div className="modal-head">
           <h2 id="titulo-alta-rapida">Alta rápida de producto</h2>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            aria-label="Cerrar alta rápida"
+            disabled={creandoAlta}
+            onClick={() => setAltaCodigo(null)}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
         </div>
         <form
           className="modal-body form-stack"
           onSubmit={async (ev) => {
             ev.preventDefault();
-            if (!altaCodigo) return;
+            if (!altaCodigo || creandoAltaRef.current) return;
             const precioC = parsearCentavosEs(altaPrecio);
             const stockIniMilli = parsearMilesimas(
               altaStock.trim() === "" ? "1" : altaStock,
               false,
             );
             if (!altaNombre.trim()) {
-              toast.error("Ingresá un nombre para el producto.");
+              notificar({
+                id: "pos-alta-nombre",
+                tono: "error",
+                texto: "Ingresá un nombre para el producto.",
+              });
               return;
             }
             if (!precioC || precioC <= 0) {
-              toast.error("Ingresá un precio de venta válido.");
+              notificar({
+                id: "pos-alta-precio",
+                tono: "error",
+                texto: "Ingresá un precio de venta válido.",
+              });
               return;
             }
             if (stockIniMilli === null || stockIniMilli < 1000) {
-              toast.error("El stock inicial debe ser al menos 1.");
+              notificar({
+                id: "pos-alta-stock",
+                tono: "error",
+                texto: "El stock inicial debe ser al menos 1.",
+              });
               return;
             }
+            creandoAltaRef.current = true;
+            setCreandoAlta(true);
             try {
               const guardado = await guardarProducto({
                 id: null,
@@ -2213,11 +2661,29 @@ export function PanelPos() {
                   costo_unit_centavos: prod.costo_centavos,
                   alicuota_iva_bps: prod.alicuota_iva_bps,
                   nota: "",
+                  permite_decimales: false,
+                  paso_milli: 1000,
+                  stock_milli: prod.stock_milli,
+                  controla_stock: prod.controla_stock,
+                  es_combo: prod.es_combo,
+                  permitir_stock_negativo: false,
                 },
               ]);
-              toast.success(`“${prod.nombre}” creado y sumado al ticket.`);
+              emitirDatosActualizados();
+              notificar({
+                id: "pos-alta-ok",
+                tono: "exito",
+                texto: `“${prod.nombre}” creado y sumado al ticket.`,
+              });
             } catch (err) {
-              toast.error(extraerMensajeError(err, "No se pudo crear el producto."));
+              notificar({
+                id: "pos-alta-error",
+                tono: "error",
+                texto: extraerMensajeError(err, "No se pudo crear el producto."),
+              });
+            } finally {
+              creandoAltaRef.current = false;
+              setCreandoAlta(false);
             }
           }}
         >
@@ -2257,11 +2723,16 @@ export function PanelPos() {
             </small>
           </div>
           <div className="modal-foot" style={{ padding: 0, border: 0 }}>
-            <button type="button" className="btn" onClick={() => setAltaCodigo(null)}>
+            <button
+              type="button"
+              className="btn"
+              disabled={creandoAlta}
+              onClick={() => setAltaCodigo(null)}
+            >
               Cancelar
             </button>
-            <button type="submit" className="btn btn-primario">
-              Crear y agregar
+            <button type="submit" className="btn btn-primario" disabled={creandoAlta}>
+              {creandoAlta ? "Creando…" : "Crear y agregar"}
             </button>
           </div>
         </form>
@@ -2277,6 +2748,7 @@ export function PanelPos() {
         onAprobado={(cobroAprobado) => {
           const tramoDestino = cobroModal?.tramoId;
           if (tramoDestino) {
+            limpiarIdempotenciaVenta("caja-1");
             setTramos((prev) =>
               prev.map((x) =>
                 x.id === tramoDestino
@@ -2288,11 +2760,17 @@ export function PanelPos() {
               ),
             );
           }
-          toast.success(
-            `Pago digital aprobado (${formatearCentavosEs(cobroAprobado.monto_centavos)}). Listo para confirmar la venta.`,
-          );
+          notificar({
+            id: "pos-cobro-aprobado",
+            tono: "exito",
+            texto: `Pago digital aprobado (${formatearCentavosEs(cobroAprobado.monto_centavos)}). Listo para confirmar la venta.`,
+          });
           setCobroModal(null);
-          window.setTimeout(() => cobrarBtnRef.current?.focus(), 0);
+          if (focoTimerRef.current !== null) window.clearTimeout(focoTimerRef.current);
+          focoTimerRef.current = window.setTimeout(() => {
+            cobrarBtnRef.current?.focus();
+            focoTimerRef.current = null;
+          }, 0);
         }}
         onCerrar={() => setCobroModal(null)}
       />
@@ -2312,7 +2790,7 @@ export function PanelPos() {
           setAbonadoTexto("");
           setCantidadesDraft({});
           void persistir([], 0, null, "", null);
-          toast.info("Ticket vaciado.");
+          notificar({ id: "pos-ticket-vaciado", tono: "info", texto: "Ticket vaciado." });
         }}
         onCancelar={() => setConfirmarVaciar(false)}
       />
@@ -2326,7 +2804,11 @@ export function PanelPos() {
           setTokenAutorizacion(res.token_autorizacion);
           setAutorizadoPor(res.supervisor_nombre);
           setModalSupAbierto(false);
-          toast.success(`Descuento autorizado por ${res.supervisor_nombre}.`);
+          notificar({
+            id: "pos-auth-ok",
+            tono: "exito",
+            texto: `Descuento autorizado por ${res.supervisor_nombre}.`,
+          });
         }}
         onCerrar={() => setModalSupAbierto(false)}
       />

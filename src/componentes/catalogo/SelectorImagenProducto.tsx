@@ -7,6 +7,7 @@
 
 import { useId, useRef, useState, type DragEvent } from "react";
 import { ImagePlus, Trash2 } from "lucide-react";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 
 const TIPOS_PERMITIDOS = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -161,7 +162,7 @@ export function SelectorImagenProducto({
           nombre={nombreReferencia || "Producto"}
           tamano={80}
         />
-        <div className="form-stack" style={{ flex: 1, minWidth: 200, gap: 8 }}>
+        <div className="form-stack" style={{ flex: "1 1 100%", minWidth: 0, gap: 8 }}>
           <div className="campo">
             <label htmlFor={inputId}>
               Texto alternativo (accesibilidad)
@@ -214,9 +215,9 @@ export function SelectorImagenProducto({
         </div>
       </div>
       {error && (
-        <div className="alerta err" role="alert">
-          <span>{error}</span>
-        </div>
+        <AvisoEnLinea tono="err" descartable onDescartar={() => setError(null)}>
+          {error}
+        </AvisoEnLinea>
       )}
     </div>
   );

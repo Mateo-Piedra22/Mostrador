@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
+import { useModalAccesible } from "./useModalAccesible";
 
 interface Props {
   abierto: boolean;
@@ -51,6 +52,24 @@ export function DialogoConfirmacion({
       dlg.close();
     }
   }, [abierto, motivoInicial]);
+
+  useEffect(() => {
+    const dlg = refDialog.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
+
+  const cerrarConEscape = useCallback(() => {
+    if (!procesando) onCancelar();
+  }, [procesando, onCancelar]);
+
+  useModalAccesible({
+    abierto,
+    contenedor: refDialog,
+    focoInicial: ".modal-foot button:first-child",
+    alEscape: cerrarConEscape,
+  });
 
   function manejarSubmit(ev: FormEvent) {
     ev.preventDefault();
@@ -119,7 +138,6 @@ export function DialogoConfirmacion({
           <button
             type="button"
             className="btn"
-            autoFocus
             onClick={onCancelar}
             disabled={procesando}
           >

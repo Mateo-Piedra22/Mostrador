@@ -368,10 +368,11 @@ pub fn obtener_comprobante_venta(
 
         let base_linea = if subtotal_centavos > 0 {
             let prop = i128::from(total_centavos) * i128::from(total_linea);
-            i64::try_from(
-                (prop + i128::from(subtotal_centavos) / 2) / i128::from(subtotal_centavos),
-            )
-            .unwrap_or(total_linea)
+            let red = crate::core::dinero::div_redondear_half_up_i128(
+                prop,
+                i128::from(subtotal_centavos),
+            )?;
+            i64::try_from(red).unwrap_or(total_linea)
         } else {
             total_linea
         };

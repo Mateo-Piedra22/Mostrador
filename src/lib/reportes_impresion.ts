@@ -1,6 +1,8 @@
 import type { GeometriaQr } from "../componentes/ui/CodigoQr";
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 
+export const EVENTO_RESPALDO_RESTAURADO = "mostrador:respaldo-restaurado";
+
 export interface ConfigImpresora {
   tipo_conexion: "navegador" | "tcp" | "spooler";
   ancho_mm: number;
@@ -312,7 +314,7 @@ export async function listarRespaldos(): Promise<ArchivoRespaldo[]> {
 export async function restaurarRespaldo(nombreArchivo: string): Promise<ResultadoRestauracion> {
   return invocarSeguro<ResultadoRestauracion>("restaurar_respaldo", {
     token: obtenerTokenSesion(),
-    nombre_archivo: nombreArchivo,
+    nombreArchivo,
   });
 }
 
@@ -326,7 +328,7 @@ export async function listarImpresorasSistema(): Promise<InfoImpresora[]> {
 export async function obtenerComprobanteVenta(ventaId: number): Promise<ComprobanteVentaDto> {
   return invocarSeguro<ComprobanteVentaDto>("obtener_comprobante_venta", {
     token: obtenerTokenSesion(),
-    venta_id: ventaId,
+    ventaId,
   });
 }
 
@@ -337,16 +339,16 @@ export async function imprimirVentaTicket(
 ): Promise<string> {
   return invocarSeguro<string>("imprimir_venta_ticket", {
     token: obtenerTokenSesion(),
-    venta_id: ventaId,
+    ventaId,
     formato: formato ?? null,
-    es_cambio: esCambio,
+    esCambio,
   });
 }
 
 export async function imprimirReporteZ(turnoId: number): Promise<string> {
   return invocarSeguro<string>("imprimir_reporte_z", {
     token: obtenerTokenSesion(),
-    turno_id: turnoId,
+    turnoId,
   });
 }
 

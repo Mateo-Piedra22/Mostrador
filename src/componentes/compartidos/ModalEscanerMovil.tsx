@@ -5,7 +5,7 @@
  * - Pistola USB / Calibrar (configuración persistida + diagnóstico de ráfaga en vivo).
  */
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Check,
   Copy,
@@ -19,12 +19,14 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { toast } from "sonner";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { CodigoQr } from "../ui/CodigoQr";
+import { DialogoConfirmacion } from "../ui/DialogoConfirmacion";
 import { Switch } from "../ui/Switch";
 import { TablaDatos } from "../ui/TablaDatos";
 import { Tabs } from "../ui/Tabs";
+import { useModalAccesible } from "../ui/useModalAccesible";
+import { notificar } from "../../lib/avisos";
 import { useSesion } from "../../lib/ContextoSesion";
 import { formatearMilesimasEs, parsearEnteroNoNegativo } from "../../lib/dinero";
 import {
@@ -42,15 +44,20 @@ import {
   descartarConteoMovil,
   detenerServidorEscanerMovil,
   ESTADO_ESCANER_VACIO,
+  extenderSesionEscanerMovil,
   guardarConfigEscanerHid,
   iniciarServidorEscanerMovil,
   listarConteosMoviles,
+  mensajePorMotivoDetencion,
   obtenerComandoFirewallEscaner,
   obtenerConfigEscanerHid,
   obtenerEstadoEscanerMovil,
   revocarDispositivoEscaner,
+  suscribirEventosEscanerMovil,
   type ConteoMovilItem,
+  type DetencionEscanerInfo,
   type EstadoServidorEscaner,
+  type ModoConteoMovil,
   type ModoEscanerMovil,
 } from "../../lib/escaner_movil";
 import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
@@ -76,13 +83,51 @@ const MODOS_ESCANER: Array<{ id: ModoEscanerMovil; etiqueta: string; detalle: st
   },
 ];
 
+const DESCRIPCION_MODO_CONTEO: Record<ModoConteoMovil, { etiqueta: string; detalle: string }> = {
+  sumar: {
+    etiqueta: "Sumar al stock actual",
+    detalle:
+      "Suma todas las lecturas al stock existente de cada producto. Recomendado para ingresos o rondas parciales.",
+  },
+  fijar: {
+    etiqueta: "Fijar stock contado",
+    detalle:
+      "Reemplaza el stock actual por la suma total contada por producto. Permite fijar en 0 cuando no queda stock.",
+  },
+};
+
+interface VistaPreviaConteoProducto {
+  productoId: number;
+  sku: string;
+  nombre: string;
+  cantidadFilas: number;
+  totalContadoMilli: number;
+  stockActualMilli: number | null;
+  stockNuevoMilli: number | null;
+  deltaMilli: number | null;
+  controlaStock: boolean;
+  tieneLotesOSeries: boolean;
+}
+
+function formatearDeltaMilli(deltaMilli: number): string {
+  if (deltaMilli === 0) return "0";
+  const prefijo = deltaMilli > 0 ? "+" : "-";
+  return `${prefijo}${formatearMilesimasEs(Math.abs(deltaMilli))}`;
+}
+
 export function ModalEscanerMovil({
   abierto,
   tabInicial = "movil",
+  motivoDetencion = null,
+  onDescartarMotivoDetencion,
+  onCambioEstado,
   onCerrar,
 }: {
   abierto: boolean;
   tabInicial?: TabModalEscaner | undefined;
+  motivoDetencion?: DetencionEscanerInfo | null | undefined;
+  onDescartarMotivoDetencion?: (() => void) | undefined;
+  onCambioEstado?: ((activo: boolean, segundosRestantes: number | null) => void) | undefined;
   onCerrar: () => void;
 }) {
   const { puede } = useSesion();
@@ -92,10 +137,16 @@ export function ModalEscanerMovil({
   const [tab, setTab] = useState<TabModalEscaner>(tabInicial);
   const [estado, setEstado] = useState<EstadoServidorEscaner>(ESTADO_ESCANER_VACIO);
   const [conteos, setConteos] = useState<ConteoMovilItem[]>([]);
+  const [modoConteo, setModoConteo] = useState<ModoConteoMovil>("sumar");
+  const [confirmarConteoAbierto, setConfirmarConteoAbierto] = useState(false);
   const [ipSel, setIpSel] = useState("");
   const [ttlMin, setTtlMin] = useState("240");
   const [firewallCmd, setFirewallCmd] = useState("");
   const [procesando, setProcesando] = useState(false);
+  const [renovando, setRenovando] = useState(false);
+  const [motivoLocal, setMotivoLocal] = useState<DetencionEscanerInfo | null>(null);
+  const [ahoraMs, setAhoraMs] = useState(() => Date.now());
+  const estadoActivoRef = useRef(false);
 
   // Configuración HID y lectura de prueba en vivo
   const [cfgHid, setCfgHid] = useState<ConfigEscanerHid>(CONFIG_ESCANER_HID_DEFAULT);
@@ -113,6 +164,48 @@ export function ModalEscanerMovil({
     }
   }, [abierto, tabInicial]);
 
+  useEffect(() => {
+    const dlg = dlgRef.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
+
+  useModalAccesible({
+    abierto,
+    contenedor: dlgRef,
+    alEscape: onCerrar,
+  });
+
+  const aplicarEstado = useCallback(
+    (res: EstadoServidorEscaner) => {
+      const estabaActivo = estadoActivoRef.current;
+      estadoActivoRef.current = res.activo;
+      if (res.activo) {
+        setMotivoLocal(null);
+        onDescartarMotivoDetencion?.();
+      } else if (estabaActivo) {
+        setMotivoLocal({
+          motivo: "ttl_expirado",
+          mensaje: mensajePorMotivoDetencion("ttl_expirado"),
+          en: new Date().toISOString(),
+        });
+      }
+      setEstado(res);
+    },
+    [onDescartarMotivoDetencion],
+  );
+
+  const marcarExpirado = useCallback((motivo = "ttl_expirado", mensaje?: string) => {
+    estadoActivoRef.current = false;
+    setEstado(ESTADO_ESCANER_VACIO);
+    setMotivoLocal({
+      motivo,
+      mensaje: mensajePorMotivoDetencion(motivo, mensaje),
+      en: new Date().toISOString(),
+    });
+  }, []);
+
   const cargarTodo = useCallback(async () => {
     const [estRes, cntRes, hidRes, fwRes] = await Promise.allSettled([
       obtenerEstadoEscanerMovil(),
@@ -121,14 +214,14 @@ export function ModalEscanerMovil({
       obtenerComandoFirewallEscaner(),
     ]);
     if (estRes.status === "fulfilled") {
-      setEstado(estRes.value);
+      aplicarEstado(estRes.value);
       setIpSel((prev) => prev || estRes.value.ip_lan || estRes.value.interfaces_disponibles[0]?.ip || "");
       if (estRes.value.comando_firewall) setFirewallCmd(estRes.value.comando_firewall);
     }
     if (cntRes.status === "fulfilled") setConteos(cntRes.value);
     if (hidRes.status === "fulfilled") setCfgHid(hidRes.value);
     if (fwRes.status === "fulfilled" && fwRes.value) setFirewallCmd(fwRes.value);
-  }, []);
+  }, [aplicarEstado]);
 
   useEffect(() => {
     if (!abierto) return;
@@ -138,16 +231,64 @@ export function ModalEscanerMovil({
   // Refresco liviano mientras el servidor móvil está encendido y el modal abierto.
   useEffect(() => {
     if (!abierto || !estado.activo || !enEntornoTauri()) return;
+    let activo = true;
     const id = window.setInterval(() => {
       void obtenerEstadoEscanerMovil()
-        .then(setEstado)
+        .then((res) => {
+          if (activo) aplicarEstado(res);
+        })
         .catch(() => {});
       void listarConteosMoviles(true)
-        .then(setConteos)
+        .then((res) => {
+          if (activo) setConteos(res);
+        })
         .catch(() => {});
     }, 3500);
+    return () => {
+      activo = false;
+      window.clearInterval(id);
+    };
+  }, [abierto, estado.activo, aplicarEstado]);
+
+  // Suscripción local a los eventos de vencimiento (refuerzo de la suscripción global).
+  useEffect(() => {
+    if (!abierto || !enEntornoTauri()) return;
+    let activo = true;
+    let limpiar: (() => void) | null = null;
+    void suscribirEventosEscanerMovil({
+      onExpirado: (payload) => {
+        if (activo) marcarExpirado(payload.motivo, payload.mensaje);
+      },
+    })
+      .then((fn) => {
+        if (activo) limpiar = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      activo = false;
+      limpiar?.();
+    };
+  }, [abierto, marcarExpirado]);
+
+  // Reloj de 1 s para la cuenta regresiva de vencimiento.
+  useEffect(() => {
+    if (!abierto || !estado.activo) return;
+    setAhoraMs(Date.now());
+    const id = window.setInterval(() => setAhoraMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [abierto, estado.activo]);
+
+  const expiraMs = estado.expira_en
+    ? Date.parse(estado.expira_en.replace(" ", "T"))
+    : Number.NaN;
+  const segundosRestantes = Number.isNaN(expiraMs)
+    ? null
+    : Math.max(0, Math.ceil((expiraMs - ahoraMs) / 1000));
+
+  useEffect(() => {
+    onCambioEstado?.(estado.activo, estado.activo ? segundosRestantes : null);
+  }, [estado.activo, onCambioEstado, segundosRestantes]);
 
   // Escucha activa dentro del calibrador (ignora la pausa por `<dialog open>`).
   useEscanerHidGlobal(
@@ -175,23 +316,58 @@ export function ModalEscanerMovil({
     try {
       if (estado.activo) {
         const res = await detenerServidorEscanerMovil();
+        estadoActivoRef.current = false;
+        setMotivoLocal(null);
+        onDescartarMotivoDetencion?.();
         setEstado(res);
-        toast.info("Escáner móvil detenido.");
+        notificar({ id: "escaner-detenido", tono: "info", texto: "Escáner móvil detenido." });
       } else {
-        const ttl = parsearEnteroNoNegativo(ttlMin, 1440) ?? 240;
+        const ttlCrudo = parsearEnteroNoNegativo(ttlMin, 100_000) ?? 240;
+        const ttl = Math.min(720, Math.max(5, ttlCrudo));
         const res = await iniciarServidorEscanerMovil({
           ipLan: ipSel || null,
           modo: estado.modo,
-          ttlMin: ttl > 0 ? ttl : 240,
+          ttlMin: ttl,
         });
-        setEstado(res);
+        aplicarEstado(res);
+        setAhoraMs(Date.now());
         if (res.comando_firewall) setFirewallCmd(res.comando_firewall);
-        toast.success("Servidor de escáner móvil iniciado en la red local.");
+        notificar({
+          id: "escaner-iniciado",
+          tono: "exito",
+          texto: "Servidor de escáner móvil iniciado en la red local.",
+        });
       }
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo cambiar el estado del servidor móvil."));
+      notificar({
+        id: "escaner-estado-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo cambiar el estado del servidor móvil."),
+      });
     } finally {
       setProcesando(false);
+    }
+  }
+
+  async function manejarExtenderSesion() {
+    setRenovando(true);
+    try {
+      const res = await extenderSesionEscanerMovil();
+      aplicarEstado(res);
+      setAhoraMs(Date.now());
+      notificar({
+        id: "escaner-extendido",
+        tono: "exito",
+        texto: "Sesión del escáner extendida.",
+      });
+    } catch (err) {
+      notificar({
+        id: "escaner-extender-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo extender la sesión del escáner."),
+      });
+    } finally {
+      setRenovando(false);
     }
   }
 
@@ -202,48 +378,182 @@ export function ModalEscanerMovil({
     }
     try {
       const res = await cambiarModoEscanerMovil(modo);
-      setEstado(res);
-      toast.success(`Modo actualizado a ${MODOS_ESCANER.find((m) => m.id === modo)?.etiqueta ?? modo}.`);
+      aplicarEstado(res);
+      notificar({
+        id: "escaner-modo",
+        tono: "exito",
+        texto: `Modo actualizado a ${MODOS_ESCANER.find((m) => m.id === modo)?.etiqueta ?? modo}.`,
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo cambiar el modo del escáner."));
+      notificar({
+        id: "escaner-modo-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo cambiar el modo del escáner."),
+      });
     }
   }
 
   async function manejarAprobar(id: string) {
     try {
       const res = await aprobarDispositivoEscaner(id);
-      setEstado(res);
-      toast.success("Dispositivo aprobado.");
+      aplicarEstado(res);
+      notificar({ id: "escaner-aprobar", tono: "exito", texto: "Dispositivo aprobado." });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo aprobar el dispositivo."));
+      notificar({
+        id: "escaner-aprobar-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo aprobar el dispositivo."),
+      });
     }
   }
 
   async function manejarRevocar(id: string) {
     try {
       const res = await revocarDispositivoEscaner(id);
-      setEstado(res);
-      toast.info("Acceso del dispositivo revocado.");
+      aplicarEstado(res);
+      notificar({
+        id: "escaner-revocar",
+        tono: "info",
+        texto: "Acceso del dispositivo revocado.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo revocar el dispositivo."));
+      notificar({
+        id: "escaner-revocar-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo revocar el dispositivo."),
+      });
     }
   }
 
-  async function manejarAplicarConteos() {
+  const vistaPreviaConteo = useMemo<VistaPreviaConteoProducto[]>(() => {
+    const mapa = new Map<number, VistaPreviaConteoProducto>();
+    for (const c of conteos) {
+      if (c.producto_id == null) continue;
+      const existente = mapa.get(c.producto_id);
+      if (existente) {
+        existente.cantidadFilas += 1;
+        existente.totalContadoMilli += c.cantidad_milli;
+        existente.tieneLotesOSeries = existente.tieneLotesOSeries || Boolean(c.tiene_lotes_o_series);
+        if (existente.stockActualMilli === null && c.stock_actual_milli !== undefined) {
+          existente.stockActualMilli = c.stock_actual_milli;
+        }
+        if (c.controla_stock === false) existente.controlaStock = false;
+      } else {
+        mapa.set(c.producto_id, {
+          productoId: c.producto_id,
+          sku: c.sku,
+          nombre: c.nombre_producto || c.sku || c.codigo,
+          cantidadFilas: 1,
+          totalContadoMilli: c.cantidad_milli,
+          stockActualMilli: c.stock_actual_milli ?? null,
+          stockNuevoMilli: null,
+          deltaMilli: null,
+          controlaStock: c.controla_stock ?? true,
+          tieneLotesOSeries: Boolean(c.tiene_lotes_o_series),
+        });
+      }
+    }
+    return Array.from(mapa.values()).map((item) => {
+      if (!item.controlaStock) {
+        return { ...item, stockNuevoMilli: item.stockActualMilli, deltaMilli: 0 };
+      }
+      if (item.stockActualMilli === null) {
+        return {
+          ...item,
+          stockNuevoMilli: modoConteo === "fijar" ? item.totalContadoMilli : null,
+          deltaMilli: modoConteo === "sumar" ? item.totalContadoMilli : null,
+        };
+      }
+      const stockNuevoMilli =
+        modoConteo === "fijar"
+          ? item.totalContadoMilli
+          : item.stockActualMilli + item.totalContadoMilli;
+      return {
+        ...item,
+        stockNuevoMilli,
+        deltaMilli: stockNuevoMilli - item.stockActualMilli,
+      };
+    });
+  }, [conteos, modoConteo]);
+
+  const resumenRiesgoConteo = useMemo(() => {
+    const fijaACero = vistaPreviaConteo.filter(
+      (p) => p.controlaStock && modoConteo === "fijar" && p.stockNuevoMilli === 0,
+    );
+    const cambiosGrandes = vistaPreviaConteo.filter((p) => {
+      if (!p.controlaStock || p.deltaMilli === null || p.stockActualMilli === null) return false;
+      const absDelta = Math.abs(p.deltaMilli);
+      return (
+        absDelta >= 100_000 ||
+        (p.stockActualMilli > 0 && absDelta * 2 >= p.stockActualMilli && absDelta >= 10_000)
+      );
+    });
+    const conLotesOSeries = vistaPreviaConteo.filter(
+      (p) => p.controlaStock && p.tieneLotesOSeries,
+    );
+    const motivos: string[] = [];
+    if (fijaACero.length > 0) {
+      motivos.push(
+        `se fijará stock en 0 para ${fijaACero.length} ${fijaACero.length === 1 ? "producto" : "productos"}`,
+      );
+    }
+    if (cambiosGrandes.length > 0) {
+      motivos.push(
+        `hay cambios grandes de stock en ${cambiosGrandes.length} ${cambiosGrandes.length === 1 ? "producto" : "productos"}`,
+      );
+    }
+    if (conLotesOSeries.length > 0) {
+      motivos.push(
+        `${conLotesOSeries.length} ${conLotesOSeries.length === 1 ? "producto usa" : "productos usan"} lotes o números de serie`,
+      );
+    }
+    return {
+      requiereConfirmacion: motivos.length > 0,
+      descripcion:
+        motivos.length > 0
+          ? `Al aplicar en modo «${DESCRIPCION_MODO_CONTEO[modoConteo].etiqueta}», ${motivos.join("; ")}. ¿Querés continuar?`
+          : "",
+    };
+  }, [modoConteo, vistaPreviaConteo]);
+
+  async function ejecutarAplicarConteos() {
     const ids = conteos.map((c) => c.id);
     if (ids.length === 0) return;
     setProcesando(true);
     try {
-      const res = await aplicarConteoMovil(ids);
-      toast.success(
-        `Conteos aplicados: ${res.aplicados}. Omitidos sin producto: ${res.omitidos_sin_producto}.`,
-      );
+      const res = await aplicarConteoMovil(ids, modoConteo);
+      const partes = [
+        `Conteos aplicados (${DESCRIPCION_MODO_CONTEO[modoConteo].etiqueta.toLowerCase()}): ${res.aplicados}.`,
+      ];
+      if (res.omitidos_sin_producto > 0) {
+        partes.push(`Omitidos sin producto: ${res.omitidos_sin_producto}.`);
+      }
+      if ((res.omitidos_sin_control_stock ?? 0) > 0) {
+        partes.push(`Sin control de stock: ${res.omitidos_sin_control_stock}.`);
+      }
+      notificar({ id: "escaner-conteo-aplicado", tono: "exito", texto: partes.join(" ") });
+      for (const [idx, adv] of (res.advertencias ?? []).entries()) {
+        notificar({ id: `escaner-conteo-adv-${idx}`, tono: "aviso", texto: adv });
+      }
       await cargarTodo();
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudieron aplicar los conteos móviles."));
+      notificar({
+        id: "escaner-conteo-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudieron aplicar los conteos móviles."),
+      });
     } finally {
       setProcesando(false);
     }
+  }
+
+  function manejarAplicarConteos() {
+    if (conteos.length === 0) return;
+    if (resumenRiesgoConteo.requiereConfirmacion) {
+      setConfirmarConteoAbierto(true);
+      return;
+    }
+    void ejecutarAplicarConteos();
   }
 
   async function manejarDescartarConteos() {
@@ -252,10 +562,18 @@ export function ModalEscanerMovil({
     setProcesando(true);
     try {
       const n = await descartarConteoMovil(ids);
-      toast.info(`Se descartaron ${n} borrador(es) de conteo.`);
+      notificar({
+        id: "escaner-conteo-descartado",
+        tono: "info",
+        texto: `Se descartaron ${n} borrador(es) de conteo.`,
+      });
       await cargarTodo();
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudieron descartar los conteos."));
+      notificar({
+        id: "escaner-conteo-descartar-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudieron descartar los conteos."),
+      });
     } finally {
       setProcesando(false);
     }
@@ -270,9 +588,17 @@ export function ModalEscanerMovil({
         calibrado: cfgHid.calibrado || ultimaStats !== null,
       });
       setCfgHid(guardado);
-      toast.success("Configuración de pistola USB guardada.");
+      notificar({
+        id: "escaner-hid-guardado",
+        tono: "exito",
+        texto: "Configuración de pistola USB guardada.",
+      });
     } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo guardar la configuración del lector."));
+      notificar({
+        id: "escaner-hid-error",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo guardar la configuración del lector."),
+      });
     } finally {
       setProcesando(false);
     }
@@ -281,13 +607,22 @@ export function ModalEscanerMovil({
   async function copiarTexto(texto: string, etiqueta: string) {
     try {
       await navigator.clipboard.writeText(texto);
-      toast.success(`${etiqueta} copiado al portapapeles.`);
+      notificar({
+        id: "escaner-copiado",
+        tono: "exito",
+        texto: `${etiqueta} copiado al portapapeles.`,
+      });
     } catch {
-      toast.error(`No se pudo copiar ${etiqueta.toLowerCase()}.`);
+      notificar({
+        id: "escaner-copiar-error",
+        tono: "error",
+        texto: `No se pudo copiar ${etiqueta.toLowerCase()}.`,
+      });
     }
   }
 
   const comandoMostrar = firewallCmd || estado.comando_firewall;
+  const motivoMostrar = !estado.activo ? (motivoLocal ?? motivoDetencion) : null;
 
   return (
     <dialog
@@ -402,12 +737,13 @@ export function ModalEscanerMovil({
                     <input
                       id="esc-ttl"
                       type="number"
-                      min={15}
-                      max={1440}
+                      min={5}
+                      max={720}
                       disabled={estado.activo}
                       value={ttlMin}
                       onChange={(e) => setTtlMin(e.target.value)}
                     />
+                    <p className="texto-suave">Entre 5 y 720 minutos (hasta 12 horas).</p>
                   </div>
                 </div>
 
@@ -415,6 +751,61 @@ export function ModalEscanerMovil({
                   <p className="texto-suave">
                     Vigente hasta: <span className="mono">{estado.expira_en}</span>
                   </p>
+                )}
+
+                {estado.activo &&
+                  segundosRestantes !== null &&
+                  segundosRestantes <= 60 && (
+                    <div className="alerta warn" role="alert">
+                      <div
+                        className="acciones-fila"
+                        style={{ justifyContent: "space-between", gap: 8 }}
+                      >
+                        <span>El escáner se corta en {segundosRestantes} s</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primario"
+                          disabled={renovando}
+                          onClick={() => void manejarExtenderSesion()}
+                        >
+                          <RefreshCw size={13} aria-hidden="true" />
+                          <span>Extender sesión</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                {motivoMostrar && (
+                  <div className="alerta warn" role="alert">
+                    <div
+                      className="acciones-fila"
+                      style={{ justifyContent: "space-between", gap: 8 }}
+                    >
+                      <span>{motivoMostrar.mensaje}</span>
+                      <div className="acciones-fila" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primario"
+                          disabled={procesando}
+                          onClick={() => void manejarIniciarDetener()}
+                        >
+                          <QrCode size={13} aria-hidden="true" />
+                          <span>Generar QR nuevo</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon"
+                          aria-label="Ocultar aviso de escáner detenido"
+                          onClick={() => {
+                            setMotivoLocal(null);
+                            onDescartarMotivoDetencion?.();
+                          }}
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
               </section>
 
@@ -578,13 +969,102 @@ export function ModalEscanerMovil({
                         type="button"
                         className="btn btn-primario btn-sm"
                         disabled={procesando}
-                        onClick={() => void manejarAplicarConteos()}
+                        onClick={manejarAplicarConteos}
                       >
                         Aplicar conteos
                       </button>
                     </div>
                   )}
                 </div>
+
+                {puedeEditarCatalogo && conteos.length > 0 && (
+                  <div className="form-stack">
+                    <div className="campo">
+                      <label htmlFor="esc-modo-conteo">Modo de aplicación del conteo</label>
+                      <select
+                        id="esc-modo-conteo"
+                        value={modoConteo}
+                        onChange={(e) => setModoConteo(e.target.value as ModoConteoMovil)}
+                      >
+                        <option value="sumar">{DESCRIPCION_MODO_CONTEO.sumar.etiqueta}</option>
+                        <option value="fijar">{DESCRIPCION_MODO_CONTEO.fijar.etiqueta}</option>
+                      </select>
+                      <p className="texto-suave">{DESCRIPCION_MODO_CONTEO[modoConteo].detalle}</p>
+                    </div>
+
+                    {vistaPreviaConteo.length > 0 && (
+                      <TablaDatos
+                        ariaLabel="Vista previa de ajuste de stock"
+                        filas={vistaPreviaConteo}
+                        obtenerClave={(p) => p.productoId}
+                        vacio="Sin productos vinculados para previsualizar."
+                        columnas={[
+                          {
+                            clave: "prod",
+                            titulo: "Producto",
+                            render: (p) => (
+                              <div className="acciones-fila" style={{ gap: 6 }}>
+                                <span>{p.nombre}</span>
+                                {p.cantidadFilas > 1 && (
+                                  <BadgeEstado tono="info">{p.cantidadFilas} lecturas</BadgeEstado>
+                                )}
+                                {!p.controlaStock && (
+                                  <BadgeEstado tono="warn">Sin control de stock</BadgeEstado>
+                                )}
+                                {p.tieneLotesOSeries && (
+                                  <BadgeEstado tono="warn">Lotes/series</BadgeEstado>
+                                )}
+                              </div>
+                            ),
+                          },
+                          {
+                            clave: "preview",
+                            titulo: "Actual → Nuevo",
+                            alineacion: "right",
+                            render: (p) => {
+                              if (!p.controlaStock) {
+                                return <span className="texto-suave">Se omite</span>;
+                              }
+                              const actual =
+                                p.stockActualMilli !== null
+                                  ? formatearMilesimasEs(p.stockActualMilli)
+                                  : "?";
+                              const nuevo =
+                                p.stockNuevoMilli !== null
+                                  ? formatearMilesimasEs(p.stockNuevoMilli)
+                                  : "?";
+                              return (
+                                <span className="mono">
+                                  {actual} → {nuevo}
+                                </span>
+                              );
+                            },
+                          },
+                          {
+                            clave: "delta",
+                            titulo: "Delta",
+                            alineacion: "right",
+                            render: (p) => {
+                              if (!p.controlaStock || p.deltaMilli === null) {
+                                return <span className="texto-suave">—</span>;
+                              }
+                              const tono =
+                                p.deltaMilli < 0 || (modoConteo === "fijar" && p.stockNuevoMilli === 0)
+                                  ? "warn"
+                                  : "ok";
+                              return (
+                                <BadgeEstado tono={tono}>
+                                  <span className="mono">{formatearDeltaMilli(p.deltaMilli)}</span>
+                                </BadgeEstado>
+                              );
+                            },
+                          },
+                        ]}
+                      />
+                    )}
+                  </div>
+                )}
+
                 <TablaDatos
                   ariaLabel="Borradores de conteo rápido"
                   filas={conteos}
@@ -804,6 +1284,21 @@ export function ModalEscanerMovil({
           )}
         </Tabs>
       </div>
+
+      <DialogoConfirmacion
+        abierto={confirmarConteoAbierto}
+        titulo="Confirmar ajuste de stock"
+        descripcion={resumenRiesgoConteo.descripcion}
+        etiquetaConfirmar="Aplicar conteos"
+        etiquetaCancelar="Cancelar"
+        peligroso={modoConteo === "fijar"}
+        procesando={procesando}
+        onConfirmar={() => {
+          setConfirmarConteoAbierto(false);
+          void ejecutarAplicarConteos();
+        }}
+        onCancelar={() => setConfirmarConteoAbierto(false)}
+      />
     </dialog>
   );
 }

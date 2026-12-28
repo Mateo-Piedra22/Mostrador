@@ -273,8 +273,10 @@ pub fn registrar_compra(
                 it.nombre
             )));
         }
-        let linea_i128 =
-            (i128::from(it.cantidad_milli) * i128::from(it.costo_unit_centavos) + 500) / 1000;
+        let linea_i128 = crate::core::dinero::div_redondear_half_up_i128(
+            i128::from(it.cantidad_milli) * i128::from(it.costo_unit_centavos),
+            1000,
+        )?;
         let linea = i64::try_from(linea_i128)
             .map_err(|_| ErrorMostrador::Validacion("Overflow en total de línea.".to_string()))?;
         total_centavos = total_centavos.checked_add(linea).ok_or_else(|| {
@@ -413,7 +415,10 @@ pub fn registrar_compra(
                 if costo_ant > 0 && it.costo_unit_centavos > costo_ant {
                     let delta = i128::from(it.costo_unit_centavos - costo_ant) * 10_000;
                     let den = i128::from(costo_ant);
-                    let suba_bps = i64::try_from((delta + den / 2) / den).unwrap_or(0);
+                    let suba_bps = crate::core::dinero::div_redondear_half_up_i128(delta, den)
+                        .ok()
+                        .and_then(|v| i64::try_from(v).ok())
+                        .unwrap_or(0);
                     if suba_bps >= umbral_bps && umbral_bps > 0 {
                         let pct_ent = suba_bps / 100;
                         let pct_dec = (suba_bps % 100) / 10;

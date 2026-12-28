@@ -1,22 +1,89 @@
 /**
  * Botón compacto de alertas operativas y actualizaciones en la cabecera superior.
  * Reemplaza franjas horizontales invasivas para preservar el 100% de altura útil en POS.
+ * Soporta descarte temporal local (`P1-05`) hasta que el backend exponga el comando definitivo.
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Bell, Download, Info, X } from "lucide-react";
+import { AlertTriangle, Bell, Download, Info, RefreshCw, RotateCcw, X } from "lucide-react";
 import type { VistaApp } from "../../lib/navegacion";
-import type { AlertasOperativas } from "../../lib/soporte";
+import type { AlertaId, AlertasOperativas } from "../../lib/soporte";
 import type { EstadoActualizacion } from "../../lib/tauri";
+import { DialogoConfirmacion } from "./DialogoConfirmacion";
+import { useModalAccesible } from "./useModalAccesible";
 
 interface ItemAlerta {
-  id: string;
+  id: AlertaId;
   tono: "err" | "warn" | "info";
   texto: string;
-  accionLabel?: string;
-  onAccion?: () => void;
-  accionSecundariaLabel?: string;
-  onAccionSecundaria?: () => void;
+  claveEntidad?: string | undefined;
+  accionLabel?: string | undefined;
+  onAccion?: (() => void) | undefined;
+  accionSecundariaLabel?: string | undefined;
+  onAccionSecundaria?: (() => void) | undefined;
+}
+
+const ETIQUETAS_DESCARTADAS: Record<AlertaId, string> = {
+  preview: "Vista previa sin base local",
+  turno_dia_anterior: "Turno de caja abierto desde ayer",
+  lotes_vencidos: "Lotes vencidos",
+  lotes_por_vencer_30d: "Lotes por vencer en 30 días",
+  cert_arca_vence_dias: "Certificado de facturación electrónica",
+  comprobantes_arca_error: "Comprobantes con error",
+  productos_sin_stock: "Productos sin stock",
+  productos_stock_bajo: "Productos con stock bajo",
+  respaldo_atrasado_horas: "Último respaldo atrasado",
+  actualizacion: "Nueva versión disponible",
+};
+
+function obtenerEtiquetaAlerta(id: string): string | undefined {
+  return Object.hasOwn(ETIQUETAS_DESCARTADAS, id)
+    ? ETIQUETAS_DESCARTADAS[id as AlertaId]
+    : undefined;
+}
+
+export type EntradaAlertaDescartada =
+  | string
+  | { id: string; clave_entidad?: string | undefined };
+
+interface DescartadaNormalizada {
+  id: string;
+  clave_entidad: string;
+}
+
+function normalizarDescartadas(
+  lista: readonly EntradaAlertaDescartada[],
+): DescartadaNormalizada[] {
+  return lista.map((entrada) =>
+    typeof entrada === "string"
+      ? { id: entrada, clave_entidad: "" }
+      : { id: entrada.id, clave_entidad: entrada.clave_entidad ?? "" },
+  );
+}
+
+function horasHastaFinDeDia(): number {
+  const ahora = new Date();
+  const fin = new Date(ahora);
+  fin.setHours(23, 59, 59, 999);
+  const diffMs = Math.max(3_600_000, fin.getTime() - ahora.getTime());
+  return Math.max(1, Math.ceil(diffMs / 3_600_000));
+}
+
+type OpcionSnooze = "1h" | "hoy" | "24h" | "7d" | "indefinido";
+
+function resolverHorasSnooze(opcion: OpcionSnooze): number | undefined {
+  switch (opcion) {
+    case "1h":
+      return 1;
+    case "hoy":
+      return horasHastaFinDeDia();
+    case "24h":
+      return 24;
+    case "7d":
+      return 168;
+    case "indefinido":
+      return undefined;
+  }
 }
 
 export function PopoverAlertas({
@@ -24,21 +91,34 @@ export function PopoverAlertas({
   alertas,
   actualizacion,
   instalandoUpd,
+  descartadas = [],
   onIrAVista,
   onInstalarActualizacion,
   onDescartarActualizacion,
+  onRefrescar,
+  onDescartar,
+  onRestaurar,
 }: {
   enVistaPrevia: boolean;
   alertas: AlertasOperativas | null;
   actualizacion: EstadoActualizacion | null;
   instalandoUpd: boolean;
+  descartadas?: readonly EntradaAlertaDescartada[] | undefined;
   onIrAVista: (vista: VistaApp) => void;
   onInstalarActualizacion: () => void;
   onDescartarActualizacion: () => void;
+  onRefrescar?: (() => void) | undefined;
+  onDescartar?: ((id: AlertaId, claveEntidad?: string, horas?: number) => void) | undefined;
+  onRestaurar?: ((id?: string, claveEntidad?: string) => void) | undefined;
 }) {
   const [abierto, setAbierto] = useState(false);
+  const [snooze, setSnooze] = useState<OpcionSnooze>("24h");
+  const [itemAConfirmar, setItemAConfirmar] = useState<ItemAlerta | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
+
+  const cerrar = () => setAbierto(false);
 
   const items = useMemo<ItemAlerta[]>(() => {
     const lista: ItemAlerta[] = [];
@@ -47,13 +127,15 @@ export function PopoverAlertas({
         id: "preview",
         tono: "info",
         texto: "Vista previa sin base local. Los cambios no se guardan en esta sesión web.",
+        claveEntidad: "",
       });
     }
     if (alertas?.turno_dia_anterior) {
       lista.push({
-        id: "turno-anterior",
+        id: "turno_dia_anterior",
         tono: "warn",
         texto: `Tenés un turno de caja abierto desde ${alertas.turno_abierto_desde ?? "ayer"}.`,
+        claveEntidad: "",
         accionLabel: "Ir a Caja",
         onAccion: () => {
           setAbierto(false);
@@ -63,9 +145,10 @@ export function PopoverAlertas({
     }
     if (alertas && alertas.lotes_vencidos > 0) {
       lista.push({
-        id: "lotes-vencidos",
+        id: "lotes_vencidos",
         tono: "err",
         texto: `Hay ${alertas.lotes_vencidos} ${alertas.lotes_vencidos === 1 ? "lote vencido" : "lotes vencidos"} para revisar.`,
+        claveEntidad: "",
         accionLabel: "Revisar",
         onAccion: () => {
           setAbierto(false);
@@ -75,9 +158,10 @@ export function PopoverAlertas({
     }
     if (alertas && alertas.lotes_por_vencer_30d > 0) {
       lista.push({
-        id: "lotes-30d",
+        id: "lotes_por_vencer_30d",
         tono: "warn",
         texto: `Hay ${alertas.lotes_por_vencer_30d} ${alertas.lotes_por_vencer_30d === 1 ? "lote" : "lotes"} por vencer en 30 días.`,
+        claveEntidad: "",
         accionLabel: "Revisar",
         onAccion: () => {
           setAbierto(false);
@@ -92,12 +176,13 @@ export function PopoverAlertas({
       alertas.cert_arca_vence_dias <= 30
     ) {
       lista.push({
-        id: "cert-arca",
+        id: "cert_arca_vence_dias",
         tono: alertas.cert_arca_vence_dias <= 15 ? "err" : "warn",
         texto:
           alertas.cert_arca_vence_dias < 0
             ? "El certificado de facturación electrónica está vencido."
             : `El certificado de facturación electrónica vence en ${alertas.cert_arca_vence_dias} ${alertas.cert_arca_vence_dias === 1 ? "día" : "días"}.`,
+        claveEntidad: "",
         accionLabel: "Renovar",
         onAccion: () => {
           setAbierto(false);
@@ -107,9 +192,10 @@ export function PopoverAlertas({
     }
     if (alertas && alertas.comprobantes_arca_error > 0) {
       lista.push({
-        id: "arca-error",
+        id: "comprobantes_arca_error",
         tono: "err",
         texto: `Hay ${alertas.comprobantes_arca_error} ${alertas.comprobantes_arca_error === 1 ? "comprobante pendiente" : "comprobantes pendientes"} con error.`,
+        claveEntidad: "",
         accionLabel: "Ver",
         onAccion: () => {
           setAbierto(false);
@@ -119,9 +205,10 @@ export function PopoverAlertas({
     }
     if (alertas && alertas.productos_sin_stock > 0) {
       lista.push({
-        id: "sin-stock",
+        id: "productos_sin_stock",
         tono: "warn",
         texto: `${alertas.productos_sin_stock} ${alertas.productos_sin_stock === 1 ? "producto sin stock" : "productos sin stock"}.`,
+        claveEntidad: "",
         accionLabel: "Catálogo",
         onAccion: () => {
           setAbierto(false);
@@ -131,9 +218,10 @@ export function PopoverAlertas({
     }
     if (alertas && alertas.productos_stock_bajo > 0) {
       lista.push({
-        id: "bajo-stock",
+        id: "productos_stock_bajo",
         tono: "warn",
         texto: `${alertas.productos_stock_bajo} ${alertas.productos_stock_bajo === 1 ? "producto con stock bajo" : "productos con stock bajo"}.`,
+        claveEntidad: "",
         accionLabel: "Catálogo",
         onAccion: () => {
           setAbierto(false);
@@ -143,9 +231,10 @@ export function PopoverAlertas({
     }
     if (alertas && alertas.respaldo_atrasado_horas !== null && alertas.respaldo_atrasado_horas >= 24) {
       lista.push({
-        id: "respaldo",
+        id: "respaldo_atrasado_horas",
         tono: "warn",
         texto: `Último respaldo hace ${alertas.respaldo_atrasado_horas} h.`,
+        claveEntidad: "",
         accionLabel: "Respaldos",
         onAccion: () => {
           setAbierto(false);
@@ -158,6 +247,7 @@ export function PopoverAlertas({
         id: "actualizacion",
         tono: "info",
         texto: `Nueva versión disponible: Mostrador v${actualizacion.version_nueva}.`,
+        claveEntidad: "",
         accionLabel: instalandoUpd ? "Instalando…" : "Actualizar",
         onAccion: () => {
           if (!instalandoUpd) onInstalarActualizacion();
@@ -177,9 +267,25 @@ export function PopoverAlertas({
     onIrAVista,
   ]);
 
-  const tonoMayor: "err" | "warn" | "info" = items.some((i) => i.tono === "err")
+  const descartadasNorm = useMemo(
+    () => normalizarDescartadas(descartadas),
+    [descartadas],
+  );
+
+  const visibles = useMemo(
+    () =>
+      items.filter(
+        (it) =>
+          !descartadasNorm.some(
+            (d) => d.id === it.id && d.clave_entidad === (it.claveEntidad ?? ""),
+          ),
+      ),
+    [items, descartadasNorm],
+  );
+
+  const tonoMayor: "err" | "warn" | "info" = visibles.some((i) => i.tono === "err")
     ? "err"
-    : items.some((i) => i.tono === "warn")
+    : visibles.some((i) => i.tono === "warn")
       ? "warn"
       : "info";
 
@@ -190,66 +296,117 @@ export function PopoverAlertas({
         setAbierto(false);
       }
     }
-    function onKey(ev: KeyboardEvent) {
-      if (ev.key === "Escape") setAbierto(false);
-    }
     document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
     };
   }, [abierto]);
+
+  useModalAccesible({
+    abierto,
+    contenedor: popoverRef,
+    focoInicial: ".popover-alertas-head button",
+    alEscape: cerrar,
+    noModal: true,
+  });
 
   return (
     <div ref={wrapRef} className="popover-alertas-wrap">
       <button
         type="button"
-        className={`btn btn-sm btn-alertas-trigger ${items.length > 0 ? `tono-${tonoMayor}` : "btn-ghost"}`}
+        className={`btn btn-sm btn-alertas-trigger ${visibles.length > 0 ? `tono-${tonoMayor}` : "btn-ghost"}`}
         aria-expanded={abierto}
         aria-controls={popoverId}
         title={
-          items.length === 0
+          visibles.length === 0
             ? "Sin alertas operativas"
-            : `${items.length} ${items.length === 1 ? "alerta activa" : "alertas activas"}`
+            : `${visibles.length} ${visibles.length === 1 ? "alerta activa" : "alertas activas"}`
         }
         onClick={() => setAbierto((v) => !v)}
       >
         <Bell size={15} aria-hidden="true" />
         <span className="sr-only">
-          {items.length === 0 ? "Alertas del sistema (sin avisos)" : "Alertas del sistema "}
+          {visibles.length === 0 ? "Alertas del sistema (sin avisos)" : "Alertas del sistema "}
         </span>
-        {items.length > 0 && (
-          <span className={`alerta-badge-count tono-${tonoMayor}`}>{items.length}</span>
+        {visibles.length > 0 && (
+          <span className={`alerta-badge-count tono-${tonoMayor}`}>{visibles.length}</span>
         )}
       </button>
 
       {abierto && (
         <div
+          ref={popoverRef}
           id={popoverId}
           className="popover-alertas"
           role="dialog"
           aria-label="Alertas operativas"
         >
           <div className="popover-alertas-head">
-            <strong>Avisos y alertas ({items.length})</strong>
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              aria-label="Cerrar alertas"
-              onClick={() => setAbierto(false)}
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
+            <strong>Avisos y alertas ({visibles.length})</strong>
+            <div className="acciones-fila" style={{ gap: 4 }}>
+              {onRefrescar && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  aria-label="Refrescar alertas"
+                  title="Refrescar alertas"
+                  onClick={onRefrescar}
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label="Cerrar alertas"
+                onClick={cerrar}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
           </div>
+          {onDescartar && visibles.length > 0 && (
+            <div
+              className="popover-alertas-snooze"
+              style={{
+                padding: "6px 10px",
+                borderBottom: "1px solid var(--line)",
+                justifyContent: "space-between",
+              }}
+            >
+              <label htmlFor={`${popoverId}-snooze`} className="texto-suave" style={{ fontSize: "0.78rem" }}>
+                Aplazar al descartar
+              </label>
+              <select
+                id={`${popoverId}-snooze`}
+                value={snooze}
+                onChange={(e) => setSnooze(e.target.value as OpcionSnooze)}
+              >
+                <option value="1h">1 h</option>
+                <option value="hoy">Hoy</option>
+                <option value="24h">24 h</option>
+                <option value="7d">7 d</option>
+                <option value="indefinido">Indefinido</option>
+              </select>
+            </div>
+          )}
           <div className="popover-alertas-body">
-            {items.length === 0 ? (
+            {visibles.length === 0 ? (
               <p className="texto-suave" style={{ padding: "8px 4px" }}>
                 No hay alertas operativas activas.
               </p>
             ) : (
-              items.map((it) => (
-                <div key={it.id} className={`alerta-popover-item tono-${it.tono}`} role="status">
+              (() => {
+                let alertaPrincipalEmitida = false;
+                return visibles.map((it) => {
+                  const usarRoleAlert = it.tono === "err" && !alertaPrincipalEmitida;
+                  if (usarRoleAlert) alertaPrincipalEmitida = true;
+                  return (
+                    <div
+                      key={it.id}
+                      className={`alerta-popover-item tono-${it.tono}`}
+                      role={usarRoleAlert ? "alert" : "status"}
+                    >
                   <div className="alerta-popover-texto">
                     {it.tono === "info" ? (
                       it.id === "actualizacion" ? (
@@ -262,36 +419,109 @@ export function PopoverAlertas({
                     )}
                     <span>{it.texto}</span>
                   </div>
-                  {(it.accionLabel || it.accionSecundariaLabel) && (
-                    <div className="acciones-fila" style={{ gap: 6 }}>
-                      {it.accionLabel && it.onAccion && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={it.id === "actualizacion" && instalandoUpd}
-                          onClick={it.onAccion}
-                        >
-                          {it.accionLabel}
-                        </button>
-                      )}
-                      {it.accionSecundariaLabel && it.onAccionSecundaria && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          disabled={it.id === "actualizacion" && instalandoUpd}
-                          onClick={it.onAccionSecundaria}
-                        >
-                          {it.accionSecundariaLabel}
-                        </button>
-                      )}
+                  <div className="acciones-fila" style={{ gap: 6 }}>
+                    {it.accionLabel && it.onAccion && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={it.id === "actualizacion" && instalandoUpd}
+                        onClick={it.onAccion}
+                      >
+                        {it.accionLabel}
+                      </button>
+                    )}
+                    {it.accionSecundariaLabel && it.onAccionSecundaria && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={it.id === "actualizacion" && instalandoUpd}
+                        onClick={it.onAccionSecundaria}
+                      >
+                        {it.accionSecundariaLabel}
+                      </button>
+                    )}
+                    {onDescartar && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        aria-label={`Descartar aviso: ${ETIQUETAS_DESCARTADAS[it.id] ?? it.texto}`}
+                        title={
+                          it.tono === "err"
+                            ? "Descartar aviso crítico (requiere confirmación)"
+                            : "Descartar aviso"
+                        }
+                        onClick={() => {
+                          if (it.tono === "err") {
+                            setItemAConfirmar(it);
+                          } else {
+                            onDescartar(it.id, it.claveEntidad, resolverHorasSnooze(snooze));
+                          }
+                        }}
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                     </div>
-                  )}
-                </div>
-              ))
+                  );
+                });
+              })()
             )}
           </div>
+          {descartadasNorm.length > 0 && onRestaurar && (
+            <details className="popover-alertas-descartadas">
+              <summary>Avisos descartados ({descartadasNorm.length})</summary>
+              <ul className="lista-editable" aria-label="Avisos descartados">
+                {descartadasNorm.map((d) => {
+                  const baseLabel = obtenerEtiquetaAlerta(d.id) ?? d.id;
+                  const etiqueta = d.clave_entidad ? `${baseLabel} (${d.clave_entidad})` : baseLabel;
+                  return (
+                    <li key={`${d.id}:${d.clave_entidad}`} className="lista-editable-item">
+                      <span className="lista-editable-etiqueta" title={etiqueta}>
+                        {etiqueta}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => onRestaurar(d.id, d.clave_entidad)}
+                      >
+                        Restaurar
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onRestaurar()}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>{descartadasNorm.length > 1 ? "Restaurar todas" : "Restaurar avisos"}</span>
+              </button>
+            </details>
+          )}
         </div>
       )}
+
+      <DialogoConfirmacion
+        abierto={itemAConfirmar !== null}
+        titulo="Descartar aviso crítico"
+        descripcion={
+          itemAConfirmar
+            ? `El aviso «${itemAConfirmar.texto}» es crítico. ¿Querés ocultarlo temporalmente?`
+            : ""
+        }
+        etiquetaConfirmar="Descartar aviso"
+        etiquetaCancelar="Cancelar"
+        onConfirmar={() => {
+          if (itemAConfirmar && onDescartar) {
+            onDescartar(itemAConfirmar.id, itemAConfirmar.claveEntidad, resolverHorasSnooze(snooze));
+          }
+          setItemAConfirmar(null);
+        }}
+        onCancelar={() => setItemAConfirmar(null)}
+      />
     </div>
   );
 }

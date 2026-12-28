@@ -5,15 +5,16 @@ pub mod pnl;
 pub mod respaldos;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::pnl::generar_reporte_pnl;
     use super::respaldos::{crear_respaldo_comprimido, listar_respaldos};
     use crate::db::BaseDatos;
 
+    type TestRes = Result<(), Box<dyn std::error::Error>>;
+
     #[test]
-    fn calcula_pnl_y_clasificacion_abc_exacta() {
-        let bd = BaseDatos::en_memoria().unwrap();
+    fn calcula_pnl_y_clasificacion_abc_exacta() -> TestRes {
+        let bd = BaseDatos::en_memoria()?;
         let hoy = chrono::Local::now().format("%Y-%m-%d").to_string();
         let fecha_ts = format!("{hoy} 12:00:00");
 
@@ -44,10 +45,7 @@ mod tests {
                  VALUES (?1, ?2, 'efectivo', 10000, 6000, 'Falla')",
                 rusqlite::params![&fecha_ts, vid],
             )?;
-            conn.execute(
-                "INSERT INTO cajas (nombre) VALUES ('Caja PNL')",
-                [],
-            )?;
+            conn.execute("INSERT INTO cajas (nombre) VALUES ('Caja PNL')", [])?;
             let cid = conn.last_insert_rowid();
             conn.execute(
                 "INSERT INTO turnos_caja (caja_id, abierto_en, abierto) VALUES (?1, ?2, 1)",
@@ -76,12 +74,9 @@ mod tests {
                 [pid_l],
             )?;
             Ok(())
-        })
-        .unwrap();
+        })?;
 
-        let rep = bd
-            .con_conexion(|conn| generar_reporte_pnl(conn, &hoy, &hoy))
-            .unwrap();
+        let rep = bd.con_conexion(|conn| generar_reporte_pnl(conn, &hoy, &hoy))?;
         assert_eq!(rep.ventas_brutas_centavos, 100_000);
         assert_eq!(rep.devoluciones_centavos, 10_000);
         assert_eq!(rep.ventas_netas_centavos, 90_000);
@@ -92,25 +87,25 @@ mod tests {
         assert_eq!(rep.ranking_abc[0].clase_abc, "A");
         assert_eq!(rep.ranking_abc[1].clase_abc, "B");
         assert!(rep.alertas_vencimiento.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn crea_y_lista_respaldo_gzip() {
-        let bd = BaseDatos::en_memoria().unwrap();
+    fn crea_y_lista_respaldo_gzip() -> TestRes {
+        let bd = BaseDatos::en_memoria()?;
         let dir = std::env::temp_dir().join(format!("mostrador_bkp_test_{}", std::process::id()));
         if dir.exists() {
-            std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::remove_dir_all(&dir)?;
         }
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
 
-        let arch = bd
-            .con_conexion(|conn| crear_respaldo_comprimido(conn, &dir))
-            .unwrap();
+        let arch = bd.con_conexion(|conn| crear_respaldo_comprimido(conn, &dir))?;
         assert!(arch.nombre.ends_with(".sqlite.gz"));
         assert!(arch.tamano_bytes > 0);
 
-        let lista = listar_respaldos(&dir).unwrap();
+        let lista = listar_respaldos(&dir)?;
         assert_eq!(lista.len(), 1);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 }

@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { Drawer } from "../ui/Drawer";
 import { guardarProveedor, type Proveedor } from "../../lib/catalogo";
 import { extraerMensajeError } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
 import { formatearCuitEnVivo, validarCuitArgentino, validarEmail } from "../../lib/validacion";
 
 export function DrawerProveedor({
@@ -69,6 +71,7 @@ export function DrawerProveedor({
         activo,
       });
       onCerrar();
+      emitirDatosActualizados();
       await onGuardado(proveedorInicial ? "Proveedor actualizado." : "Proveedor guardado.");
     } catch (err) {
       setError(extraerMensajeError(err, "No se pudo guardar el proveedor."));
@@ -86,9 +89,7 @@ export function DrawerProveedor({
     >
       <form className="form-stack" onSubmit={(e) => void manejarSubmit(e)}>
         {error && (
-          <div className="alerta err" role="alert">
-            <span>{error}</span>
-          </div>
+          <AvisoEnLinea tono="err">{error}</AvisoEnLinea>
         )}
         <div className="campo">
           <label htmlFor="prov-nombre">Razón social / nombre</label>

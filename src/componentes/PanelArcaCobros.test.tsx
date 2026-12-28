@@ -156,7 +156,10 @@ describe("PanelArcaCobros", () => {
       expect(mock.llamadasDe("reintentar_item_arca")).toEqual([
         { comando: "reintentar_item_arca", args: { token: "token-mock-prueba", id: 7 } },
       ]);
-      expect(toastSuccessMock).toHaveBeenCalledWith("Comprobante #7 reenviado.");
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "Comprobante #7 reenviado.",
+        expect.any(Object),
+      );
     });
   });
 
@@ -225,6 +228,7 @@ describe("PanelArcaCobros", () => {
     });
     expect(toastSuccessMock).toHaveBeenCalledWith(
       "Token de Mercado Pago eliminado de este equipo.",
+      expect.any(Object),
     );
   });
 });

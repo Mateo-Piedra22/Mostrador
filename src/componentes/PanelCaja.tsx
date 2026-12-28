@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { Printer } from "lucide-react";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { TablaDatos } from "./ui/TablaDatos";
@@ -10,6 +11,7 @@ import { formatearCentavosEs, parsearCentavosEs, parsearEnteroNoNegativo } from 
 import { etiquetaMovimientoCaja } from "../lib/etiquetas";
 import { turnoAReporteZ } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
+import { emitirDatosActualizados } from "../lib/navegacion";
 import { imprimirReporteZ } from "../lib/reportes_impresion";
 import { enEntornoTauri } from "../lib/tauri";
 import {
@@ -35,6 +37,8 @@ export function PanelCaja() {
   const [historial, setHistorial] = useState<TurnoCaja[]>([]);
   const [denominaciones, setDenominaciones] = useState<DenominacionEfectivo[]>([]);
   const [conteos, setConteos] = useState<Record<number, number>>({});
+  const [conteosBorrador, setConteosBorrador] = useState<Record<number, string>>({});
+  const [confirmarCierre, setConfirmarCierre] = useState(false);
   const [fondoTexto, setFondoTexto] = useState("50000");
   const [movTipo, setMovTipo] = useState<"ingreso" | "egreso" | "retiro">("egreso");
   const [movConcepto, setMovConcepto] = useState("");
@@ -79,6 +83,7 @@ export function PanelCaja() {
 
   async function manejarAbrir(ev: FormEvent) {
     ev.preventDefault();
+    if (procesando) return;
     if (!enEntornoTauri()) {
       setAviso({ tipo: "info", texto: "La apertura de turno requiere la aplicación de escritorio." });
       return;
@@ -88,9 +93,11 @@ export function PanelCaja() {
       setAviso({ tipo: "err", texto: "Fondo inicial inválido." });
       return;
     }
+    setProcesando(true);
     try {
       const res = await abrirTurno(fondo, "Apertura de turno");
       setTurno(res);
+      emitirDatosActualizados();
       await cargar();
       setAviso({ tipo: "ok", texto: `Turno #${res.id} abierto.` });
     } catch (err) {
@@ -98,37 +105,45 @@ export function PanelCaja() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo abrir el turno de caja."),
       });
+    } finally {
+      setProcesando(false);
     }
   }
 
   async function manejarMovimiento(ev: FormEvent) {
     ev.preventDefault();
+    if (procesando) return;
     const monto = parsearCentavosEs(movMonto);
     if (!monto || monto <= 0) {
       setAviso({ tipo: "err", texto: "Ingresá un monto positivo válido." });
       return;
     }
+    setProcesando(true);
     try {
       const res = await registrarMovimientoCaja(movTipo, movConcepto, monto);
       setTurno(res);
       setMovConcepto("");
       setMovMonto("");
+      emitirDatosActualizados();
       setAviso({ tipo: "ok", texto: "Movimiento registrado." });
     } catch (err) {
       setAviso({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo registrar el movimiento."),
       });
+    } finally {
+      setProcesando(false);
     }
   }
 
   async function confirmarAnularMovimiento() {
-    if (movAAnularId === null) return;
+    if (movAAnularId === null || procesando) return;
     setProcesando(true);
     try {
       const res = await anularMovimientoCaja(movAAnularId);
       setTurno(res);
       setMovAAnularId(null);
+      emitirDatosActualizados();
       setAviso({ tipo: "ok", texto: "Movimiento anulado." });
     } catch (err) {
       setAviso({
@@ -140,25 +155,69 @@ export function PanelCaja() {
     }
   }
 
-  async function manejarCerrar() {
+  function resolverConteosActuales(): Record<number, number> {
+    const next = { ...conteos };
+    for (const [clave, crudo] of Object.entries(conteosBorrador)) {
+      const valNum = Number(clave);
+      const parsed = parsearEnteroNoNegativo(crudo.trim() || "0", 100_000);
+      next[valNum] = parsed ?? 0;
+    }
+    return next;
+  }
+
+  function confirmarConteoBillete(valorCentavos: number) {
+    const crudo = conteosBorrador[valorCentavos];
+    if (crudo === undefined) return;
+    const parsed = parsearEnteroNoNegativo(crudo.trim() || "0", 100_000) ?? 0;
+    setConteos((prev) => ({ ...prev, [valorCentavos]: parsed }));
+    setConteosBorrador((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).filter(([clave]) => Number(clave) !== valorCentavos),
+      ),
+    );
+  }
+
+  function solicitarCierreTurno() {
+    const consolidados = resolverConteosActuales();
+    setConteos(consolidados);
+    setConteosBorrador({});
     const det = denominaciones
-      .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: conteos[d.valor_centavos] ?? 0 }))
+      .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: consolidados[d.valor_centavos] ?? 0 }))
       .filter((x) => x.cantidad > 0);
     const manualC = contadoManual.trim() ? parsearCentavosEs(contadoManual) : null;
     if (det.length === 0 && contadoManual.trim() && manualC === null) {
       setAviso({ tipo: "err", texto: "El importe contado manual no es válido." });
       return;
     }
+    setConfirmarCierre(true);
+  }
+
+  async function manejarCerrar() {
+    if (procesando) return;
+    const consolidados = resolverConteosActuales();
+    const det = denominaciones
+      .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: consolidados[d.valor_centavos] ?? 0 }))
+      .filter((x) => x.cantidad > 0);
+    const manualC = contadoManual.trim() ? parsearCentavosEs(contadoManual) : null;
+    if (det.length === 0 && contadoManual.trim() && manualC === null) {
+      setAviso({ tipo: "err", texto: "El importe contado manual no es válido." });
+      setConfirmarCierre(false);
+      return;
+    }
+    setProcesando(true);
     try {
       const res = await cerrarTurno({
         contado_centavos: det.length === 0 ? (manualC ?? totalBilletes) : null,
         denominaciones: det,
         nota_cierre: notaCierre,
       });
+      setConfirmarCierre(false);
       setConteos({});
+      setConteosBorrador({});
       setContadoManual("");
       setNotaCierre("");
       setReporteZ(turnoAReporteZ(res, perfil));
+      emitirDatosActualizados();
       await cargar();
       setAviso({
         tipo: "ok",
@@ -169,6 +228,8 @@ export function PanelCaja() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cerrar el turno de caja."),
       });
+    } finally {
+      setProcesando(false);
     }
   }
 
@@ -180,9 +241,9 @@ export function PanelCaja() {
       </div>
 
       {aviso && (
-        <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-          <span>{aviso.texto}</span>
-        </div>
+        <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
+          {aviso.texto}
+        </AvisoEnLinea>
       )}
 
       {!turno ? (
@@ -198,20 +259,19 @@ export function PanelCaja() {
                 onChange={(e) => setFondoTexto(e.target.value)}
               />
             </div>
-            <button type="submit" className="btn btn-primario">
-              Abrir turno de caja
+            <button type="submit" className="btn btn-primario" disabled={procesando}>
+              {procesando ? "Abriendo…" : "Abrir turno de caja"}
             </button>
           </form>
         </section>
       ) : (
-        <>
+        <div className="panel-dos-columnas solo-wide">
+          <div className="form-stack">
           {turno.es_turno_dia_anterior && (
-            <div className="alerta info" role="status">
-              <span>
-                Este turno quedó abierto desde una jornada anterior ({turno.abierto_en}). Podés
-                cerrarlo para iniciar el arqueo del día de hoy.
-              </span>
-            </div>
+            <AvisoEnLinea tono="info">
+              Este turno quedó abierto desde una jornada anterior ({turno.abierto_en}). Podés
+              cerrarlo para iniciar el arqueo del día de hoy.
+            </AvisoEnLinea>
           )}
 
           <section className="metric-grid" aria-label="Resumen del turno activo">
@@ -266,7 +326,7 @@ export function PanelCaja() {
                 onChange={(e) => setMovMonto(e.target.value)}
                 required
               />
-              <button type="submit" className="btn btn-sm btn-primario">
+              <button type="submit" className="btn btn-sm btn-primario" disabled={procesando}>
                 Registrar
               </button>
             </form>
@@ -325,6 +385,7 @@ export function PanelCaja() {
               ]}
             />
           </section>
+          </div>
 
           <section className="card form-stack" aria-label="Arqueo por billetes ARS">
             <div className="card-head">
@@ -333,25 +394,28 @@ export function PanelCaja() {
                 Total contado: {formatearCentavosEs(totalBilletes)}
               </span>
             </div>
-            <div className="modulos-grid">
+            <div className="modulos-grid arqueo-scroll">
               {denominaciones.map((d) => (
                 <label key={d.valor_centavos} className="campo">
                   <span>{d.etiqueta}</span>
                   <input
-                    type="number"
-                    min={0}
-                    value={conteos[d.valor_centavos] ?? 0}
-                    onChange={(e) =>
-                      setConteos((prev) => ({
-                        ...prev,
-                        [d.valor_centavos]: parsearEnteroNoNegativo(e.target.value, 100_000) ?? 0,
-                      }))
-                    }
+                    type="text"
+                    inputMode="numeric"
+                    value={conteosBorrador[d.valor_centavos] ?? String(conteos[d.valor_centavos] ?? 0)}
+                    onChange={(e) => {
+                      const valor = e.target.value;
+                      setConteosBorrador((prev) => ({ ...prev, [d.valor_centavos]: valor }));
+                      const parsed = parsearEnteroNoNegativo(valor.trim() || "0", 100_000);
+                      if (parsed !== null) {
+                        setConteos((prev) => ({ ...prev, [d.valor_centavos]: parsed }));
+                      }
+                    }}
+                    onBlur={() => confirmarConteoBillete(d.valor_centavos)}
                   />
                 </label>
               ))}
             </div>
-            <div className="acciones-fila">
+            <div className="form-grid">
               <div className="campo">
                 <label htmlFor="caja-manual">Contado manual (opcional)</label>
                 <input
@@ -363,18 +427,22 @@ export function PanelCaja() {
                   onChange={(e) => setContadoManual(e.target.value)}
                 />
               </div>
-              <input
-                type="text"
-                placeholder="Nota de cierre"
-                aria-label="Nota de cierre"
-                value={notaCierre}
-                onChange={(e) => setNotaCierre(e.target.value)}
-                style={{ flex: 1, minWidth: 200, alignSelf: "end" }}
-              />
+              <div className="campo">
+                <label htmlFor="caja-nota">Nota de cierre</label>
+                <input
+                  id="caja-nota"
+                  type="text"
+                  placeholder="Observaciones del arqueo"
+                  value={notaCierre}
+                  onChange={(e) => setNotaCierre(e.target.value)}
+                  style={{ minWidth: 0 }}
+                />
+              </div>
+            </div>
+            <div className="acciones-fila">
               <button
                 type="button"
                 className="btn"
-                style={{ alignSelf: "end" }}
                 onClick={() => setReporteZ(turnoAReporteZ(turno, perfil))}
               >
                 <Printer size={15} aria-hidden="true" />
@@ -383,14 +451,14 @@ export function PanelCaja() {
               <button
                 type="button"
                 className="btn btn-primario"
-                style={{ alignSelf: "end" }}
-                onClick={() => void manejarCerrar()}
+                disabled={procesando}
+                onClick={solicitarCierreTurno}
               >
                 Cerrar turno y generar Reporte Z
               </button>
             </div>
           </section>
-        </>
+        </div>
       )}
 
       <section className="card" aria-label="Historial de turnos">
@@ -481,6 +549,20 @@ export function PanelCaja() {
             ? () => imprimirReporteZ(reporteZ.id)
             : undefined
         }
+      />
+
+      <DialogoConfirmacion
+        abierto={confirmarCierre}
+        titulo={turno ? `Cerrar turno #${turno.id} y emitir Reporte Z` : "Cerrar turno"}
+        descripcion={`Se cerrará la caja declarando ${formatearCentavosEs(
+          denominaciones.some((d) => (conteos[d.valor_centavos] ?? 0) > 0)
+            ? totalBilletes
+            : (contadoManual.trim() ? (parsearCentavosEs(contadoManual) ?? totalBilletes) : totalBilletes),
+        )} y se generará el Reporte Z definitivo.`}
+        etiquetaConfirmar="Confirmar cierre"
+        procesando={procesando}
+        onConfirmar={() => void manejarCerrar()}
+        onCancelar={() => setConfirmarCierre(false)}
       />
 
       <DialogoConfirmacion

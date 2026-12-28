@@ -3,6 +3,7 @@
  */
 
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
+import { VERSION_APP } from "./version";
 
 export { enEntornoTauri };
 
@@ -54,12 +55,13 @@ export interface EstadoActualizacion {
   fecha: string | null;
   notas: string | null;
   mensaje: string;
+  error?: string | null | undefined;
 }
 
 export async function obtenerEstadoSistema(): Promise<EstadoSistema> {
   if (!enEntornoTauri()) {
     return {
-      version_app: "0.6.0",
+      version_app: VERSION_APP,
       version_esquema: 0,
       ruta_bd: null,
       modo_journal: "preview",
@@ -141,7 +143,7 @@ export async function crearRespaldoManual(): Promise<string> {
 export async function verificarActualizacion(): Promise<EstadoActualizacion> {
   if (!enEntornoTauri()) {
     return {
-      version_actual: "0.6.0",
+      version_actual: VERSION_APP,
       disponible: false,
       version_nueva: null,
       fecha: null,

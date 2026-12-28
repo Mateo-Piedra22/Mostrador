@@ -100,4 +100,28 @@ describe("dinero (paridad exacta con Rust)", () => {
     expect(hoyArgentinaYmd(madrugadaUtc)).toBe("2026-04-30");
     expect(inicioMesArgentinaYmd(madrugadaUtc)).toBe("2026-04-01");
   });
+
+  it("pasa todos los vectores SSOT de parsear_bps_es, formatear_bps_es, bps negativo y overflow", () => {
+    for (const v of vectores.dinero.parsear_bps_es) {
+      expect(parsearBpsEs(v.entrada, v.permitir_negativo), `${v.entrada}/${v.permitir_negativo}`).toBe(
+        v.esperado,
+      );
+    }
+    for (const v of vectores.dinero.formatear_bps_es) {
+      expect(formatearBpsEs(v.bps, v.decimales), `${v.bps}/${v.decimales}`).toBe(v.esperado);
+    }
+    for (const v of vectores.dinero.rechazos_bps_negativo) {
+      const esValido = Number.isInteger(v.bps) && v.bps >= 0 && v.bps <= 10_000;
+      expect(esValido, `bps=${v.bps}`).toBe(v.esperado_valido);
+    }
+    for (const v of vectores.dinero.overflow_limites) {
+      if (v.funcion === "parsear_centavos_es") {
+        expect(parsearCentavosEs(v.entrada), v.entrada).toBe(v.esperado);
+      } else if (v.funcion === "parsear_milesimas") {
+        expect(parsearMilesimas(v.entrada, false), v.entrada).toBe(v.esperado);
+      } else {
+        throw new Error(`Función desconocida en overflow_limites: ${v.funcion}`);
+      }
+    }
+  });
 });

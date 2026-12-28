@@ -26,5 +26,26 @@ export default defineConfig({
     target: ["es2022", "chrome105", "safari15"],
     outDir: "dist",
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("\\react\\") || id.includes("\\react-dom\\")) {
+            return "vendor-react";
+          }
+          if (id.includes("@tauri-apps")) {
+            return "vendor-tauri";
+          }
+          if (
+            id.includes("lucide-react") ||
+            id.includes("sonner") ||
+            id.includes("@tanstack/react-virtual")
+          ) {
+            return "vendor-ui";
+          }
+          return "vendor";
+        },
+      },
+    },
   },
 });

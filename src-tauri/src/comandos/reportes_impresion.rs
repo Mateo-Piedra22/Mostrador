@@ -38,9 +38,9 @@ pub fn guardar_config_impresora(
     bd.con_conexion(|conn| escpos::guardar_config_impresora(conn, &cfg))
 }
 
-/// Imprime un ticket térmico de prueba usando la configuración activa y `perfil_comercio` real.
+/// Imprime un ticket térmico de prueba usando la configuración activa y `perfil_comercio` real fuera del hilo principal.
 #[tauri::command]
-pub fn imprimir_ticket_prueba(
+pub async fn imprimir_ticket_prueba(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<String, ErrorMostrador> {
@@ -86,12 +86,14 @@ pub fn imprimir_ticket_prueba(
         },
         &cfg,
     );
-    escpos::enviar_por_config(&cfg, &bytes)
+    tauri::async_runtime::spawn_blocking(move || escpos::enviar_por_config(&cfg, &bytes))
+        .await
+        .map_err(|e| ErrorMostrador::Io(format!("Error enviando ticket de prueba: {e}")))?
 }
 
-/// Enumera las impresoras reales instaladas en el sistema operativo.
+/// Enumera las impresoras reales instaladas en el sistema operativo fuera del hilo principal.
 #[tauri::command]
-pub fn listar_impresoras_sistema(
+pub async fn listar_impresoras_sistema(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<Vec<InfoImpresora>, ErrorMostrador> {
@@ -107,7 +109,9 @@ pub fn listar_impresoras_sistema(
         }
         Ok(())
     })?;
-    escpos::listar_impresoras_sistema()
+    tauri::async_runtime::spawn_blocking(escpos::listar_impresoras_sistema)
+        .await
+        .map_err(|e| ErrorMostrador::Io(format!("Error listando impresoras del sistema: {e}")))?
 }
 
 /// Construye el DTO estructurado completo de un comprobante de venta (RG 1415 `X` o fiscal real).
@@ -131,9 +135,9 @@ pub fn obtener_comprobante_venta(
     })
 }
 
-/// Imprime el ticket térmico ESC/POS de una venta (`X` RG 1415, fiscal real o Ticket de cambio sin precios).
+/// Imprime el ticket térmico ESC/POS de una venta fuera del hilo principal.
 #[tauri::command]
-pub fn imprimir_venta_ticket(
+pub async fn imprimir_venta_ticket(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     venta_id: i64,
@@ -165,12 +169,14 @@ pub fn imprimir_venta_ticket(
     }
     let datos = comprobante::datos_ticket_desde_comprobante(&cmp, es_cambio.unwrap_or(false));
     let bytes = escpos::generar_bytes_ticket(&datos, &cfg);
-    escpos::enviar_por_config(&cfg, &bytes)
+    tauri::async_runtime::spawn_blocking(move || escpos::enviar_por_config(&cfg, &bytes))
+        .await
+        .map_err(|e| ErrorMostrador::Io(format!("Error imprimiendo ticket: {e}")))?
 }
 
-/// Imprime el Reporte Z térmico correspondiente a un turno de caja.
+/// Imprime el Reporte Z térmico correspondiente a un turno de caja fuera del hilo principal.
 #[tauri::command]
-pub fn imprimir_reporte_z(
+pub async fn imprimir_reporte_z(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     turno_id: i64,
@@ -199,7 +205,9 @@ pub fn imprimir_reporte_z(
     })?;
     let datos = comprobante::datos_ticket_reporte_z(&perf.nombre_comercio, &perf.cuit, &turno);
     let bytes = escpos::generar_bytes_ticket(&datos, &cfg);
-    escpos::enviar_por_config(&cfg, &bytes)
+    tauri::async_runtime::spawn_blocking(move || escpos::enviar_por_config(&cfg, &bytes))
+        .await
+        .map_err(|e| ErrorMostrador::Io(format!("Error imprimiendo Reporte Z: {e}")))?
 }
 
 /// Exporta reportes operativos en CSV UTF-8 con BOM y `;` (neutralizando formula injection).
@@ -229,44 +237,32 @@ pub fn exportar_csv_reporte(
     })
 }
 
-/// Envía el pulso de apertura al cajón de dinero conectado a la impresora térmica.
+/// Envía el pulso de apertura al cajón de dinero conectado a la impresora térmica fuera del hilo principal.
 #[tauri::command]
-pub fn abrir_cajon_dinero(
+pub async fn abrir_cajon_dinero(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<String, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "cash.movement"))?;
     let cfg = bd.con_conexion(|conn| escpos::obtener_config_impresora(conn))?;
-    let bytes = escpos::comando_abrir_cajon();
-    match cfg.tipo_conexion.as_str() {
-        "tcp" => {
-            escpos::enviar_tcp_9100(&cfg.host_tcp, cfg.puerto_tcp, &bytes)?;
-            Ok("Pulso de apertura enviado por TCP.".to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = escpos::comando_abrir_cajon();
+        match cfg.tipo_conexion.as_str() {
+            "tcp" => {
+                escpos::enviar_tcp_9100(&cfg.host_tcp, cfg.puerto_tcp, &bytes)?;
+                Ok("Pulso de apertura enviado por TCP.".to_string())
+            }
+            "spooler" => {
+                escpos::enviar_spooler_windows(&cfg.nombre_spooler, &bytes)?;
+                Ok("Pulso de apertura enviado al spooler.".to_string())
+            }
+            _ => Err(ErrorMostrador::Validacion(
+                "Configurá una impresora TCP o Spooler para abrir el cajón de dinero.".to_string(),
+            )),
         }
-        "spooler" => {
-            escpos::enviar_spooler_windows(&cfg.nombre_spooler, &bytes)?;
-            Ok("Pulso de apertura enviado al spooler.".to_string())
-        }
-        _ => Err(ErrorMostrador::Validacion(
-            "Configurá una impresora TCP o Spooler para abrir el cajón de dinero.".to_string(),
-        )),
-    }
-}
-
-/// Genera un código de barras vectorial SVG (EAN-13 o Code 128B).
-#[tauri::command]
-pub fn generar_etiqueta_svg(
-    bd: State<'_, BaseDatos>,
-    token: Option<String>,
-    formato: String,
-    codigo: String,
-) -> Result<String, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "prints.manage"))?;
-    if formato.eq_ignore_ascii_case("ean13") {
-        etiquetas::generar_svg_ean13(&codigo)
-    } else {
-        etiquetas::generar_svg_code128(&codigo)
-    }
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error abriendo cajón de dinero: {e}")))?
 }
 
 /// Genera la geometría estructurada (JSON) de un código EAN-13 o Code 128B para renderizado JSX sin XSS (`BE-30`).
@@ -318,15 +314,21 @@ pub fn guardar_config_respaldo(
     bd.con_conexion(|conn| respaldos::guardar_config_respaldo(conn, &cfg))
 }
 
-/// Crea un respaldo SQLite comprimido `.sqlite.gz` aplicando retención (`BE-33`).
+/// Crea un respaldo SQLite comprimido `.sqlite.gz` aplicando retención (`BE-33`) sin retener
+/// el `Mutex<Connection>` ni bloquear el hilo principal (`P1-14`, `N-P1-22`).
 #[tauri::command]
-pub fn crear_respaldo_comprimido(
+pub async fn crear_respaldo_comprimido(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<ArchivoRespaldo, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "backup.manage"))?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| respaldos::crear_respaldo_comprimido(conn, &dir))
+    tauri::async_runtime::spawn_blocking(move || {
+        respaldos::crear_respaldo_comprimido_sin_lock(&bd_clon, &dir)
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error creando respaldo comprimido: {e}")))?
 }
 
 /// Devuelve alertas operativas reales del negocio (turno abierto de día anterior, stock, lotes, respaldos, ARCA).
@@ -350,6 +352,66 @@ pub fn obtener_alertas_operativas(
     })
 }
 
+/// Exige sesión válida y permiso operativo para gestionar alertas (`pos.sell`, `cash.open` o `reports.view`).
+fn exigir_permiso_alertas(
+    conn: &rusqlite::Connection,
+    token: Option<&str>,
+) -> Result<seguridad::ContextoSesion, ErrorMostrador> {
+    let actor = seguridad::resolver_sesion(conn, token)?;
+    if actor.seguridad_activa
+        && !actor.tiene_permiso("pos.sell")
+        && !actor.tiene_permiso("cash.open")
+        && !actor.tiene_permiso("reports.view")
+    {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "No tenés permiso para gestionar alertas operativas.".to_string(),
+        ));
+    }
+    Ok(actor)
+}
+
+/// Descarta (indefinidamente o por `horas_snooze`) una alerta operativa y registra auditoría.
+#[tauri::command]
+pub fn descartar_alerta(
+    token: Option<String>,
+    id: String,
+    clave_entidad: Option<String>,
+    horas_snooze: Option<i64>,
+    motivo: Option<String>,
+    bd: State<'_, BaseDatos>,
+) -> Result<(), ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = exigir_permiso_alertas(conn, token.as_deref())?;
+        operacion::descartar_alerta(
+            conn,
+            &actor,
+            &id,
+            clave_entidad.as_deref(),
+            horas_snooze,
+            motivo.as_deref(),
+        )
+    })
+}
+
+/// Restaura una alerta descartada puntual (`id` + `clave_entidad`) o todas las permitidas al rol.
+#[tauri::command]
+pub fn restaurar_alertas_descartadas(
+    token: Option<String>,
+    id: Option<String>,
+    clave_entidad: Option<String>,
+    bd: State<'_, BaseDatos>,
+) -> Result<usize, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = exigir_permiso_alertas(conn, token.as_deref())?;
+        operacion::restaurar_alertas_descartadas(
+            conn,
+            &actor,
+            id.as_deref(),
+            clave_entidad.as_deref(),
+        )
+    })
+}
+
 /// Búsqueda rápida unificada para la paleta de comandos `Ctrl+K` (filtrada estrictamente por RBAC).
 #[tauri::command]
 pub fn buscar_rapido_global(
@@ -364,16 +426,21 @@ pub fn buscar_rapido_global(
     })
 }
 
-/// Exporta diagnóstico técnico limpio en JSON sin secretos, claves privadas, tokens ni hashes de PIN (`config.manage`).
+/// Exporta diagnóstico técnico limpio en JSON sin secretos ni hashes fuera del hilo principal (`config.manage`).
 #[tauri::command]
-pub fn exportar_diagnostico_soporte(
+pub async fn exportar_diagnostico_soporte(
     app: AppHandle,
     bd: State<'_, BaseDatos>,
     token: Option<String>,
 ) -> Result<ArchivoDiagnosticoExportado, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "config.manage"))?;
     let version = app.package_info().version.to_string();
-    operacion::exportar_diagnostico_soporte(&bd, &version)
+    let bd_clon = bd.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        operacion::exportar_diagnostico_soporte(&bd_clon, &version)
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error exportando diagnóstico: {e}")))?
 }
 
 /// Lista los respaldos guardados en disco (`BE-33`).
@@ -386,15 +453,26 @@ pub fn listar_respaldos(
     respaldos::listar_respaldos(bd.dir_datos())
 }
 
-/// Restaura atómicamente un respaldo verificando `PRAGMA integrity_check` y revocando sesiones (`BE-15`).
+/// Restaura atómicamente un respaldo fuera del hilo principal, invalida caché de integridad,
+/// detiene el escáner móvil y revoca sesiones (`BE-15`, `N-P1-23`).
 #[tauri::command]
-pub fn restaurar_respaldo(
+pub async fn restaurar_respaldo(
     bd: State<'_, BaseDatos>,
+    gestor_escaner: State<'_, crate::escaner::servidor::GestorEscanerMovil>,
     token: Option<String>,
     nombre_archivo: String,
 ) -> Result<ResultadoRestauracion, ErrorMostrador> {
     let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "backup.manage"))?;
-    let resultado = bd.restaurar_respaldo(&nombre_archivo)?;
+    let bd_clon = bd.inner().clone();
+    let nombre_clon = nombre_archivo.clone();
+    let resultado =
+        tauri::async_runtime::spawn_blocking(move || bd_clon.restaurar_respaldo(&nombre_clon))
+            .await
+            .map_err(|e| ErrorMostrador::Io(format!("Error restaurando respaldo: {e}")))??;
+    gestor_escaner.detener_con_motivo(
+        "respaldo_restaurado",
+        "Se restauró un respaldo y se detuvo el escáner móvil.",
+    );
     if let Err(err) = bd.con_conexion(|conn| {
         seguridad::registrar_auditoria(
             conn,

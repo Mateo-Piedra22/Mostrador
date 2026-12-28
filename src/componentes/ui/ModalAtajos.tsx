@@ -1,22 +1,22 @@
 /**
- * Guía rápida de atajos de teclado (`?`) del mostrador.
+ * Guía rápida de atajos de teclado (`?`) del mostrador, alimentada por `src/lib/atajos.ts`.
  */
 
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
+import { ATAJOS, type GrupoAtajo } from "../../lib/atajos";
+import { useModalAccesible } from "./useModalAccesible";
 
-const ATAJOS: Array<[string, string]> = [
-  ["Ctrl + K", "Abrir búsqueda rápida y navegación"],
-  ["Ctrl + L", "Bloquear pantalla"],
-  ["?", "Abrir esta guía de atajos"],
-  ["F2", "Enfocar buscador de productos en Vender"],
-  ["F4", "Seleccionar cliente en Vender"],
-  ["F6", "Dejar ticket en espera"],
-  ["F8", "Aplicar descuento en Vender"],
-  ["F9", "Guardar como presupuesto"],
-  ["F10", "Reimprimir último comprobante"],
-  ["F12", "Cobrar venta actual"],
-];
+const GRUPOS: readonly GrupoAtajo[] = ["Globales", "Vender"];
+
+const FILA = {
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  gap: 12,
+  padding: "5px 0",
+  borderBottom: "1px solid var(--line)",
+} as const;
 
 export function ModalAtajos({
   abierto,
@@ -33,6 +33,20 @@ export function ModalAtajos({
     if (abierto && !dlg.open) dlg.showModal();
     if (!abierto && dlg.open) dlg.close();
   }, [abierto]);
+
+  useEffect(() => {
+    const dlg = ref.current;
+    return () => {
+      if (dlg?.open) dlg.close();
+    };
+  }, []);
+
+  useModalAccesible({
+    abierto,
+    contenedor: ref,
+    focoInicial: ".modal-foot button",
+    alEscape: onCerrar,
+  });
 
   return (
     <dialog
@@ -54,21 +68,16 @@ export function ModalAtajos({
         </button>
       </div>
       <div className="modal-body">
-        <div className="form-stack" style={{ gap: 6 }}>
-          {ATAJOS.map(([tecla, desc]) => (
-            <div
-              key={tecla}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 12,
-                padding: "5px 0",
-                borderBottom: "1px solid var(--line)",
-              }}
-            >
-              <span>{desc}</span>
-              <kbd>{tecla}</kbd>
+        <div className="form-stack" style={{ gap: 10 }}>
+          {GRUPOS.map((grupo) => (
+            <div key={grupo} className="form-stack" style={{ gap: 6 }}>
+              <div className="sb-grupo-titulo">{grupo}</div>
+              {ATAJOS.filter((a) => a.grupo === grupo).map((atajo) => (
+                <div key={atajo.clave} style={FILA}>
+                  <span>{atajo.descripcion}</span>
+                  <kbd>{atajo.clave}</kbd>
+                </div>
+              ))}
             </div>
           ))}
         </div>

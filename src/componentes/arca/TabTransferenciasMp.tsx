@@ -4,6 +4,7 @@
 
 import type { FormEvent } from "react";
 import { Trash2 } from "lucide-react";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "../ui/CodigoQr";
 import { MoneyInput } from "../ui/MoneyInput";
@@ -41,9 +42,7 @@ export function TabTransferenciasQr({
       <section className="card form-stack">
         <h2>QR de Transferencias 3.0</h2>
         {errorTransferencia && (
-          <div className="alerta err" role="alert">
-            <span>{errorTransferencia}</span>
-          </div>
+          <AvisoEnLinea tono="err">{errorTransferencia}</AvisoEnLinea>
         )}
         <form className="form-stack" onSubmit={onGuardar}>
           <Switch
@@ -198,7 +197,7 @@ export function TabMercadoPago({
 
       <form className="form-stack" onSubmit={onGuardarToken}>
         <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-          <div className="campo" style={{ flex: 1, minWidth: 240 }}>
+          <div className="campo" style={{ flex: "1 1 100%", minWidth: 0 }}>
             <label htmlFor="mp-token">Token de acceso</label>
             <input
               id="mp-token"

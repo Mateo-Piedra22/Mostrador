@@ -472,13 +472,14 @@ pub fn obtener_turno_activo(
     Ok(Some(armar_turno(conn, actor, tid)?))
 }
 
-/// Abre un nuevo turno de caja verificando que no exista otro abierto.
+/// Abre un nuevo turno de caja verificando que no exista otro abierto (atómico en transacción).
 pub fn abrir_turno(
-    conn: &Connection,
+    conn: &mut Connection,
     actor: &ContextoSesion,
     entrada: &EntradaAbrirTurno,
 ) -> Result<TurnoCaja, ErrorMostrador> {
-    if obtener_turno_activo_id(conn)?.is_some() {
+    let tx = conn.transaction()?;
+    if obtener_turno_activo_id(&tx)?.is_some() {
         return Err(ErrorMostrador::Validacion(
             "Ya existe un turno de caja abierto.".to_string(),
         ));
@@ -488,11 +489,11 @@ pub fn abrir_turno(
             "El fondo inicial no puede ser negativo.".to_string(),
         ));
     }
-    let caja_id: i64 = conn.query_row("SELECT id FROM cajas ORDER BY id ASC LIMIT 1", [], |r| {
+    let caja_id: i64 = tx.query_row("SELECT id FROM cajas ORDER BY id ASC LIMIT 1", [], |r| {
         r.get(0)
     })?;
     let ahora = ahora_local_iso();
-    conn.execute(
+    tx.execute(
         "INSERT INTO turnos_caja
             (caja_id, usuario_id, abierto_en, fondo_inicial_centavos, nota_apertura, abierto)
          VALUES (?1, ?2, ?3, ?4, ?5, 1)",
@@ -504,9 +505,9 @@ pub fn abrir_turno(
             entrada.nota.trim()
         ],
     )?;
-    let tid = conn.last_insert_rowid();
+    let tid = tx.last_insert_rowid();
     seguridad::registrar_auditoria(
-        conn,
+        &tx,
         Some(actor),
         "caja_abrir",
         "turno_caja",
@@ -516,16 +517,18 @@ pub fn abrir_turno(
             entrada.fondo_inicial_centavos
         ),
     )?;
+    tx.commit()?;
     armar_turno(conn, actor, tid)
 }
 
-/// Registra un movimiento manual (`ingreso`, `egreso` o `retiro`) en el turno activo.
+/// Registra un movimiento manual (`ingreso`, `egreso` o `retiro`) en el turno activo (atómico).
 pub fn registrar_movimiento_caja(
-    conn: &Connection,
+    conn: &mut Connection,
     actor: &ContextoSesion,
     entrada: &EntradaMovimientoCaja,
 ) -> Result<TurnoCaja, ErrorMostrador> {
-    let tid = obtener_turno_activo_id(conn)?.ok_or_else(|| {
+    let tx = conn.transaction()?;
+    let tid = obtener_turno_activo_id(&tx)?.ok_or_else(|| {
         ErrorMostrador::Validacion(
             "Abrí un turno de caja antes de registrar movimientos.".to_string(),
         )
@@ -545,14 +548,14 @@ pub fn registrar_movimiento_caja(
         ));
     }
 
-    conn.execute(
+    tx.execute(
         "INSERT INTO movimientos_caja (turno_id, fecha, tipo, concepto, monto_centavos, referencia_tipo, anulado)
          VALUES (?1, ?2, ?3, ?4, ?5, 'manual', 0)",
         params![tid, ahora_local_iso(), tipo, concepto, entrada.monto_centavos],
     )?;
-    let mid = conn.last_insert_rowid();
+    let mid = tx.last_insert_rowid();
     seguridad::registrar_auditoria(
-        conn,
+        &tx,
         Some(actor),
         "caja_movimiento",
         "movimiento_caja",
@@ -562,16 +565,18 @@ pub fn registrar_movimiento_caja(
             entrada.monto_centavos
         ),
     )?;
+    tx.commit()?;
     armar_turno(conn, actor, tid)
 }
 
-/// Anula un movimiento manual de un turno todavía abierto.
+/// Anula un movimiento manual de un turno todavía abierto (atómico en transacción).
 pub fn anular_movimiento_caja(
-    conn: &Connection,
+    conn: &mut Connection,
     actor: &ContextoSesion,
     movimiento_id: i64,
 ) -> Result<TurnoCaja, ErrorMostrador> {
-    let fila: Option<(i64, String, String, i64, i64, i64)> = conn
+    let tx = conn.transaction()?;
+    let fila: Option<(i64, String, String, i64, i64, i64)> = tx
         .query_row(
             "SELECT m.turno_id, m.tipo, m.concepto, m.monto_centavos, m.anulado, t.abierto
              FROM movimientos_caja m
@@ -610,31 +615,33 @@ pub fn anular_movimiento_caja(
             "Solo se pueden anular movimientos manuales.".to_string(),
         ));
     }
-    conn.execute(
+    tx.execute(
         "UPDATE movimientos_caja SET anulado = 1 WHERE id = ?1",
         [movimiento_id],
     )?;
     seguridad::registrar_auditoria(
-        conn,
+        &tx,
         Some(actor),
         "caja_movimiento_anular",
         "movimiento_caja",
         Some(movimiento_id),
         &format!("Anulado movimiento {tipo} '{concepto}' ({monto} centavos)"),
     )?;
+    tx.commit()?;
     armar_turno(conn, actor, tid)
 }
 
 /// Cierra el turno activo, calcula el contado desde billetes (si se enviaron) y congela el Reporte Z.
 pub fn cerrar_turno(
-    conn: &Connection,
+    conn: &mut Connection,
     actor: &ContextoSesion,
     entrada: &EntradaCerrarTurno,
 ) -> Result<TurnoCaja, ErrorMostrador> {
-    let tid = obtener_turno_activo_id(conn)?.ok_or_else(|| {
+    let tx = conn.transaction()?;
+    let tid = obtener_turno_activo_id(&tx)?.ok_or_else(|| {
         ErrorMostrador::Validacion("No hay ningún turno abierto para cerrar.".to_string())
     })?;
-    let fondo_inicial: i64 = conn.query_row(
+    let fondo_inicial: i64 = tx.query_row(
         "SELECT fondo_inicial_centavos FROM turnos_caja WHERE id = ?1",
         [tid],
         |r| r.get(0),
@@ -649,7 +656,7 @@ pub fn cerrar_turno(
                     "Conteo de billetes inválido.".to_string(),
                 ));
             }
-            let valida: i64 = conn.query_row(
+            let valida: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM denominaciones_efectivo WHERE valor_centavos = ?1 AND activa = 1",
                 [d.valor_centavos],
                 |r| r.get(0),
@@ -681,11 +688,11 @@ pub fn cerrar_turno(
         (c, "{}".to_string())
     };
 
-    let (totales, esperado) = calcular_totales_turno(conn, tid, fondo_inicial, true)?;
+    let (totales, esperado) = calcular_totales_turno(&tx, tid, fondo_inicial, true)?;
     let diferencia = contado.saturating_sub(esperado);
     let snapshot_json = serde_json::to_string(&totales)?;
 
-    conn.execute(
+    tx.execute(
         "UPDATE turnos_caja SET
             cerrado_en = ?1,
             esperado_centavos = ?2,
@@ -709,13 +716,14 @@ pub fn cerrar_turno(
     )?;
 
     seguridad::registrar_auditoria(
-        conn,
+        &tx,
         Some(actor),
         "caja_cerrar",
         "turno_caja",
         Some(tid),
         &format!("Turno #{tid} cerrado. Esperado={esperado}, Contado={contado}, Dif={diferencia}"),
     )?;
+    tx.commit()?;
     armar_turno(conn, actor, tid)
 }
 

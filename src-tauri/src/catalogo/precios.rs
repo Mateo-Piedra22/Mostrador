@@ -90,10 +90,12 @@ pub fn calcular_nuevo_valor(actual: i64, porcentaje_bps: i64, redondeo_multiplo:
     if factor <= 0 {
         return 0;
     }
-    let crudo = (base * factor + 5_000) / 10_000;
+    let crudo = crate::core::dinero::div_redondear_half_up_i128(base * factor, 10_000).unwrap_or(0);
     let redondeado = if redondeo_multiplo > 1 {
         let m = i128::from(redondeo_multiplo);
-        ((crudo + m / 2) / m) * m
+        crate::core::dinero::div_redondear_half_up_i128(crudo, m)
+            .unwrap_or(0)
+            .saturating_mul(m)
     } else {
         crudo
     };

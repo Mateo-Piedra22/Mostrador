@@ -5,6 +5,7 @@ import {
   type DatosComprobante,
 } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "./ui/CodigoQr";
 import { DateRangePicker } from "./ui/DateRangePicker";
@@ -14,6 +15,7 @@ import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { Select } from "./ui/Select";
 import { TablaDatos } from "./ui/TablaDatos";
+import { useModalAccesible } from "./ui/useModalAccesible";
 import { listarColaArca, reintentarItemArca, type ItemColaArca } from "../lib/arca";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
@@ -26,6 +28,15 @@ import {
 import { useConfigEscanerHid } from "../lib/escaner_movil";
 import { comprobanteDtoADatos, ventaAComprobante } from "../lib/impresion_helpers";
 import { enEntornoTauri, extraerMensajeError } from "../lib/ipc";
+import {
+  consumirFiltroPendiente,
+  consumirSeleccionEntidad,
+  emitirDatosActualizados,
+  EVENTO_APLICAR_FILTRO,
+  EVENTO_SELECCIONAR_ENTIDAD,
+  type FiltroPendiente,
+  type SeleccionEntidadPendiente,
+} from "../lib/navegacion";
 import { imprimirVentaTicket, obtenerComprobanteVenta } from "../lib/reportes_impresion";
 import {
   anularVenta,
@@ -65,6 +76,8 @@ export function PanelVentas() {
   const [motivoDev, setMotivoDev] = useState("");
   const [ventaAAnular, setVentaAAnular] = useState<VentaDetalle | null>(null);
   const [anulando, setAnulando] = useState(false);
+  const [devolviendo, setDevolviendo] = useState(false);
+  const [reintentandoId, setReintentandoId] = useState<number | null>(null);
   const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
   const [colaArca, setColaArca] = useState<ItemColaArca[]>([]);
   const [qrVenta, setQrVenta] = useState<{ payload: string; geo: GeometriaQr } | null>(null);
@@ -81,6 +94,17 @@ export function PanelVentas() {
       dlg.close();
     }
   }, [qrVenta]);
+
+  useModalAccesible({
+    abierto: qrVenta !== null,
+    contenedor: qrDlgRef,
+    alEscape: () => setQrVenta(null),
+  });
+
+  // Si se cierra el drawer de detalle (p. ej. con Escape), se cierra también el QR asociado.
+  useEffect(() => {
+    if (detalle === null) setQrVenta(null);
+  }, [detalle]);
 
   const cargar = useCallback(async () => {
     try {
@@ -156,7 +180,7 @@ export function PanelVentas() {
     return arr;
   }, [filtroDesde, filtroEstado, filtroHasta, filtroMedio]);
 
-  async function abrirDetalle(id: number) {
+  const abrirDetalle = useCallback(async (id: number) => {
     try {
       const det = await obtenerVentaDetalle(id);
       setDetalle(det);
@@ -168,7 +192,36 @@ export function PanelVentas() {
         texto: extraerMensajeError(err, "No se pudo cargar el detalle de la venta."),
       });
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    const pendiente = consumirSeleccionEntidad("venta");
+    if (pendiente) {
+      void abrirDetalle(pendiente.id);
+    }
+    const filtroPend = consumirFiltroPendiente("ventas");
+    if (filtroPend) {
+      setFiltroQ(filtroPend.termino);
+    }
+    const onSeleccion = (ev: Event) => {
+      const det = (ev as CustomEvent<SeleccionEntidadPendiente>).detail;
+      if (det?.tipo === "venta") {
+        void abrirDetalle(det.id);
+      }
+    };
+    const onFiltro = (ev: Event) => {
+      const det = (ev as CustomEvent<FiltroPendiente>).detail;
+      if (det?.vista === "ventas") {
+        setFiltroQ(det.termino);
+      }
+    };
+    window.addEventListener(EVENTO_SELECCIONAR_ENTIDAD, onSeleccion);
+    window.addEventListener(EVENTO_APLICAR_FILTRO, onFiltro);
+    return () => {
+      window.removeEventListener(EVENTO_SELECCIONAR_ENTIDAD, onSeleccion);
+      window.removeEventListener(EVENTO_APLICAR_FILTRO, onFiltro);
+    };
+  }, [abrirDetalle]);
 
   useEscanerHidGlobal(
     (codigo) => {
@@ -205,12 +258,13 @@ export function PanelVentas() {
   }
 
   async function confirmarAnulacion(motivo: string) {
-    if (!ventaAAnular) return;
+    if (!ventaAAnular || anulando) return;
     setAnulando(true);
     try {
       const res = await anularVenta(ventaAAnular.id, motivo || "Anulada desde panel de ventas");
       setDetalle(res);
       setVentaAAnular(null);
+      emitirDatosActualizados();
       await cargar();
       setAviso({ tipo: "ok", texto: `Venta #${res.id} anulada y stock restaurado.` });
     } catch (err) {
@@ -224,7 +278,7 @@ export function PanelVentas() {
   }
 
   async function manejarDevolucion() {
-    if (!detalle) return;
+    if (!detalle || devolviendo) return;
     const items = detalle.items
       .filter((it) => seleccion[it.id] && it.cantidad_milli > it.devuelto_milli)
       .map((it) => ({
@@ -235,6 +289,7 @@ export function PanelVentas() {
       setAviso({ tipo: "err", texto: "Seleccioná al menos un producto para devolver." });
       return;
     }
+    setDevolviendo(true);
     try {
       const dev = await registrarDevolucion({
         venta_id: detalle.id,
@@ -243,6 +298,7 @@ export function PanelVentas() {
         repone_stock: reponeStock,
         motivo: motivoDev,
       });
+      emitirDatosActualizados();
       await abrirDetalle(detalle.id);
       await cargar();
       setAviso({
@@ -254,6 +310,8 @@ export function PanelVentas() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo registrar la devolución."),
       });
+    } finally {
+      setDevolviendo(false);
     }
   }
 
@@ -265,11 +323,12 @@ export function PanelVentas() {
       </div>
 
       {!detalle && aviso && (
-        <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-          <span>{aviso.texto}</span>
-        </div>
+        <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
+          {aviso.texto}
+        </AvisoEnLinea>
       )}
 
+      <div className="panel-dos-columnas solo-wide">
       <section className="card form-stack" aria-labelledby="titulo-filtros-ventas">
         <h2 id="titulo-filtros-ventas" className="sr-only">
           Filtros de ventas
@@ -319,7 +378,7 @@ export function PanelVentas() {
               ...medios.map((m) => ({ valor: m.nombre, etiqueta: m.nombre })),
             ]}
           />
-          <div style={{ gridColumn: "span 2", minWidth: 0 }}>
+          <div style={{ gridColumn: "1 / -1", minWidth: 0 }}>
             <DateRangePicker
               desde={filtroDesde}
               hasta={filtroHasta}
@@ -379,6 +438,44 @@ export function PanelVentas() {
         />
       </section>
 
+      <section className="card form-stack" aria-labelledby="titulo-devoluciones">
+        <div className="card-head">
+          <h2 id="titulo-devoluciones">Devoluciones recientes ({devoluciones.length})</h2>
+        </div>
+        <TablaDatos
+          ariaLabel="Tabla de devoluciones"
+          filas={devoluciones}
+          obtenerClave={(d) => d.id}
+          vacio="Sin devoluciones registradas."
+          columnas={[
+            { clave: "id", titulo: "#", render: (d) => <span className="mono nowrap">#{d.id}</span> },
+            {
+              clave: "venta",
+              titulo: "Venta",
+              render: (d) => <span className="mono nowrap">#{d.venta_id}</span>,
+            },
+            { clave: "fecha", titulo: "Fecha", render: (d) => <span className="mono nowrap">{d.fecha}</span> },
+            { clave: "medio", titulo: "Medio", render: (d) => d.medio_pago_nombre },
+            {
+              clave: "cant",
+              titulo: "Cant.",
+              alineacion: "right",
+              render: (d) => <span className="mono nowrap">{formatearMilesimasEs(d.total_milli)}</span>,
+            },
+            {
+              clave: "reembolso",
+              titulo: "Reembolso",
+              alineacion: "right",
+              render: (d) => (
+                <span className="mono nowrap">{formatearCentavosEs(d.reembolso_centavos)}</span>
+              ),
+            },
+            { clave: "motivo", titulo: "Motivo", render: (d) => d.motivo },
+          ]}
+        />
+      </section>
+      </div>
+
       <Drawer
         abierto={detalle !== null}
         lado="derecha"
@@ -393,9 +490,9 @@ export function PanelVentas() {
             aria-label={`Detalle de venta #${detalle.id}`}
           >
             {aviso && (
-              <div className={`alerta ${aviso.tipo}`} role={aviso.tipo === "err" ? "alert" : "status"}>
-                <span>{aviso.texto}</span>
-              </div>
+              <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
+                {aviso.texto}
+              </AvisoEnLinea>
             )}
             <div className="acciones-fila">
               <button
@@ -445,9 +542,13 @@ export function PanelVentas() {
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={() =>
+                          disabled={reintentandoId === itemFiscal.id}
+                          onClick={() => {
+                            if (reintentandoId !== null) return;
+                            setReintentandoId(itemFiscal.id);
                             void reintentarItemArca(itemFiscal.id)
                               .then(() => {
+                                emitirDatosActualizados();
                                 setAviso({ tipo: "ok", texto: "Comprobante fiscal reenviado." });
                                 return cargar();
                               })
@@ -457,9 +558,10 @@ export function PanelVentas() {
                                   texto: extraerMensajeError(err, "No se pudo reintentar la emisión."),
                                 }),
                               )
-                          }
+                              .finally(() => setReintentandoId(null));
+                          }}
                         >
-                          Reintentar
+                          {reintentandoId === itemFiscal.id ? "Reenviando…" : "Reintentar"}
                         </button>
                       )}
                       {itemFiscal.qr_geometria && (
@@ -630,53 +732,17 @@ export function PanelVentas() {
                 <button
                   type="button"
                   className="btn btn-primario btn-sm"
+                  disabled={devolviendo}
                   onClick={() => void manejarDevolucion()}
                 >
                   <RotateCcw size={14} aria-hidden="true" />
-                  <span>Registrar devolución</span>
+                  <span>{devolviendo ? "Registrando…" : "Registrar devolución"}</span>
                 </button>
               </div>
             )}
           </div>
         )}
       </Drawer>
-
-      <section className="card" aria-labelledby="titulo-devoluciones">
-        <div className="card-head">
-          <h2 id="titulo-devoluciones">Devoluciones recientes ({devoluciones.length})</h2>
-        </div>
-        <TablaDatos
-          ariaLabel="Tabla de devoluciones"
-          filas={devoluciones}
-          obtenerClave={(d) => d.id}
-          vacio="Sin devoluciones registradas."
-          columnas={[
-            { clave: "id", titulo: "#", render: (d) => <span className="mono nowrap">#{d.id}</span> },
-            {
-              clave: "venta",
-              titulo: "Venta",
-              render: (d) => <span className="mono nowrap">#{d.venta_id}</span>,
-            },
-            { clave: "fecha", titulo: "Fecha", render: (d) => <span className="mono nowrap">{d.fecha}</span> },
-            { clave: "medio", titulo: "Medio", render: (d) => d.medio_pago_nombre },
-            {
-              clave: "cant",
-              titulo: "Cant.",
-              alineacion: "right",
-              render: (d) => <span className="mono nowrap">{formatearMilesimasEs(d.total_milli)}</span>,
-            },
-            {
-              clave: "reembolso",
-              titulo: "Reembolso",
-              alineacion: "right",
-              render: (d) => (
-                <span className="mono nowrap">{formatearCentavosEs(d.reembolso_centavos)}</span>
-              ),
-            },
-            { clave: "motivo", titulo: "Motivo", render: (d) => d.motivo },
-          ]}
-        />
-      </section>
 
       <ModalComprobante
         abierto={comprobante !== null}

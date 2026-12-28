@@ -4,14 +4,15 @@
  * stock mínimo, stock objetivo, controla stock, es combo y componentes del combo).
  */
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { Plus, Save, Sparkles, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { Combobox, type OpcionCombobox } from "../ui/Combobox";
 import { Drawer } from "../ui/Drawer";
 import { Switch } from "../ui/Switch";
 import { Tabs } from "../ui/Tabs";
 import { MiniaturaProducto, SelectorImagenProducto } from "./SelectorImagenProducto";
+import { notificar } from "../../lib/avisos";
 import {
   ajustarStock,
   eliminarImagenProducto,
@@ -44,6 +45,7 @@ import {
   parsearMilesimasConSigno,
 } from "../../lib/dinero";
 import { extraerMensajeError } from "../../lib/ipc";
+import { emitirDatosActualizados } from "../../lib/navegacion";
 
 type TabDrawerProducto = "general" | "precios" | "variantes" | "lotes" | "imagen";
 
@@ -74,6 +76,9 @@ function idDesdeTexto(valor: string): number | null {
   return n && n > 0 ? n : null;
 }
 
+const ESTILO_CAMPO_DRAWER: CSSProperties = { minWidth: 0, flex: "1 1 100%" };
+const ESTILO_BOTON_FILA: CSSProperties = { gridColumn: "1 / -1" };
+
 export function DrawerProducto({
   abierto,
   editId,
@@ -93,7 +98,9 @@ export function DrawerProducto({
   combosActivos,
   thumbs,
   onActualizarThumb,
+  onQuitarImagenPendiente,
   onGuardado,
+  onAvisoError,
   onCerrar,
 }: {
   abierto: boolean;
@@ -114,7 +121,9 @@ export function DrawerProducto({
   combosActivos: boolean;
   thumbs: Record<string, string>;
   onActualizarThumb: (hash: string, url: string) => void;
+  onQuitarImagenPendiente?: (() => void) | undefined;
   onGuardado: (mensajeOk: string) => Promise<void>;
+  onAvisoError?: ((mensajeErr: string) => void) | undefined;
   onCerrar: () => void;
 }) {
   const [tab, setTab] = useState<TabDrawerProducto>("general");
@@ -364,7 +373,12 @@ export function DrawerProducto({
       setStockInicial(formatearMilesimasEs(nuevo));
       setAjusteDelta("0");
       setAjusteMotivo("");
-      toast.success(`Stock ajustado. Nuevo saldo: ${formatearMilesimasEs(nuevo)}.`);
+      notificar({
+        id: "producto-ajuste-ok",
+        tono: "exito",
+        texto: `Stock ajustado. Nuevo saldo: ${formatearMilesimasEs(nuevo)}.`,
+      });
+      emitirDatosActualizados();
       await onGuardado(`Stock actualizado a ${formatearMilesimasEs(nuevo)}.`);
     } catch (err) {
       setErrorForm(extraerMensajeError(err, "No se pudo ajustar el stock."));
@@ -454,11 +468,25 @@ export function DrawerProducto({
         combo_componentes: esCombo ? comboComponentes : [],
       });
       if (imagenPendienteBase64 && guardado.producto.id > 0) {
-        await guardarImagenProducto(guardado.producto.id, imagenPendienteBase64, nombre.trim()).catch(
-          () => {},
-        );
+        try {
+          await guardarImagenProducto(guardado.producto.id, imagenPendienteBase64, nombre.trim());
+        } catch (errImg) {
+          const detalleImg = extraerMensajeError(
+            errImg,
+            "No se pudo guardar la foto capturada desde el móvil.",
+          );
+          onAvisoError?.(
+            `Producto guardado, pero falló la imagen: ${detalleImg}`,
+          );
+          notificar({
+            id: "producto-imagen-movil-err",
+            tono: "aviso",
+            texto: `Producto guardado, pero falló la imagen: ${detalleImg}`,
+          });
+        }
       }
       const msg = editId ? "Producto actualizado correctamente." : "Producto creado correctamente.";
+      emitirDatosActualizados();
       await onGuardado(msg);
       onCerrar();
     } catch (err) {
@@ -478,9 +506,9 @@ export function DrawerProducto({
     >
       <form className="form-stack" onSubmit={(e) => void manejarGuardar(e)} noValidate>
         {errorForm && (
-          <div className="alerta err" role="alert">
-            <span>{errorForm}</span>
-          </div>
+          <AvisoEnLinea tono="err" descartable onDescartar={() => setErrorForm(null)}>
+            {errorForm}
+          </AvisoEnLinea>
         )}
 
         <Tabs<TabDrawerProducto>
@@ -494,8 +522,7 @@ export function DrawerProducto({
             { id: "lotes", etiqueta: "Lotes y combos" },
             { id: "imagen", etiqueta: "Imagen" },
           ]}
-        />
-
+        >
         {tab === "general" && (
           <div className="form-stack">
             <div className="form-grid">
@@ -724,8 +751,8 @@ export function DrawerProducto({
             {editId !== null && (
               <div className="card form-stack">
                 <strong style={{ fontSize: "0.9rem" }}>Ajuste manual de stock (Kardex)</strong>
-                <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-                  <div className="campo" style={{ width: 130 }}>
+                <div className="drawer-grid-responsive">
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-ajuste-delta">Delta (+/-)</label>
                     <input
                       id="cat-ajuste-delta"
@@ -737,7 +764,7 @@ export function DrawerProducto({
                       onChange={(e) => setAjusteDelta(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={{ flex: 1, minWidth: 180 }}>
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-ajuste-motivo">Motivo del ajuste</label>
                     <input
                       id="cat-ajuste-motivo"
@@ -750,6 +777,7 @@ export function DrawerProducto({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    style={ESTILO_BOTON_FILA}
                     onClick={() => void manejarAjusteStock()}
                   >
                     Aplicar ajuste
@@ -764,8 +792,8 @@ export function DrawerProducto({
           <div className="form-stack">
             <div className="form-stack">
               <strong style={{ fontSize: "0.9rem" }}>Códigos de barras y bultos</strong>
-              <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-                <div className="campo" style={{ flex: 1, minWidth: 180 }}>
+              <div className="drawer-grid-responsive">
+                <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                   <label htmlFor="cat-cod-nuevo">Código de barras</label>
                   <input
                     id="cat-cod-nuevo"
@@ -776,7 +804,7 @@ export function DrawerProducto({
                     onChange={(e) => setNuevoCodigo(e.target.value)}
                   />
                 </div>
-                <div className="campo" style={{ width: 130 }}>
+                <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                   <label htmlFor="cat-cod-bulto">Unid. por bulto</label>
                   <input
                     id="cat-cod-bulto"
@@ -787,7 +815,12 @@ export function DrawerProducto({
                     onChange={(e) => setNuevoBulto(e.target.value)}
                   />
                 </div>
-                <button type="button" className="btn btn-sm" onClick={agregarCodigoLista}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={ESTILO_BOTON_FILA}
+                  onClick={agregarCodigoLista}
+                >
                   <Plus size={14} aria-hidden="true" />
                   <span>Agregar código</span>
                 </button>
@@ -819,8 +852,8 @@ export function DrawerProducto({
                 <strong style={{ fontSize: "0.9rem" }}>
                   Variantes (talles, colores o medidas)
                 </strong>
-                <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-                  <div className="campo" style={{ flex: 1, minWidth: 160 }}>
+                <div className="drawer-grid-responsive">
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-var-attr">Atributos</label>
                     <input
                       id="cat-var-attr"
@@ -830,7 +863,7 @@ export function DrawerProducto({
                       onChange={(e) => setNuevaVarAttr(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={{ width: 130 }}>
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-var-sku">SKU variante</label>
                     <input
                       id="cat-var-sku"
@@ -839,7 +872,7 @@ export function DrawerProducto({
                       onChange={(e) => setNuevaVarSku(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={{ width: 120 }}>
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-var-extra">Extra (+$)</label>
                     <input
                       id="cat-var-extra"
@@ -854,6 +887,7 @@ export function DrawerProducto({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    style={ESTILO_BOTON_FILA}
                     onClick={() => {
                       if (!nuevaVarAttr.trim()) return;
                       const extraC = parsearCentavosEs(nuevaVarExtra || "0") ?? 0;
@@ -938,7 +972,11 @@ export function DrawerProducto({
                                       : x,
                                   ),
                                 );
-                                toast.success("Foto de variante guardada.");
+                                notificar({
+                                  id: "variante-foto-ok",
+                                  tono: "exito",
+                                  texto: "Foto de variante guardada.",
+                                });
                               } catch (err) {
                                 setErrorForm(
                                   extraerMensajeError(
@@ -1000,26 +1038,28 @@ export function DrawerProducto({
               />
               {esCombo && (
                 <div className="form-stack">
-                  <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-                    <div className="campo" style={{ flex: 1, minWidth: 200 }}>
-                      <label htmlFor="cat-comp-busq">Buscar producto componente</label>
+                  <div className="drawer-grid-responsive">
+                    <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                      <label htmlFor="cat-comp-busq">Filtrar catálogo (servidor)</label>
                       <input
                         id="cat-comp-busq"
                         type="search"
-                        placeholder="Filtrar por SKU o nombre…"
+                        placeholder="SKU o nombre en catálogo completo…"
                         value={compBusq}
                         onChange={(e) => setCompBusq(e.target.value)}
                       />
                     </div>
-                    <Combobox
-                      id="cat-comp-sel"
-                      etiqueta="Componente"
-                      opciones={compOpciones}
-                      valor={compSelId}
-                      placeholder="Elegí un producto…"
-                      onChange={setCompSelId}
-                    />
-                    <div className="campo" style={{ width: 100 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <Combobox
+                        id="cat-comp-sel"
+                        etiqueta="Componente"
+                        opciones={compOpciones}
+                        valor={compSelId}
+                        placeholder="Elegí un producto…"
+                        onChange={setCompSelId}
+                      />
+                    </div>
+                    <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                       <label htmlFor="cat-comp-cant">Cantidad</label>
                       <input
                         id="cat-comp-cant"
@@ -1033,6 +1073,7 @@ export function DrawerProducto({
                     <button
                       type="button"
                       className="btn btn-sm"
+                      style={ESTILO_BOTON_FILA}
                       onClick={agregarComponenteCombo}
                     >
                       Agregar componente
@@ -1072,8 +1113,8 @@ export function DrawerProducto({
             {lotesActivos && (
               <div className="form-stack">
                 <strong style={{ fontSize: "0.9rem" }}>Lotes y vencimientos (FEFO)</strong>
-                <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-                  <div className="campo" style={{ flex: 1, minWidth: 140 }}>
+                <div className="drawer-grid-responsive">
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-lote-cod">Código de lote</label>
                     <input
                       id="cat-lote-cod"
@@ -1083,7 +1124,7 @@ export function DrawerProducto({
                       onChange={(e) => setNuevoLoteCod(e.target.value)}
                     />
                   </div>
-                  <div className="campo">
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-lote-vence">Vencimiento</label>
                     <input
                       id="cat-lote-vence"
@@ -1092,7 +1133,7 @@ export function DrawerProducto({
                       onChange={(e) => setNuevoLoteVence(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={{ width: 100 }}>
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-lote-cant">Cantidad</label>
                     <input
                       id="cat-lote-cant"
@@ -1106,6 +1147,7 @@ export function DrawerProducto({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    style={ESTILO_BOTON_FILA}
                     onClick={() => {
                       const cant = parsearMilesimas(nuevoLoteCant, false);
                       if (!nuevoLoteCod.trim() || !cant) return;
@@ -1149,8 +1191,8 @@ export function DrawerProducto({
             {seriesActivas && editId !== null && (
               <div className="form-stack">
                 <strong style={{ fontSize: "0.9rem" }}>Series y garantías</strong>
-                <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-                  <div className="campo" style={{ flex: 1, minWidth: 180 }}>
+                <div className="drawer-grid-responsive">
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-serie-num">N.º de serie / IMEI</label>
                     <input
                       id="cat-serie-num"
@@ -1159,7 +1201,7 @@ export function DrawerProducto({
                       onChange={(e) => setNuevaSerie(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={{ width: 120 }}>
+                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
                     <label htmlFor="cat-serie-dias">Garantía (días)</label>
                     <input
                       id="cat-serie-dias"
@@ -1173,6 +1215,7 @@ export function DrawerProducto({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    style={ESTILO_BOTON_FILA}
                     onClick={() => {
                       if (!nuevaSerie.trim()) return;
                       void guardarSerieProducto({
@@ -1183,7 +1226,11 @@ export function DrawerProducto({
                         .then((s) => {
                           setSeries((prev) => [s, ...prev]);
                           setNuevaSerie("");
-                          toast.success(`Serie ${s.serie} registrada.`);
+                          notificar({
+                            id: "producto-serie-ok",
+                            tono: "exito",
+                            texto: `Serie ${s.serie} registrada.`,
+                          });
                         })
                         .catch((err) =>
                           setErrorForm(extraerMensajeError(err, "No se pudo guardar la serie.")),
@@ -1221,7 +1268,11 @@ export function DrawerProducto({
                     const dataUrl = await obtenerImagenDataUrl(res.hash, "full");
                     setImgDataUrl(dataUrl);
                     setImgAlt(res.alt);
-                    toast.success("Imagen optimizada y guardada.");
+                    notificar({
+                      id: "producto-imagen-ok",
+                      tono: "exito",
+                      texto: "Imagen optimizada y guardada.",
+                    });
                     await onGuardado("Imagen actualizada.");
                   } catch (err) {
                     setErrorForm(extraerMensajeError(err, "No se pudo guardar la imagen."));
@@ -1235,7 +1286,11 @@ export function DrawerProducto({
                     await eliminarImagenProducto(editId);
                     setImgDataUrl(null);
                     setImgAlt("");
-                    toast.success("Imagen eliminada.");
+                    notificar({
+                      id: "producto-imagen-del-ok",
+                      tono: "exito",
+                      texto: "Imagen eliminada.",
+                    });
                     await onGuardado("Imagen eliminada.");
                   } catch (err) {
                     setErrorForm(extraerMensajeError(err, "No se pudo quitar la imagen."));
@@ -1244,6 +1299,36 @@ export function DrawerProducto({
                   }
                 }}
               />
+            ) : imgDataUrl ? (
+              <div className="card form-stack">
+                <div className="acciones-fila" style={{ alignItems: "center" }}>
+                  <MiniaturaProducto
+                    src={imgDataUrl}
+                    alt={nombre || sku || "Foto pendiente desde el móvil"}
+                    nombre={nombre || sku || "PR"}
+                    tamano={80}
+                  />
+                  <div className="form-stack" style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                    <strong>Foto pendiente recibida del escáner móvil</strong>
+                    <span className="texto-suave">
+                      Se optimizará y vinculará automáticamente al guardar el producto.
+                    </span>
+                    <div className="acciones-fila">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setImgDataUrl(null);
+                          onQuitarImagenPendiente?.();
+                        }}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        <span>Quitar foto pendiente</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             ) : (
               <p className="texto-suave">
                 Guardá primero el producto para poder subir su imagen principal.
@@ -1251,6 +1336,7 @@ export function DrawerProducto({
             )}
           </div>
         )}
+        </Tabs>
 
         <div className="drawer-footer acciones-fila">
           <button type="submit" className="btn btn-primario" disabled={guardando}>

@@ -1,6 +1,7 @@
 //! Integración real con Mercado Pago Orders (QR dinámico) y Point (`payment-intents`), con token cifrado en DPAPI (`BE-13`).
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::arca::cobros_digitales::{self, ConfigCobroDigital};
 use crate::arca::qr_matriz::{self, QrGeometria};
 use crate::arca::secretos;
-use crate::arca::transporte::TransporteHttp;
+use crate::arca::transporte::{RespuestaHttp, TransporteHttp};
 use crate::arca::wsfe::centavos_a_decimal_arca;
 use crate::core::fecha::ahora_ar_iso8601;
 use crate::db::BaseDatos;
@@ -16,6 +17,44 @@ use crate::error::ErrorMostrador;
 
 const API_MP_BASE: &str = "https://api.mercadopago.com";
 const SECRETO_MP_TOKEN: &str = "mp_access_token";
+const MAX_REINTENTOS_HTTP: usize = 2;
+const BACKOFF_REINTENTO_MS: [u64; MAX_REINTENTOS_HTTP] = [200, 1_000];
+
+/// Acceso abstracto a una conexión SQLite: permite operar con `&BaseDatos` (liberando el
+/// `Mutex<Connection>` durante DPAPI/red) o con una `&Connection` ya abierta en tests.
+pub trait AccesoConexion {
+    /// Ejecuta `f` con una conexión SQLite válida.
+    fn con_conexion_bd<T, F>(&self, f: F) -> Result<T, ErrorMostrador>
+    where
+        F: FnOnce(&Connection) -> Result<T, ErrorMostrador>;
+}
+
+impl AccesoConexion for &BaseDatos {
+    fn con_conexion_bd<T, F>(&self, f: F) -> Result<T, ErrorMostrador>
+    where
+        F: FnOnce(&Connection) -> Result<T, ErrorMostrador>,
+    {
+        (*self).con_conexion(|conn| f(conn))
+    }
+}
+
+impl AccesoConexion for &Connection {
+    fn con_conexion_bd<T, F>(&self, f: F) -> Result<T, ErrorMostrador>
+    where
+        F: FnOnce(&Connection) -> Result<T, ErrorMostrador>,
+    {
+        f(self)
+    }
+}
+
+impl AccesoConexion for &mut Connection {
+    fn con_conexion_bd<T, F>(&self, f: F) -> Result<T, ErrorMostrador>
+    where
+        F: FnOnce(&Connection) -> Result<T, ErrorMostrador>,
+    {
+        f(self)
+    }
+}
 
 /// Registro persistido de un cobro digital (QR Transferencias 3.0, Mercado Pago QR o Point).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,8 +90,11 @@ pub struct CobroDigital {
 }
 
 /// Guarda el Access Token de Mercado Pago cifrado con DPAPI (nunca en SQLite en texto plano).
-pub fn guardar_token_mercadopago(
-    conn: &Connection,
+///
+/// La operación DPAPI (PowerShell) se ejecuta **fuera** del `Mutex<Connection>` cuando se pasa
+/// `&BaseDatos`; el lock solo se toma brevemente para el `UPDATE` de SQLite (`P1-14`).
+pub fn guardar_token_mercadopago<A: AccesoConexion>(
+    bd: A,
     dir_datos: &Path,
     access_token: &str,
 ) -> Result<ConfigCobroDigital, ErrorMostrador> {
@@ -63,28 +105,34 @@ pub fn guardar_token_mercadopago(
         ));
     }
     secretos::guardar_secreto(dir_datos, SECRETO_MP_TOKEN, limpio)?;
-    conn.execute(
-        "INSERT OR IGNORE INTO cobro_digital_config (id, actualizado_en) VALUES (1, ?1)",
-        [ahora_ar_iso8601()],
-    )?;
-    conn.execute(
-        "UPDATE cobro_digital_config SET mp_token_configurado = 1, actualizado_en = ?1 WHERE id = 1",
-        [ahora_ar_iso8601()],
-    )?;
-    cobros_digitales::obtener_config_cobro_digital(conn)
+    bd.con_conexion_bd(|conn| {
+        conn.execute(
+            "INSERT OR IGNORE INTO cobro_digital_config (id, actualizado_en) VALUES (1, ?1)",
+            [ahora_ar_iso8601()],
+        )?;
+        conn.execute(
+            "UPDATE cobro_digital_config SET mp_token_configurado = 1, actualizado_en = ?1 WHERE id = 1",
+            [ahora_ar_iso8601()],
+        )?;
+        cobros_digitales::obtener_config_cobro_digital(conn)
+    })
 }
 
 /// Elimina el Access Token cifrado de Mercado Pago y actualiza el indicador público.
-pub fn eliminar_token_mercadopago(
-    conn: &Connection,
+///
+/// La eliminación del secreto en disco ocurre **fuera** del `Mutex<Connection>` (`P1-14`).
+pub fn eliminar_token_mercadopago<A: AccesoConexion>(
+    bd: A,
     dir_datos: &Path,
 ) -> Result<ConfigCobroDigital, ErrorMostrador> {
     secretos::eliminar_secreto(dir_datos, SECRETO_MP_TOKEN)?;
-    conn.execute(
-        "UPDATE cobro_digital_config SET mp_token_configurado = 0, actualizado_en = ?1 WHERE id = 1",
-        [ahora_ar_iso8601()],
-    )?;
-    cobros_digitales::obtener_config_cobro_digital(conn)
+    bd.con_conexion_bd(|conn| {
+        conn.execute(
+            "UPDATE cobro_digital_config SET mp_token_configurado = 0, actualizado_en = ?1 WHERE id = 1",
+            [ahora_ar_iso8601()],
+        )?;
+        cobros_digitales::obtener_config_cobro_digital(conn)
+    })
 }
 
 fn leer_token_mp(dir_datos: &Path) -> Result<String, ErrorMostrador> {
@@ -94,6 +142,54 @@ fn leer_token_mp(dir_datos: &Path) -> Result<String, ErrorMostrador> {
                 .to_string(),
         )
     })
+}
+
+fn metodo_reintentable(metodo: &str, idempotency_key: Option<&str>) -> bool {
+    matches!(
+        metodo.to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "DELETE"
+    ) || idempotency_key.is_some_and(|k| !k.trim().is_empty())
+}
+
+/// Envía una solicitud JSON con hasta 2 reintentos (backoff 200 ms / 1 s) solo ante error de
+/// conexión/timeout (`ErrorMostrador::Io`), HTTP 429 o 5xx, preservando la clave de idempotencia.
+fn request_json_con_reintentos(
+    transporte: &dyn TransporteHttp,
+    metodo: &str,
+    url: &str,
+    bearer_token: &str,
+    idempotency_key: Option<&str>,
+    cuerpo_json: Option<&str>,
+) -> Result<RespuestaHttp, ErrorMostrador> {
+    let puede_reintentar = metodo_reintentable(metodo, idempotency_key);
+    let mut intento = 0_usize;
+    loop {
+        let resultado =
+            transporte.request_json(metodo, url, bearer_token, idempotency_key, cuerpo_json);
+        let reintentable = match &resultado {
+            Ok(resp) => resp.status == 429 || resp.status >= 500,
+            Err(ErrorMostrador::Io(_)) => true,
+            Err(_) => false,
+        };
+        if !reintentable || !puede_reintentar || intento >= MAX_REINTENTOS_HTTP {
+            return resultado;
+        }
+        let espera_ms = BACKOFF_REINTENTO_MS.get(intento).copied().unwrap_or(1_000);
+        intento += 1;
+        std::thread::sleep(Duration::from_millis(espera_ms));
+    }
+}
+
+fn validar_mp_sandbox(
+    cfg: &ConfigCobroDigital,
+    ambiente_produccion: bool,
+) -> Result<(), ErrorMostrador> {
+    if cfg.mp_sandbox && ambiente_produccion {
+        return Err(ErrorMostrador::Validacion(
+            "Mercado Pago está en modo sandbox y ARCA está en producción: desactivá 'sandbox' en Facturación y Cobros antes de crear cobros reales.".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn mapear_estado_mp(raw: &str) -> &'static str {
@@ -207,6 +303,43 @@ pub fn obtener_cobro_digital(conn: &Connection, id: i64) -> Result<CobroDigital,
         .ok_or_else(|| ErrorMostrador::NoEncontrado(format!("Cobro digital #{id}")))
 }
 
+/// Obtiene un cobro digital por su referencia externa única.
+fn obtener_cobro_por_referencia(
+    conn: &Connection,
+    external_reference: &str,
+) -> Result<CobroDigital, ErrorMostrador> {
+    let row: Option<FilaCobroDb> = conn
+        .query_row(
+            "SELECT id, proveedor, external_reference, order_id, venta_id, monto_centavos,
+                    estado, qr_payload, intentos, ultimo_error, expira_en, creado_en, actualizado_en
+             FROM cobros_digitales WHERE external_reference = ?1",
+            [external_reference],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(construir_cobro).ok_or_else(|| {
+        ErrorMostrador::NoEncontrado(format!(
+            "Cobro digital con referencia '{external_reference}'"
+        ))
+    })
+}
+
 /// Lista los últimos cobros digitales registrados.
 pub fn listar_cobros_digitales(
     conn: &Connection,
@@ -251,6 +384,31 @@ struct OrdenQrPersistir {
     expira_en: Option<String>,
 }
 
+fn validar_token_ambiente_mp(token: &str, ambiente_produccion: bool) -> Result<(), ErrorMostrador> {
+    if ambiente_produccion && token.trim().starts_with("TEST-") {
+        return Err(ErrorMostrador::Validacion(
+            "El Access Token de Mercado Pago es de prueba (TEST-) y ARCA está configurado en producción. Cargá un token productivo antes de cobrar."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validar_monto_cobro_existente(
+    conn: &Connection,
+    ext_ref: &str,
+    monto_centavos: i64,
+) -> Result<CobroDigital, ErrorMostrador> {
+    let existente = obtener_cobro_por_referencia(conn, ext_ref)?;
+    if existente.monto_centavos != monto_centavos {
+        return Err(ErrorMostrador::Conflicto(format!(
+            "Ya existe un cobro digital con la referencia '{ext_ref}' por un monto distinto ({} cent. vs {} cent.).",
+            existente.monto_centavos, monto_centavos
+        )));
+    }
+    Ok(existente)
+}
+
 fn ejecutar_orden_qr_http(
     cfg: &ConfigCobroDigital,
     dir_datos: &Path,
@@ -258,6 +416,7 @@ fn ejecutar_orden_qr_http(
     monto_centavos: i64,
     referencia: &str,
     descripcion: &str,
+    ambiente_produccion: bool,
 ) -> Result<OrdenQrPersistir, ErrorMostrador> {
     if cfg.mp_pos_external_id.trim().is_empty() {
         return Err(ErrorMostrador::Validacion(
@@ -266,6 +425,7 @@ fn ejecutar_orden_qr_http(
         ));
     }
     let token = leer_token_mp(dir_datos)?;
+    validar_token_ambiente_mp(&token, ambiente_produccion)?;
     let ext_ref = normalizar_external_ref(referencia);
     let monto_dec = centavos_a_decimal_arca(monto_centavos);
     let desc = if descripcion.trim().is_empty() {
@@ -294,7 +454,14 @@ fn ejecutar_orden_qr_http(
     .to_string();
 
     let url = format!("{API_MP_BASE}/v1/orders");
-    let resp = transporte.request_json("POST", &url, &token, Some(&ext_ref), Some(&body))?;
+    let resp = request_json_con_reintentos(
+        transporte,
+        "POST",
+        &url,
+        &token,
+        Some(&ext_ref),
+        Some(&body),
+    )?;
     if resp.status >= 400 {
         return Err(ErrorMostrador::Validacion(format!(
             "Mercado Pago rechazó la orden QR (HTTP {}): {}",
@@ -333,13 +500,14 @@ fn persistir_orden_qr(
     datos: OrdenQrPersistir,
 ) -> Result<CobroDigital, ErrorMostrador> {
     let ahora = ahora_ar_iso8601();
-    conn.execute(
+    let filas = conn.execute(
         "INSERT INTO cobros_digitales
             (proveedor, external_reference, order_id, venta_id, monto_centavos, estado,
              qr_payload, raw_estado_json, intentos, ultimo_error, expira_en, creado_en, actualizado_en)
-         VALUES ('mercadopago_qr', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, '', ?8, ?9, ?9)",
+         VALUES ('mercadopago_qr', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, '', ?8, ?9, ?9)
+         ON CONFLICT(external_reference) DO NOTHING",
         params![
-            datos.ext_ref,
+            &datos.ext_ref,
             datos.order_id,
             venta_id,
             monto_centavos,
@@ -350,6 +518,9 @@ fn persistir_orden_qr(
             ahora
         ],
     )?;
+    if filas == 0 {
+        return validar_monto_cobro_existente(conn, &datos.ext_ref, monto_centavos);
+    }
     obtener_cobro_digital(conn, conn.last_insert_rowid())
 }
 
@@ -368,7 +539,12 @@ pub fn crear_orden_mercadopago_qr_sin_lock(
             "El monto del cobro debe ser mayor a cero.".to_string(),
         ));
     }
-    let cfg = bd.con_conexion(|conn| cobros_digitales::obtener_config_cobro_digital(conn))?;
+    let (cfg, ambiente_produccion) = bd.con_conexion(|conn| {
+        let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+        let arca = crate::arca::wsfe::obtener_config_arca(conn)?;
+        Ok((cfg, arca.ambiente.eq_ignore_ascii_case("produccion")))
+    })?;
+    validar_mp_sandbox(&cfg, ambiente_produccion)?;
     let datos = ejecutar_orden_qr_http(
         &cfg,
         dir_datos,
@@ -376,6 +552,7 @@ pub fn crear_orden_mercadopago_qr_sin_lock(
         monto_centavos,
         referencia,
         descripcion,
+        ambiente_produccion,
     )?;
     bd.con_conexion(|conn| persistir_orden_qr(conn, monto_centavos, venta_id, datos))
 }
@@ -396,6 +573,9 @@ pub fn crear_orden_mercadopago_qr(
         ));
     }
     let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+    let arca = crate::arca::wsfe::obtener_config_arca(conn)?;
+    let ambiente_produccion = arca.ambiente.eq_ignore_ascii_case("produccion");
+    validar_mp_sandbox(&cfg, ambiente_produccion)?;
     let datos = ejecutar_orden_qr_http(
         &cfg,
         dir_datos,
@@ -403,6 +583,7 @@ pub fn crear_orden_mercadopago_qr(
         monto_centavos,
         referencia,
         descripcion,
+        ambiente_produccion,
     )?;
     persistir_orden_qr(conn, monto_centavos, venta_id, datos)
 }
@@ -430,9 +611,11 @@ fn ejecutar_point_http(
     monto_centavos: i64,
     referencia: &str,
     descripcion: &str,
+    ambiente_produccion: bool,
 ) -> Result<(String, Option<String>, String), ErrorMostrador> {
     let device_id = validar_segmento_url_mp(&cfg.mp_point_device_id, "El ID de terminal Point")?;
     let token = leer_token_mp(dir_datos)?;
+    validar_token_ambiente_mp(&token, ambiente_produccion)?;
     let ext_ref = normalizar_external_ref(referencia);
     let desc = if descripcion.trim().is_empty() {
         "Venta en terminal Point"
@@ -452,7 +635,14 @@ fn ejecutar_point_http(
     .to_string();
 
     let url = format!("{API_MP_BASE}/point/integration-api/devices/{device_id}/payment-intents");
-    let resp = transporte.request_json("POST", &url, &token, Some(&ext_ref), Some(&body))?;
+    let resp = request_json_con_reintentos(
+        transporte,
+        "POST",
+        &url,
+        &token,
+        Some(&ext_ref),
+        Some(&body),
+    )?;
     if resp.status >= 400 {
         return Err(ErrorMostrador::Validacion(format!(
             "Mercado Pago Point rechazó la intención (HTTP {}): {}",
@@ -479,13 +669,17 @@ fn persistir_point(
     raw_json: String,
 ) -> Result<CobroDigital, ErrorMostrador> {
     let ahora = ahora_ar_iso8601();
-    conn.execute(
+    let filas = conn.execute(
         "INSERT INTO cobros_digitales
             (proveedor, external_reference, order_id, venta_id, monto_centavos, estado,
              qr_payload, raw_estado_json, intentos, ultimo_error, expira_en, creado_en, actualizado_en)
-         VALUES ('mercadopago_point', ?1, ?2, ?3, ?4, 'pendiente', '', ?5, 1, '', NULL, ?6, ?6)",
-        params![ext_ref, order_id, venta_id, monto_centavos, raw_json, ahora],
+         VALUES ('mercadopago_point', ?1, ?2, ?3, ?4, 'pendiente', '', ?5, 1, '', NULL, ?6, ?6)
+         ON CONFLICT(external_reference) DO NOTHING",
+        params![&ext_ref, order_id, venta_id, monto_centavos, raw_json, ahora],
     )?;
+    if filas == 0 {
+        return validar_monto_cobro_existente(conn, &ext_ref, monto_centavos);
+    }
     obtener_cobro_digital(conn, conn.last_insert_rowid())
 }
 
@@ -504,7 +698,12 @@ pub fn crear_intencion_mercadopago_point_sin_lock(
             "El monto del cobro debe ser mayor a cero.".to_string(),
         ));
     }
-    let cfg = bd.con_conexion(|conn| cobros_digitales::obtener_config_cobro_digital(conn))?;
+    let (cfg, ambiente_produccion) = bd.con_conexion(|conn| {
+        let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+        let arca = crate::arca::wsfe::obtener_config_arca(conn)?;
+        Ok((cfg, arca.ambiente.eq_ignore_ascii_case("produccion")))
+    })?;
+    validar_mp_sandbox(&cfg, ambiente_produccion)?;
     let (ext_ref, order_id, raw_json) = ejecutar_point_http(
         &cfg,
         dir_datos,
@@ -512,6 +711,7 @@ pub fn crear_intencion_mercadopago_point_sin_lock(
         monto_centavos,
         referencia,
         descripcion,
+        ambiente_produccion,
     )?;
     bd.con_conexion(|conn| {
         persistir_point(conn, monto_centavos, venta_id, ext_ref, order_id, raw_json)
@@ -534,6 +734,9 @@ pub fn crear_intencion_mercadopago_point(
         ));
     }
     let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+    let arca = crate::arca::wsfe::obtener_config_arca(conn)?;
+    let ambiente_produccion = arca.ambiente.eq_ignore_ascii_case("produccion");
+    validar_mp_sandbox(&cfg, ambiente_produccion)?;
     let (ext_ref, order_id, raw_json) = ejecutar_point_http(
         &cfg,
         dir_datos,
@@ -541,6 +744,7 @@ pub fn crear_intencion_mercadopago_point(
         monto_centavos,
         referencia,
         descripcion,
+        ambiente_produccion,
     )?;
     persistir_point(conn, monto_centavos, venta_id, ext_ref, order_id, raw_json)
 }
@@ -569,7 +773,7 @@ fn ejecutar_consulta_estado_http(
         format!("{API_MP_BASE}/v1/orders/{order_seg}")
     };
 
-    let resp = transporte.request_json("GET", &url, &token, None, None)?;
+    let resp = request_json_con_reintentos(transporte, "GET", &url, &token, None, None)?;
     if resp.status >= 400 {
         let mensaje = format!(
             "Error consultando estado (HTTP {}): {}",
@@ -673,7 +877,7 @@ fn ejecutar_cancelacion_http(
     } else {
         format!("{API_MP_BASE}/v1/orders/{order_seg}")
     };
-    let resp = transporte.request_json("DELETE", &url, &token, None, None)?;
+    let resp = request_json_con_reintentos(transporte, "DELETE", &url, &token, None, None)?;
     if resp.status >= 400 && resp.status != 404 {
         return Err(ErrorMostrador::Validacion(format!(
             "No se pudo cancelar en Mercado Pago (HTTP {}): {}",

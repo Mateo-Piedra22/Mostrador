@@ -1,8 +1,8 @@
 //! Pruebas de integración de Fase 8 (perfil, WebP, SKU, CSV, DR, comprobantes, series, turno y compras).
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use std::io::Cursor;
+
+type TestRes = Result<(), Box<dyn std::error::Error>>;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -131,11 +131,9 @@ fn temp_dir_unico(prefijo: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn perfil_comercio_valida_y_protege_vista_publica() {
-    let bd = BaseDatos::en_memoria().unwrap();
-    let actor = bd
-        .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-        .unwrap();
+fn perfil_comercio_valida_y_protege_vista_publica() -> TestRes {
+    let bd = BaseDatos::en_memoria()?;
+    let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
     // Rechaza CUIT inválido, tema inválido y redondeo inválido
     let mut malo = perfil_base();
@@ -157,9 +155,7 @@ fn perfil_comercio_valida_y_protege_vista_publica() {
         .is_err());
 
     // Guarda perfil válido (normaliza "58" -> "58mm")
-    let guardado = bd
-        .con_conexion(|conn| guardar_perfil_comercio(conn, &actor, &perfil_base()))
-        .unwrap();
+    let guardado = bd.con_conexion(|conn| guardar_perfil_comercio(conn, &actor, &perfil_base()))?;
     assert_eq!(guardado.ancho_ticket, "58mm");
     assert_eq!(guardado.tema, "obsidiana");
     assert_eq!(guardado.cuit, "20-11111111-2");
@@ -167,33 +163,28 @@ fn perfil_comercio_valida_y_protege_vista_publica() {
     assert!(!guardado.publico);
 
     // Vista pública oculta datos fiscales/contacto
-    let pub_v = bd
-        .con_conexion(|conn| obtener_perfil_publico(conn))
-        .unwrap();
+    let pub_v = bd.con_conexion(|conn| obtener_perfil_publico(conn))?;
     assert!(pub_v.publico);
     assert_eq!(pub_v.nombre_comercio, "Almacén Don Julio");
     assert_eq!(pub_v.tema, "obsidiana");
     assert_eq!(pub_v.cuit, "");
     assert_eq!(pub_v.email, "");
+    Ok(())
 }
 
 #[test]
-fn imagenes_webp_valida_magic_elimina_exif_y_deduplica() {
+fn imagenes_webp_valida_magic_elimina_exif_y_deduplica() -> TestRes {
     let dir = temp_dir_unico("img");
-    let bd = BaseDatos::en_memoria().unwrap();
-    let actor = bd
-        .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-        .unwrap();
+    let bd = BaseDatos::en_memoria()?;
+    let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
-    let prod = bd
-        .con_conexion(|conn| {
-            guardar_producto(
-                conn,
-                &actor,
-                &producto_entrada("IMG-01", "Café Molido", 500_000, 300_000, 10_000),
-            )
-        })
-        .unwrap();
+    let prod = bd.con_conexion(|conn| {
+        guardar_producto(
+            conn,
+            &actor,
+            &producto_entrada("IMG-01", "Café Molido", 500_000, 300_000, 10_000),
+        )
+    })?;
 
     // Rechaza SVG/HTML/ejecutables aunque tengan base64 válido
     let svg_b64 = BASE64_STD
@@ -229,34 +220,28 @@ fn imagenes_webp_valida_magic_elimina_exif_y_deduplica() {
         *px = Rgba([r, g, b, 255]);
     }
     let mut png_bytes = Vec::new();
-    img_buf
-        .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
-        .unwrap();
+    img_buf.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)?;
     let png_b64 = BASE64_STD.encode(&png_bytes);
 
-    let g1 = bd
-        .con_conexion(|conn| {
-            guardar_imagen_producto(conn, &actor, &dir, prod.producto.id, &png_b64, None)
-        })
-        .unwrap();
+    let g1 = bd.con_conexion(|conn| {
+        guardar_imagen_producto(conn, &actor, &dir, prod.producto.id, &png_b64, None)
+    })?;
     assert!(!g1.deduplicada);
     assert!(g1.thumb_bytes < 25 * 1024, "thumb={} bytes", g1.thumb_bytes);
     assert!(g1.full_bytes < 120 * 1024, "full={} bytes", g1.full_bytes);
     assert_eq!(g1.alt, "Café Molido");
 
     // Re-subir la misma imagen deduplica por SHA-256
-    let g2 = bd
-        .con_conexion(|conn| {
-            guardar_imagen_producto(
-                conn,
-                &actor,
-                &dir,
-                prod.producto.id,
-                &png_b64,
-                Some("Café Premium"),
-            )
-        })
-        .unwrap();
+    let g2 = bd.con_conexion(|conn| {
+        guardar_imagen_producto(
+            conn,
+            &actor,
+            &dir,
+            prod.producto.id,
+            &png_b64,
+            Some("Café Premium"),
+        )
+    })?;
     assert!(g2.deduplicada);
     assert_eq!(g1.hash, g2.hash);
     assert_eq!(g2.alt, "Café Premium");
@@ -264,24 +249,19 @@ fn imagenes_webp_valida_magic_elimina_exif_y_deduplica() {
     // JPEG con marcador APP1 EXIF inyectado: al recodificar a WebP NO debe contener "Exif"
     let rgb = image::DynamicImage::ImageRgba8(img_buf).to_rgb8();
     let mut jpg_bytes = Vec::new();
-    rgb.write_to(&mut Cursor::new(&mut jpg_bytes), ImageFormat::Jpeg)
-        .unwrap();
+    rgb.write_to(&mut Cursor::new(&mut jpg_bytes), ImageFormat::Jpeg)?;
     let exif_seg: &[u8] = b"\xFF\xE1\x00\x10Exif\x00\x00GPS_SECRET";
     let mut jpg_con_exif = Vec::with_capacity(jpg_bytes.len() + exif_seg.len());
     jpg_con_exif.extend_from_slice(&jpg_bytes[..2]);
     jpg_con_exif.extend_from_slice(exif_seg);
     jpg_con_exif.extend_from_slice(&jpg_bytes[2..]);
     let jpg_b64 = BASE64_STD.encode(&jpg_con_exif);
-    let gj = bd
-        .con_conexion(|conn| {
-            guardar_imagen_producto(conn, &actor, &dir, prod.producto.id, &jpg_b64, None)
-        })
-        .unwrap();
-    let data_url = obtener_imagen_data_url(&dir, &gj.hash, "full").unwrap();
+    let gj = bd.con_conexion(|conn| {
+        guardar_imagen_producto(conn, &actor, &dir, prod.producto.id, &jpg_b64, None)
+    })?;
+    let data_url = obtener_imagen_data_url(&dir, &gj.hash, "full")?;
     assert!(data_url.starts_with("data:image/webp;base64,"));
-    let webp_dec = BASE64_STD
-        .decode(data_url.trim_start_matches("data:image/webp;base64,"))
-        .unwrap();
+    let webp_dec = BASE64_STD.decode(data_url.trim_start_matches("data:image/webp;base64,"))?;
     assert!(!webp_dec.windows(4).any(|w| w == b"Exif"));
     assert!(!webp_dec.windows(10).any(|w| w == b"GPS_SECRET"));
 
@@ -289,23 +269,19 @@ fn imagenes_webp_valida_magic_elimina_exif_y_deduplica() {
     assert!(obtener_imagen_data_url(&dir, "../mostrador", "full").is_err());
 
     // Al quitar referencia, limpiar huérfanas borra thumb+full
-    bd.con_conexion(|conn| eliminar_imagen_producto(conn, prod.producto.id))
-        .unwrap();
-    let borradas = bd
-        .con_conexion(|conn| limpiar_imagenes_huerfanas(conn, &dir))
-        .unwrap();
+    bd.con_conexion(|conn| eliminar_imagen_producto(conn, prod.producto.id))?;
+    let borradas = bd.con_conexion(|conn| limpiar_imagenes_huerfanas(conn, &dir))?;
     assert!(borradas >= 2);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir)?;
     }
+    Ok(())
 }
 
 #[test]
-fn generador_sku_cinco_modos_colisiones_y_faltantes() {
-    let bd = BaseDatos::en_memoria().unwrap();
-    let actor = bd
-        .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-        .unwrap();
+fn generador_sku_cinco_modos_colisiones_y_faltantes() -> TestRes {
+    let bd = BaseDatos::en_memoria()?;
+    let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
     let ctx = ContextoSku {
         categoria_id: Some(1),
@@ -326,11 +302,8 @@ fn generador_sku_cinco_modos_colisiones_y_faltantes() {
         let mut perf = perfil_base();
         perf.formato_sku_modo = modo.to_string();
         perf.sku_secuencia = 1;
-        bd.con_conexion(|conn| guardar_perfil_comercio(conn, &actor, &perf))
-            .unwrap();
-        let got = bd
-            .con_conexion(|conn| previsualizar_proximo_sku(conn, &ctx))
-            .unwrap();
+        bd.con_conexion(|conn| guardar_perfil_comercio(conn, &actor, &perf))?;
+        let got = bd.con_conexion(|conn| previsualizar_proximo_sku(conn, &ctx))?;
         assert_eq!(got, esperado, "modo={modo}");
     }
 
@@ -338,85 +311,69 @@ fn generador_sku_cinco_modos_colisiones_y_faltantes() {
     let mut perf = perfil_base();
     perf.formato_sku_modo = "secuencial".to_string();
     perf.sku_secuencia = 1;
-    bd.con_conexion(|conn| guardar_perfil_comercio(conn, &actor, &perf))
-        .unwrap();
+    bd.con_conexion(|conn| guardar_perfil_comercio(conn, &actor, &perf))?;
     bd.con_conexion(|conn| {
         guardar_producto(
             conn,
             &actor,
             &producto_entrada("ALM-0001", "Producto existente", 10_000, 5_000, 1_000),
         )
-    })
-    .unwrap();
-    let con_colision = bd
-        .con_conexion(|conn| previsualizar_proximo_sku(conn, &ctx))
-        .unwrap();
+    })?;
+    let con_colision = bd.con_conexion(|conn| previsualizar_proximo_sku(conn, &ctx))?;
     assert_eq!(con_colision, "ALM-0001-02");
 
     // Producto temporal TMP-* recibe SKU automático
-    let tmp_p = bd
-        .con_conexion(|conn| {
-            guardar_producto(
-                conn,
-                &actor,
-                &producto_entrada("TMP-999", "Fideos", 10_000, 5_000, 1_000),
-            )
-        })
-        .unwrap();
-    let gen = bd.con_conexion(generar_skus_faltantes).unwrap();
+    let tmp_p = bd.con_conexion(|conn| {
+        guardar_producto(
+            conn,
+            &actor,
+            &producto_entrada("TMP-999", "Fideos", 10_000, 5_000, 1_000),
+        )
+    })?;
+    let gen = bd.con_conexion(generar_skus_faltantes)?;
     assert_eq!(gen, 1);
-    let nuevo_sku: String = bd
-        .con_conexion(|conn| {
-            Ok(conn.query_row(
-                "SELECT sku FROM productos WHERE id = ?1",
-                [tmp_p.producto.id],
-                |r| r.get(0),
-            )?)
-        })
-        .unwrap();
+    let nuevo_sku: String = bd.con_conexion(|conn| {
+        Ok(conn.query_row(
+            "SELECT sku FROM productos WHERE id = ?1",
+            [tmp_p.producto.id],
+            |r| r.get(0),
+        )?)
+    })?;
     assert_eq!(nuevo_sku, "ALM-0001-02");
+    Ok(())
 }
 
 #[test]
-fn csv_importacion_y_exportacion_neutraliza_formulas() {
-    let bd = BaseDatos::en_memoria().unwrap();
-    let actor = bd
-        .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-        .unwrap();
+fn csv_importacion_y_exportacion_neutraliza_formulas() -> TestRes {
+    let bd = BaseDatos::en_memoria()?;
+    let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
     let csv_in = "\u{FEFF}sku;nombre;categoria;precio;costo;stock;codigo_barras\r\n\
                   ;Yerba Suave;Infusiones;4500,50;3000,00;12,5;7790895000997\r\n\
                   PEL-01;=CMD|' /C calc'!A0;Varios;100,00;50,00;1;\r\n\
                   ;SinPrecio;Varios;-5,00;1,00;1;\r\n";
 
-    let prev = bd
-        .con_conexion(|conn| previsualizar_importacion_csv(conn, csv_in))
-        .unwrap();
+    let prev = bd.con_conexion(|conn| previsualizar_importacion_csv(conn, csv_in))?;
     assert_eq!(prev.delimitador, ";");
     assert_eq!(prev.validas, 2);
     assert_eq!(prev.errores.len(), 1);
 
-    let res = bd
-        .con_conexion(|conn| importar_productos_csv(conn, &actor, csv_in, false))
-        .unwrap();
+    let res = bd.con_conexion(|conn| importar_productos_csv(conn, &actor, csv_in, false))?;
     assert_eq!(res.creados, 2);
     assert_eq!(res.omitidos, 1);
 
-    let exp = bd
-        .con_conexion(|conn| exportar_csv_reporte(conn, &actor, "stock", None, None))
-        .unwrap();
+    let exp = bd.con_conexion(|conn| exportar_csv_reporte(conn, &actor, "stock", None, None))?;
     assert!(exp.contenido_csv.starts_with('\u{FEFF}'));
     assert!(exp.contenido_csv.contains("'=CMD|' /C calc'!A0"));
     assert!(!exp.contenido_csv.contains(";=CMD|"));
+    Ok(())
 }
 
 #[test]
-fn respaldos_scheduler_y_restauracion_atomica_tempdir() {
+fn respaldos_scheduler_y_restauracion_atomica_tempdir() -> TestRes {
     let dir = temp_dir_unico("dr");
-    let bd = BaseDatos::abrir(&dir).unwrap();
-    let actor = bd
-        .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-        .unwrap();
+    let bd = BaseDatos::abrir(&dir)?;
+    let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
     // Guardar producto "Antes" y crear respaldo
     bd.con_conexion(|conn| {
@@ -425,18 +382,11 @@ fn respaldos_scheduler_y_restauracion_atomica_tempdir() {
             &actor,
             &producto_entrada("BK-01", "Original", 10_000, 5_000, 1_000),
         )
-    })
-    .unwrap();
-    assert!(bd
-        .con_conexion(|conn| debe_ejecutar_respaldo_automatico(conn))
-        .unwrap());
-    let arch = bd
-        .con_conexion(|conn| crear_respaldo_comprimido(conn, &dir))
-        .unwrap();
+    })?;
+    assert!(bd.con_conexion(|conn| debe_ejecutar_respaldo_automatico(conn))?);
+    let arch = bd.con_conexion(|conn| crear_respaldo_comprimido(conn, &dir))?;
     assert!(arch.nombre.ends_with(".sqlite.gz"));
-    assert!(!bd
-        .con_conexion(|conn| debe_ejecutar_respaldo_automatico(conn))
-        .unwrap());
+    assert!(!bd.con_conexion(|conn| debe_ejecutar_respaldo_automatico(conn))?);
 
     // Agregar producto "Despues"
     bd.con_conexion(|conn| {
@@ -445,49 +395,45 @@ fn respaldos_scheduler_y_restauracion_atomica_tempdir() {
             &actor,
             &producto_entrada("BK-02", "Posterior", 20_000, 10_000, 2_000),
         )
-    })
-    .unwrap();
+    })?;
 
     // Rechazar path traversal y archivo corrupto
     assert!(sanitizar_nombre_respaldo("../mostrador.db").is_err());
     assert!(bd.restaurar_respaldo("../mostrador.db").is_err());
 
     let corrupto = dir.join("respaldos").join("mostrador_corrupto.sqlite.gz");
-    std::fs::write(&corrupto, b"no-es-gzip-valido").unwrap();
+    std::fs::write(&corrupto, b"no-es-gzip-valido")?;
     assert!(bd
         .restaurar_respaldo("mostrador_corrupto.sqlite.gz")
         .is_err());
 
     // Restaurar respaldo real -> BK-02 desaparece y existe pre_restore_*
-    let res = bd.restaurar_respaldo(&arch.nombre).unwrap();
+    let res = bd.restaurar_respaldo(&arch.nombre)?;
     assert!(res.restaurado);
     assert!(res.requiere_reinicio);
     assert!(res.respaldo_previo.starts_with("pre_restore_"));
 
-    let total_prods: i64 = bd
-        .con_conexion(
-            |conn| Ok(conn.query_row("SELECT COUNT(*) FROM productos", [], |r| r.get(0))?),
-        )
-        .unwrap();
+    let total_prods: i64 = bd.con_conexion(|conn| {
+        Ok(conn.query_row("SELECT COUNT(*) FROM productos", [], |r| r.get(0))?)
+    })?;
     assert_eq!(total_prods, 1);
 
-    let lista = listar_respaldos(&dir).unwrap();
+    let lista = listar_respaldos(&dir)?;
     assert!(lista.iter().any(|a| a.nombre == res.respaldo_previo));
     assert!(lista.iter().all(|a| a.creado_en.contains("-03:00")));
 
     bd.cerrar_limpiamente();
     drop(bd);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir)?;
     }
+    Ok(())
 }
 
 #[test]
-fn comprobante_rg1415_series_turno_dia_anterior_compras_y_mod_cc() {
-    let bd = BaseDatos::en_memoria().unwrap();
-    let actor = bd
-        .con_conexion(|conn| seguridad::resolver_sesion(conn, None))
-        .unwrap();
+fn comprobante_rg1415_series_turno_dia_anterior_compras_y_mod_cc() -> TestRes {
+    let bd = BaseDatos::en_memoria()?;
+    let actor = bd.con_conexion(|conn| seguridad::resolver_sesion(conn, None))?;
 
     bd.con_conexion(|conn| {
         guardar_perfil_comercio(conn, &actor, &perfil_base())?;
@@ -497,129 +443,117 @@ fn comprobante_rg1415_series_turno_dia_anterior_compras_y_mod_cc() {
             [],
         )?;
         Ok(())
-    })
-    .unwrap();
+    })?;
 
-    let prod = bd
-        .con_conexion(|conn| {
-            guardar_producto(
-                conn,
-                &actor,
-                &producto_entrada("EL-01", "Auriculares BT", 100_000, 50_000, 5_000),
-            )
-        })
-        .unwrap();
+    let prod = bd.con_conexion(|conn| {
+        guardar_producto(
+            conn,
+            &actor,
+            &producto_entrada("EL-01", "Auriculares BT", 100_000, 50_000, 5_000),
+        )
+    })?;
 
     // Compras: lote + alerta de suba de costo + actualizar precio venta
-    let compra = bd
-        .con_conexion(|conn| {
-            registrar_compra(
-                conn,
-                &actor,
-                &RegistrarCompraEntrada {
-                    proveedor_id: None,
-                    proveedor_nombre: "Distribuidora Sur".to_string(),
-                    nro_comprobante: "FC-0001".to_string(),
-                    pagado_de_caja: false,
-                    actualizar_costo: true,
-                    actualizar_precio_venta: true,
-                    nota: String::new(),
-                    items: vec![CompraItemEntrada {
-                        producto_id: Some(prod.producto.id),
-                        sku: "EL-01".to_string(),
-                        nombre: "Auriculares BT".to_string(),
-                        cantidad_milli: 2_000,
-                        costo_unit_centavos: 70_000, // +40% > 15% umbral
-                        lote: "L2027".to_string(),
-                        vence_el: "2027-12-31".to_string(),
-                        nuevo_precio_venta_centavos: Some(120_000),
-                    }],
-                },
-            )
-        })
-        .unwrap();
+    let compra = bd.con_conexion(|conn| {
+        registrar_compra(
+            conn,
+            &actor,
+            &RegistrarCompraEntrada {
+                proveedor_id: None,
+                proveedor_nombre: "Distribuidora Sur".to_string(),
+                nro_comprobante: "FC-0001".to_string(),
+                pagado_de_caja: false,
+                actualizar_costo: true,
+                actualizar_precio_venta: true,
+                nota: String::new(),
+                items: vec![CompraItemEntrada {
+                    producto_id: Some(prod.producto.id),
+                    sku: "EL-01".to_string(),
+                    nombre: "Auriculares BT".to_string(),
+                    cantidad_milli: 2_000,
+                    costo_unit_centavos: 70_000, // +40% > 15% umbral
+                    lote: "L2027".to_string(),
+                    vence_el: "2027-12-31".to_string(),
+                    nuevo_precio_venta_centavos: Some(120_000),
+                }],
+            },
+        )
+    })?;
     assert_eq!(compra.alertas_suba_costo.len(), 1);
     assert_eq!(compra.alertas_suba_costo[0].suba_bps, 4000);
 
-    let ult_c = bd
-        .con_conexion(|conn| obtener_ultimo_costo_producto(conn, prod.producto.id))
-        .unwrap();
+    let ult_c = bd.con_conexion(|conn| obtener_ultimo_costo_producto(conn, prod.producto.id))?;
     assert_eq!(ult_c.ultimo_costo_compra_centavos, Some(70_000));
     assert_eq!(ult_c.precio_venta_centavos, 120_000);
 
     // Abrir turno y probar es_turno_dia_anterior
-    let turno = bd
-        .con_conexion(|conn| {
-            caja::abrir_turno(
-                conn,
-                &actor,
-                &EntradaAbrirTurno {
-                    fondo_inicial_centavos: 50_000,
-                    nota: String::new(),
-                },
-            )
-        })
-        .unwrap();
+    let turno = bd.con_conexion(|conn| {
+        caja::abrir_turno(
+            conn,
+            &actor,
+            &EntradaAbrirTurno {
+                fondo_inicial_centavos: 50_000,
+                nota: String::new(),
+            },
+        )
+    })?;
     assert!(!turno.es_turno_dia_anterior);
 
     // Confirmar venta y comprobar RG 1415 X (sin CAE/QR inventado) + Ticket de cambio sin precios
-    let venta = bd
-        .con_conexion(|conn| {
-            ventas::confirmar_venta(
-                conn,
-                &actor,
-                &EntradaConfirmarVenta {
-                    items: vec![EntradaItemVenta {
-                        producto_id: Some(prod.producto.id),
-                        variante_id: None,
-                        sku: "EL-01".to_string(),
-                        nombre: "Auriculares BT".to_string(),
-                        variante: String::new(),
-                        unidad: "u.".to_string(),
-                        cantidad_milli: 1_000,
-                        precio_unit_centavos: 120_000,
-                        costo_unit_centavos: 70_000,
-                        alicuota_iva_bps: 2100,
-                        nota: String::new(),
-                    }],
-                    pagos: vec![EntradaPagoVenta {
-                        medio_pago_codigo: "efectivo".to_string(),
-                        monto_centavos: 120_000,
-                        cuotas: 1,
-                        referencia: String::new(),
-                    }],
-                    descuento_bps: 0,
-                    cliente_id: None,
-                    abonado_centavos: 150_000,
+    let venta = bd.con_conexion(|conn| {
+        ventas::confirmar_venta(
+            conn,
+            &actor,
+            &EntradaConfirmarVenta {
+                items: vec![EntradaItemVenta {
+                    producto_id: Some(prod.producto.id),
+                    variante_id: None,
+                    sku: "EL-01".to_string(),
+                    nombre: "Auriculares BT".to_string(),
+                    variante: String::new(),
+                    unidad: "u.".to_string(),
+                    cantidad_milli: 1_000,
+                    precio_unit_centavos: 120_000,
+                    costo_unit_centavos: 70_000,
+                    alicuota_iva_bps: 2100,
                     nota: String::new(),
-                    presupuesto_origen_id: None,
-                    clave_sesion_carrito: String::new(),
-                    token_autorizacion: None,
-                    lista_precio_id: None,
-                },
-            )
-        })
-        .unwrap();
+                }],
+                pagos: vec![EntradaPagoVenta {
+                    medio_pago_codigo: "efectivo".to_string(),
+                    monto_centavos: 120_000,
+                    cuotas: 1,
+                    referencia: String::new(),
+                }],
+                descuento_bps: 0,
+                cliente_id: None,
+                abonado_centavos: 150_000,
+                nota: String::new(),
+                presupuesto_origen_id: None,
+                clave_sesion_carrito: String::new(),
+                token_autorizacion: None,
+                lista_precio_id: None,
+                idempotency_key: None,
+            },
+        )
+    })?;
 
     // Series: guardar serie única y rechazar duplicado
-    let serie = bd
-        .con_conexion(|conn| {
-            guardar_serie_producto(
-                conn,
-                &actor,
-                &EntradaSerieProducto {
-                    id: None,
-                    producto_id: prod.producto.id,
-                    variante_id: None,
-                    serie: "SN-ABC-001".to_string(),
-                    estado: "vendida".to_string(),
-                    venta_id: Some(venta.id),
-                    garantia_dias: 365,
-                    nota: "Garantía oficial".to_string(),
-                },
-            )
-        })
-        .unwrap();
+    let serie = bd.con_conexion(|conn| {
+        guardar_serie_producto(
+            conn,
+            &actor,
+            &EntradaSerieProducto {
+                id: None,
+                producto_id: prod.producto.id,
+                variante_id: None,
+                serie: "SN-ABC-001".to_string(),
+                estado: "vendida".to_string(),
+                venta_id: Some(venta.id),
+                garantia_dias: 365,
+                nota: "Garantía oficial".to_string(),
+            },
+        )
+    })?;
     assert_eq!(serie.serie, "SN-ABC-001");
     assert!(bd
         .con_conexion(|conn| {
@@ -639,14 +573,10 @@ fn comprobante_rg1415_series_turno_dia_anterior_compras_y_mod_cc() {
             )
         })
         .is_err());
-    let series_p = bd
-        .con_conexion(|conn| listar_series_producto(conn, prod.producto.id))
-        .unwrap();
+    let series_p = bd.con_conexion(|conn| listar_series_producto(conn, prod.producto.id))?;
     assert_eq!(series_p.len(), 1);
 
-    let cmp = bd
-        .con_conexion(|conn| obtener_comprobante_venta(conn, venta.id))
-        .unwrap();
+    let cmp = bd.con_conexion(|conn| obtener_comprobante_venta(conn, venta.id))?;
     assert!(!cmp.es_fiscal);
     assert_eq!(cmp.tipo, "X");
     assert!(cmp
@@ -679,19 +609,16 @@ fn comprobante_rg1415_series_turno_dia_anterior_compras_y_mod_cc() {
             [turno.id],
         )?;
         Ok(())
-    })
-    .unwrap();
+    })?;
     let t_viejo = bd
-        .con_conexion(|conn| caja::obtener_turno_activo(conn, &actor))
-        .unwrap()
-        .unwrap();
+        .con_conexion(|conn| caja::obtener_turno_activo(conn, &actor))?
+        .ok_or("turno activo ausente")?;
     assert!(t_viejo.es_turno_dia_anterior);
 
     // mod_cuentas_corrientes desactivado rechaza nuevas ventas fiadas
     let mut perf_sin_cc = perfil_base();
     perf_sin_cc.mod_cuentas_corrientes = false;
-    bd.con_conexion(|conn| guardar_perfil_comercio(conn, &actor, &perf_sin_cc))
-        .unwrap();
+    bd.con_conexion(|conn| guardar_perfil_comercio(conn, &actor, &perf_sin_cc))?;
     let err_fiado = bd.con_conexion(|conn| {
         ventas::confirmar_venta(
             conn,
@@ -724,17 +651,17 @@ fn comprobante_rg1415_series_turno_dia_anterior_compras_y_mod_cc() {
                 clave_sesion_carrito: String::new(),
                 token_autorizacion: None,
                 lista_precio_id: None,
+                idempotency_key: None,
             },
         )
     });
-    assert!(err_fiado.is_err());
     assert!(err_fiado
-        .unwrap_err()
+        .err()
+        .ok_or("se esperaba error")?
         .to_string()
         .contains("Cuentas Corrientes"));
 
     // Lectura histórica sigue funcionando
-    let _perf_ok = bd
-        .con_conexion(|conn| obtener_perfil_completo(conn))
-        .unwrap();
+    let _perf_ok = bd.con_conexion(|conn| obtener_perfil_completo(conn))?;
+    Ok(())
 }
