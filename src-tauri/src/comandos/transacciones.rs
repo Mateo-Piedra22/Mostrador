@@ -67,11 +67,20 @@ pub fn listar_productos_pos(
     token: Option<String>,
     busqueda: Option<String>,
     limite: Option<i64>,
+    categoria_id: Option<i64>,
+    ocultar_sin_stock: Option<bool>,
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<ProductoPos>, ErrorMostrador> {
     bd.con_conexion(|conn| {
         let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
-        ventas::listar_productos_pos(conn, &actor, busqueda.as_deref(), limite)
+        ventas::listar_productos_pos(
+            conn,
+            &actor,
+            busqueda.as_deref(),
+            limite,
+            categoria_id,
+            ocultar_sin_stock,
+        )
     })
 }
 

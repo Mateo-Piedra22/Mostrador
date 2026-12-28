@@ -289,6 +289,10 @@ export interface ResolucionCodigoPos {
   costo_centavos: number | null;
   alicuota_iva_bps: number;
   cantidad_milli: number;
+  stock_milli?: number | undefined;
+  controla_stock?: boolean | undefined;
+  es_combo?: boolean | undefined;
+  permitir_stock_negativo?: boolean | undefined;
   origen: string;
 }
 

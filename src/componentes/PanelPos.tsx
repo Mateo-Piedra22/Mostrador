@@ -8,8 +8,12 @@ import { ModalSupervisor } from "./ModalSupervisor";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { Combobox } from "./ui/Combobox";
 import { EmptyState } from "./ui/EmptyState";
+import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { ModalCobroDigital } from "./ui/ModalCobroDigital";
 import { MoneyInput } from "./ui/MoneyInput";
+import { SegmentedControl } from "./ui/SegmentedControl";
+import { Select } from "./ui/Select";
+import { Switch } from "./ui/Switch";
 import {
   crearIntencionMercadopagoPoint,
   crearOrdenMercadopagoQr,
@@ -80,13 +84,29 @@ interface TramoPagoUi {
 export function PanelPos() {
   const { perfil, moduloActivo } = usePerfil();
   const listasActivas = moduloActivo("mod_listas_precios");
+  const combosActivos = moduloActivo("mod_combos_promos");
+  const balanzaActiva = moduloActivo("mod_balanzas_ean13");
   const { puede } = useSesion();
   const puedeDescuento = puede("pos.discount");
   const puedeAltaRapida = puede("catalog.edit");
 
   const [busqueda, setBusqueda] = useState("");
-  const [soloFavoritos, setSoloFavoritos] = useState(false);
-  const [categoriaFiltro, setCategoriaFiltro] = useState<string>("");
+  const [vistaPos, setVistaPos] = useState<"todos" | "favoritos">("todos");
+  const [categoriaFiltroId, setCategoriaFiltroId] = useState<string>("");
+  const [ocultarSinStock, setOcultarSinStock] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem("mostrador_pos_ocultar_sin_stock");
+      return raw === null ? true : raw === "1";
+    } catch {
+      return true;
+    }
+  });
+  const [soloBajoStock, setSoloBajoStock] = useState(false);
+  const [soloCombos, setSoloCombos] = useState(false);
+  const [soloPesables, setSoloPesables] = useState(false);
+  const [ordenPos, setOrdenPos] = useState<
+    "favoritos" | "nombre" | "precio_asc" | "precio_desc" | "stock_desc"
+  >("favoritos");
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [productos, setProductos] = useState<ProductoPos[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
@@ -139,10 +159,44 @@ export function PanelPos() {
     return Math.min(10_000, Math.max(0, parsed));
   }, [descuentoTexto]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("mostrador_pos_ocultar_sin_stock", ocultarSinStock ? "1" : "0");
+    } catch {
+      // Ignorar errores de cuota/sandbox.
+    }
+  }, [ocultarSinStock]);
+
+  const cargarCatalogoPos = useCallback(
+    async (q = busqueda, catIdStr = categoriaFiltroId, ocultar = ocultarSinStock) => {
+      try {
+        const cid = catIdStr ? Number(catIdStr) : null;
+        const prods = await listarProductosPos(q, 500, cid, ocultar);
+        setProductos(prods);
+        for (const p of prods) {
+          if (p.imagen_hash && !thumbsPedidosRef.current.has(p.imagen_hash)) {
+            const h = p.imagen_hash;
+            thumbsPedidosRef.current.add(h);
+            void obtenerImagenDataUrl(h, "thumb")
+              .then((url) => {
+                if (url) setThumbs((prev) => ({ ...prev, [h]: url }));
+              })
+              .catch(() => {});
+          }
+        }
+      } catch (err) {
+        toast.error(extraerMensajeError(err, "No se pudo cargar el catálogo."));
+      }
+    },
+    [busqueda, categoriaFiltroId, ocultarSinStock],
+  );
+
+  const ocultarSinStockInicialRef = useRef(ocultarSinStock);
+
   const cargarInicial = useCallback(async () => {
     try {
       const [prods, mps, clis, ce, lsts, cats] = await Promise.all([
-        listarProductosPos(),
+        listarProductosPos("", 500, null, ocultarSinStockInicialRef.current),
         listarMediosPago(true),
         listarClientes(),
         obtenerCarritoYEsperas("caja-1"),
@@ -193,16 +247,206 @@ export function PanelPos() {
     void cargarInicial();
   }, [cargarInicial]);
 
-  const productosVisibles = useMemo(() => {
-    return productos.filter((p) => {
-      if (soloFavoritos && !p.favorito) return false;
-      if (categoriaFiltro && !p.nombre.toLowerCase().includes(categoriaFiltro.toLowerCase())) {
-        // Solo filtra si no hay búsqueda de servidor por categoría activa.
-        return true;
+  const productosPorId = useMemo(() => {
+    const mapa = new Map<number, ProductoPos>();
+    for (const p of productos) mapa.set(p.id, p);
+    return mapa;
+  }, [productos]);
+
+  const cantidadEnTicketPorId = useMemo(() => {
+    const mapa = new Map<number, number>();
+    for (const l of lineas) {
+      if (l.producto_id !== null) {
+        mapa.set(l.producto_id, (mapa.get(l.producto_id) ?? 0) + l.cantidad_milli);
       }
+    }
+    return mapa;
+  }, [lineas]);
+
+  const stockRestanteDe = useCallback(
+    (p: ProductoPos, lineasActuales: LineaCarrito[]): number | null => {
+      if (p.permitir_stock_negativo || !p.controla_stock || p.es_combo) return null;
+      const enTicket = lineasActuales.reduce(
+        (acc, l) => (l.producto_id === p.id ? acc + l.cantidad_milli : acc),
+        0,
+      );
+      return p.stock_milli - enTicket;
+    },
+    [],
+  );
+
+  const lineasConExcesoStock = useMemo(() => {
+    const excedidas = new Map<string, number>();
+    const acumulado = new Map<number, number>();
+    for (const l of lineas) {
+      if (l.producto_id === null) continue;
+      const p = productosPorId.get(l.producto_id);
+      if (!p || p.permitir_stock_negativo || !p.controla_stock || p.es_combo) continue;
+      const tot = (acumulado.get(l.producto_id) ?? 0) + l.cantidad_milli;
+      acumulado.set(l.producto_id, tot);
+      if (tot > p.stock_milli) {
+        excedidas.set(l.linea_id, Math.max(0, p.stock_milli));
+      }
+    }
+    return excedidas;
+  }, [lineas, productosPorId]);
+
+  const conteoPorCategoria = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const p of productos) {
+      if (p.categoria_id != null) {
+        m.set(p.categoria_id, (m.get(p.categoria_id) ?? 0) + 1);
+      }
+    }
+    return m;
+  }, [productos]);
+
+  const opcionesCategorias = useMemo(
+    () => [
+      { valor: "", etiqueta: "Todas las categorías" },
+      ...categorias.map((c) => {
+        const cant = conteoPorCategoria.get(c.id);
+        return {
+          valor: String(c.id),
+          etiqueta: c.nombre,
+          etiquetaExtra: cant !== undefined ? String(cant) : undefined,
+        };
+      }),
+    ],
+    [categorias, conteoPorCategoria],
+  );
+
+  const productosVisibles = useMemo(() => {
+    const filtrados = productos.filter((p) => {
+      if (vistaPos === "favoritos" && !p.favorito) return false;
+      if (categoriaFiltroId && String(p.categoria_id ?? "") !== categoriaFiltroId) return false;
+      if (
+        ocultarSinStock &&
+        !p.permitir_stock_negativo &&
+        p.controla_stock &&
+        !p.es_combo &&
+        p.stock_milli <= 0
+      ) {
+        return false;
+      }
+      if (soloBajoStock) {
+        const min = p.stock_min_milli && p.stock_min_milli > 0 ? p.stock_min_milli : 5000;
+        if (!p.controla_stock || p.es_combo || p.stock_milli <= 0 || p.stock_milli > min) {
+          return false;
+        }
+      }
+      if (soloCombos && !p.es_combo) return false;
+      if (soloPesables && !p.es_pesable) return false;
       return true;
     });
-  }, [productos, soloFavoritos, categoriaFiltro]);
+    const ordenados = [...filtrados];
+    ordenados.sort((a, b) => {
+      switch (ordenPos) {
+        case "nombre":
+          return a.nombre.localeCompare(b.nombre, "es-AR");
+        case "precio_asc":
+          return a.precio_centavos - b.precio_centavos;
+        case "precio_desc":
+          return b.precio_centavos - a.precio_centavos;
+        case "stock_desc":
+          return b.stock_milli - a.stock_milli;
+        default:
+          if (a.favorito !== b.favorito) return a.favorito ? -1 : 1;
+          return a.nombre.localeCompare(b.nombre, "es-AR");
+      }
+    });
+    return ordenados;
+  }, [
+    productos,
+    vistaPos,
+    categoriaFiltroId,
+    ocultarSinStock,
+    soloBajoStock,
+    soloCombos,
+    soloPesables,
+    ordenPos,
+  ]);
+
+  const filtrosActivosPos = useMemo<FiltroActivoResumen[]>(() => {
+    const lista: FiltroActivoResumen[] = [];
+    if (vistaPos === "favoritos") {
+      lista.push({ clave: "vista", etiqueta: "Favoritos", onQuitar: () => setVistaPos("todos") });
+    }
+    if (categoriaFiltroId) {
+      const cat = categorias.find((c) => String(c.id) === categoriaFiltroId);
+      lista.push({
+        clave: "cat",
+        etiqueta: cat ? cat.nombre : "Categoría",
+        onQuitar: () => {
+          setCategoriaFiltroId("");
+          void cargarCatalogoPos(busqueda, "", ocultarSinStock);
+        },
+      });
+    }
+    if (soloBajoStock) {
+      lista.push({
+        clave: "bajo",
+        etiqueta: "Bajo stock",
+        onQuitar: () => setSoloBajoStock(false),
+      });
+    }
+    if (soloCombos) {
+      lista.push({ clave: "combos", etiqueta: "Combos", onQuitar: () => setSoloCombos(false) });
+    }
+    if (soloPesables) {
+      lista.push({
+        clave: "pesables",
+        etiqueta: "Pesables",
+        onQuitar: () => setSoloPesables(false),
+      });
+    }
+    if (!ocultarSinStock) {
+      lista.push({
+        clave: "ver_sin_stock",
+        etiqueta: "Incluye sin stock",
+        onQuitar: () => {
+          setOcultarSinStock(true);
+          void cargarCatalogoPos(busqueda, categoriaFiltroId, true);
+        },
+      });
+    }
+    if (ordenPos !== "favoritos") {
+      const labels: Record<"nombre" | "precio_asc" | "precio_desc" | "stock_desc", string> = {
+        nombre: "Nombre A–Z",
+        precio_asc: "Menor precio",
+        precio_desc: "Mayor precio",
+        stock_desc: "Mayor stock",
+      };
+      lista.push({
+        clave: "orden",
+        etiqueta: `Orden: ${labels[ordenPos]}`,
+        onQuitar: () => setOrdenPos("favoritos"),
+      });
+    }
+    return lista;
+  }, [
+    busqueda,
+    cargarCatalogoPos,
+    categoriaFiltroId,
+    categorias,
+    ocultarSinStock,
+    ordenPos,
+    soloBajoStock,
+    soloCombos,
+    soloPesables,
+    vistaPos,
+  ]);
+
+  function limpiarFiltrosPos() {
+    setVistaPos("todos");
+    setCategoriaFiltroId("");
+    setSoloBajoStock(false);
+    setSoloCombos(false);
+    setSoloPesables(false);
+    setOcultarSinStock(true);
+    setOrdenPos("favoritos");
+    void cargarCatalogoPos(busqueda, "", true);
+  }
 
   const subtotal = useMemo(
     () =>
@@ -299,11 +543,28 @@ export function PanelPos() {
 
   async function agregarProducto(p: ProductoPos) {
     const actuales = lineasRef.current;
+    const restante = stockRestanteDe(p, actuales);
+    if (restante !== null) {
+      if (p.stock_milli <= 0) {
+        reproducirBeepEscaner("error");
+        toast.error(`Sin stock disponible de “${p.nombre}”.`);
+        return;
+      }
+      if (restante <= 0) {
+        reproducirBeepEscaner("error");
+        toast.warning(
+          `Ya agregaste todo el stock disponible de “${p.nombre}” (${formatearMilesimasEs(p.stock_milli)} ${p.unidad}).`,
+        );
+        return;
+      }
+    }
+    const delta =
+      restante !== null && restante < p.paso_milli ? restante : p.paso_milli;
     const existente = actuales.find((l) => l.producto_id === p.id);
     const nuevas = existente
       ? actuales.map((l) =>
           l.linea_id === existente.linea_id
-            ? { ...l, cantidad_milli: l.cantidad_milli + p.paso_milli }
+            ? { ...l, cantidad_milli: l.cantidad_milli + delta }
             : l,
         )
       : [
@@ -315,7 +576,7 @@ export function PanelPos() {
             nombre: p.nombre,
             variante: p.variante,
             unidad: p.unidad,
-            cantidad_milli: p.paso_milli,
+            cantidad_milli: delta,
             precio_unit_centavos: p.precio_centavos,
             precio_orig_centavos: p.precio_centavos,
             costo_unit_centavos: p.costo_centavos,
@@ -323,15 +584,53 @@ export function PanelPos() {
             nota: "",
           },
         ];
+    if (restante !== null && delta < p.paso_milli) {
+      toast.warning(
+        `Se agregó el último stock disponible de “${p.nombre}” (${formatearMilesimasEs(delta)} ${p.unidad}).`,
+      );
+    }
     await persistir(nuevas);
   }
 
   function cambiarCantidadLinea(lineaId: string, deltaMilli: number) {
+    const linea = lineasRef.current.find((l) => l.linea_id === lineaId);
+    if (!linea) return;
+    let deltaEfectivo = deltaMilli;
+    if (deltaMilli > 0 && linea.producto_id !== null) {
+      const prod = productosPorId.get(linea.producto_id);
+      if (prod) {
+        const restante = stockRestanteDe(prod, lineasRef.current);
+        if (restante !== null) {
+          if (restante <= 0) {
+            toast.warning(
+              `Stock máximo alcanzado para “${prod.nombre}” (${formatearMilesimasEs(prod.stock_milli)} ${prod.unidad}).`,
+            );
+            return;
+          }
+          if (deltaMilli > restante) {
+            deltaEfectivo = restante;
+            toast.warning(
+              `Ajustado al stock disponible de “${prod.nombre}” (${formatearMilesimasEs(prod.stock_milli)} ${prod.unidad}).`,
+            );
+          }
+        }
+      }
+    }
     const nuevas = lineasRef.current
       .map((l) =>
-        l.linea_id === lineaId ? { ...l, cantidad_milli: l.cantidad_milli + deltaMilli } : l,
+        l.linea_id === lineaId ? { ...l, cantidad_milli: l.cantidad_milli + deltaEfectivo } : l,
       )
       .filter((l) => l.cantidad_milli > 0);
+    void persistir(nuevas);
+  }
+
+  function ajustarLineaAStock(lineaId: string, maxMilli: number) {
+    const nuevas =
+      maxMilli <= 0
+        ? lineasRef.current.filter((l) => l.linea_id !== lineaId)
+        : lineasRef.current.map((l) =>
+            l.linea_id === lineaId ? { ...l, cantidad_milli: maxMilli } : l,
+          );
     void persistir(nuevas);
   }
 
@@ -353,13 +652,42 @@ export function PanelPos() {
           return;
         }
         const actuales = lineasRef.current;
+        const prodEnMemoria = productosPorId.get(res.producto_id);
+        const permitirNeg =
+          res.permitir_stock_negativo ?? prodEnMemoria?.permitir_stock_negativo ?? false;
+        const controlaStk = res.controla_stock ?? prodEnMemoria?.controla_stock ?? true;
+        const esCombo = res.es_combo ?? prodEnMemoria?.es_combo ?? false;
+        const stockTotal = res.stock_milli ?? prodEnMemoria?.stock_milli ?? null;
+        let cantidadSumar = res.cantidad_milli;
+        if (!permitirNeg && controlaStk && !esCombo && stockTotal !== null) {
+          const enTicket = actuales.reduce(
+            (acc, l) => (l.producto_id === res.producto_id ? acc + l.cantidad_milli : acc),
+            0,
+          );
+          const restante = stockTotal - enTicket;
+          if (restante <= 0) {
+            reproducirBeepEscaner("error");
+            toast.error(
+              stockTotal <= 0
+                ? `Sin stock disponible de “${res.nombre}”.`
+                : `Ya agregaste todo el stock disponible de “${res.nombre}” (${formatearMilesimasEs(stockTotal)} ${res.unidad}).`,
+            );
+            return;
+          }
+          if (cantidadSumar > restante) {
+            cantidadSumar = restante;
+            toast.warning(
+              `Se agregó el último stock disponible de “${res.nombre}” (${formatearMilesimasEs(restante)} ${res.unidad}).`,
+            );
+          }
+        }
         const existente = actuales.find((l) => l.producto_id === res.producto_id);
         const nuevaLineaId =
           existente?.linea_id ?? `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const nuevas: LineaCarrito[] = existente
           ? actuales.map((l) =>
               l.linea_id === existente.linea_id
-                ? { ...l, cantidad_milli: l.cantidad_milli + res.cantidad_milli }
+                ? { ...l, cantidad_milli: l.cantidad_milli + cantidadSumar }
                 : l,
             )
           : [
@@ -371,7 +699,7 @@ export function PanelPos() {
                 nombre: res.nombre,
                 variante: res.variante,
                 unidad: res.unidad,
-                cantidad_milli: res.cantidad_milli,
+                cantidad_milli: cantidadSumar,
                 precio_unit_centavos: res.precio_centavos,
                 precio_orig_centavos: res.precio_centavos,
                 costo_unit_centavos: res.costo_centavos,
@@ -384,14 +712,14 @@ export function PanelPos() {
         reproducirBeepEscaner("ok");
         window.setTimeout(() => setLineaFlashId(null), 900);
         toast.success(
-          `${res.nombre} (+${formatearMilesimasEs(res.cantidad_milli)} ${res.unidad})`,
+          `${res.nombre} (+${formatearMilesimasEs(cantidadSumar)} ${res.unidad})`,
         );
       } catch (err) {
         reproducirBeepEscaner("error");
         toast.error(extraerMensajeError(err, `Error al leer el código “${codigo}”.`));
       }
     },
-    [persistir, puedeAltaRapida],
+    [persistir, productosPorId, puedeAltaRapida],
   );
 
   useEscanerHidGlobal((codigo) => {
@@ -400,12 +728,7 @@ export function PanelPos() {
 
   async function manejarBuscar(ev: FormEvent) {
     ev.preventDefault();
-    try {
-      const res = await listarProductosPos(busqueda);
-      setProductos(res);
-    } catch (err) {
-      toast.error(extraerMensajeError(err, "No se pudo buscar productos."));
-    }
+    await cargarCatalogoPos(busqueda, categoriaFiltroId, ocultarSinStock);
   }
 
   const manejarCobrar = useCallback(async () => {
@@ -415,6 +738,10 @@ export function PanelPos() {
     }
     if (lineasRef.current.length === 0) {
       toast.error("Agregá al menos un producto al ticket.");
+      return;
+    }
+    if (lineasConExcesoStock.size > 0) {
+      toast.error("Hay productos en el ticket que superan el stock disponible. Ajustalos antes de cobrar.");
       return;
     }
     if (descuentoBps > 0 && !puedeDescuento && !tokenAutorizacion) {
@@ -501,6 +828,7 @@ export function PanelPos() {
     cargarInicial,
     clienteId,
     descuentoBps,
+    lineasConExcesoStock,
     listaPrecioId,
     listasActivas,
     medios,
@@ -638,79 +966,163 @@ export function PanelPos() {
 
   return (
     <div className="pos-shell">
-      {/* Columna izquierda: búsqueda, filtros y grilla scrollable */}
+      {/* Columna izquierda: búsqueda, filtros agrupados colapsables y grilla scrollable */}
       <section className="pos-izq" aria-label="Catálogo de productos">
-        <form onSubmit={(e) => void manejarBuscar(e)} className="acciones-fila" style={{ flexWrap: "nowrap" }}>
-          <input
-            ref={searchRef}
-            type="search"
-            data-scanner-ok="true"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="Buscar producto, código o escanear… (F2)"
-            aria-label="Buscar producto"
-            value={busqueda}
-            onChange={(e) => setBusqueda(e.target.value)}
-            style={{ flex: 1, minWidth: 0 }}
-          />
-          <button type="submit" className="btn btn-sm">
-            Buscar
-          </button>
-        </form>
-
-        <div className="acciones-fila" style={{ gap: 6 }}>
-          <button
-            type="button"
-            className={`chip ${soloFavoritos ? "info" : ""}`}
-            aria-pressed={soloFavoritos}
-            style={{ cursor: "pointer" }}
-            onClick={() => setSoloFavoritos((v) => !v)}
-          >
-            Favoritos
-          </button>
-          <button
-            type="button"
-            className={`chip ${categoriaFiltro === "" && !soloFavoritos ? "info" : ""}`}
-            aria-pressed={categoriaFiltro === "" && !soloFavoritos}
-            style={{ cursor: "pointer" }}
-            onClick={() => {
-              setCategoriaFiltro("");
-              setSoloFavoritos(false);
-            }}
-          >
-            Todos
-          </button>
-          {categorias.slice(0, 8).map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`chip ${categoriaFiltro === c.nombre ? "info" : ""}`}
-              aria-pressed={categoriaFiltro === c.nombre}
-              style={{ cursor: "pointer" }}
-              onClick={() => setCategoriaFiltro(categoriaFiltro === c.nombre ? "" : c.nombre)}
+        <FiltrosColapsables
+          ariaLabel="Filtros del catálogo de venta"
+          claveStorage="mostrador_pos_filtros_abiertos"
+          abiertoPorDefecto={false}
+          filtrosActivos={filtrosActivosPos}
+          onLimpiarTodo={limpiarFiltrosPos}
+          buscador={
+            <form
+              onSubmit={(e) => void manejarBuscar(e)}
+              className="acciones-fila"
+              style={{ flexWrap: "nowrap", width: "100%" }}
             >
-              {c.nombre}
-            </button>
-          ))}
-        </div>
+              <input
+                ref={searchRef}
+                type="search"
+                data-scanner-ok="true"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Buscar producto, código o escanear… (F2)"
+                aria-label="Buscar producto"
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <button type="submit" className="btn btn-sm">
+                Buscar
+              </button>
+            </form>
+          }
+        >
+          <div className="campo">
+            <label htmlFor="pos-filtro-cat">Categoría</label>
+            <Combobox
+              id="pos-filtro-cat"
+              opciones={opcionesCategorias}
+              valor={categoriaFiltroId}
+              placeholder="Todas las categorías"
+              onChange={(val) => {
+                setCategoriaFiltroId(val);
+                void cargarCatalogoPos(busqueda, val, ocultarSinStock);
+              }}
+            />
+          </div>
+          <div className="campo">
+            <span>Vista rápida</span>
+            <SegmentedControl
+              ariaLabel="Vista de productos"
+              valor={vistaPos}
+              onChange={(v) => setVistaPos(v)}
+              opciones={[
+                { valor: "todos", etiqueta: "Todos" },
+                { valor: "favoritos", etiqueta: "Favoritos" },
+              ]}
+            />
+          </div>
+          <Select
+            id="pos-filtro-orden"
+            etiqueta="Ordenar por"
+            value={ordenPos}
+            onChange={(e) =>
+              setOrdenPos(
+                e.target.value as
+                  | "favoritos"
+                  | "nombre"
+                  | "precio_asc"
+                  | "precio_desc"
+                  | "stock_desc",
+              )
+            }
+            opciones={[
+              { valor: "favoritos", etiqueta: "Favoritos primero" },
+              { valor: "nombre", etiqueta: "Nombre (A–Z)" },
+              { valor: "precio_asc", etiqueta: "Menor precio" },
+              { valor: "precio_desc", etiqueta: "Mayor precio" },
+              { valor: "stock_desc", etiqueta: "Mayor stock" },
+            ]}
+          />
+          <Switch
+            etiqueta="Ocultar sin stock"
+            activo={ocultarSinStock}
+            onChange={(v) => {
+              setOcultarSinStock(v);
+              void cargarCatalogoPos(busqueda, categoriaFiltroId, v);
+            }}
+          />
+          <Switch
+            etiqueta="Solo bajo stock"
+            activo={soloBajoStock}
+            onChange={setSoloBajoStock}
+          />
+          {combosActivos && (
+            <Switch etiqueta="Solo combos" activo={soloCombos} onChange={setSoloCombos} />
+          )}
+          {balanzaActiva && (
+            <Switch
+              etiqueta="Solo pesables"
+              activo={soloPesables}
+              onChange={setSoloPesables}
+            />
+          )}
+        </FiltrosColapsables>
 
         <div className="pos-productos-scroll">
           {productosVisibles.length === 0 ? (
             <EmptyState
               icono={<ShoppingCart size={26} />}
-              titulo="Todavía no hay productos para mostrar"
-              descripcion="Buscá por otro nombre o cargá artículos desde Productos."
+              titulo="No hay productos para este filtro"
+              descripcion="Probá cambiando la búsqueda o limpiando los filtros."
+              accion={
+                filtrosActivosPos.length > 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={limpiarFiltrosPos}
+                  >
+                    Limpiar filtros
+                  </button>
+                ) : undefined
+              }
             />
           ) : (
             <div className="pos-productos-grid">
               {productosVisibles.map((p) => {
-                const sinStock = p.controla_stock && p.stock_milli <= 0;
-                const stockBajo = p.controla_stock && p.stock_milli > 0 && p.stock_milli <= 5000;
+                const restante = stockRestanteDe(p, lineas);
+                const sinStockInicial =
+                  !p.permitir_stock_negativo &&
+                  p.controla_stock &&
+                  !p.es_combo &&
+                  p.stock_milli <= 0;
+                const agotadoEnTicket =
+                  !sinStockInicial && restante !== null && restante <= 0;
+                const bloqueado = sinStockInicial || agotadoEnTicket;
+                const umbralBajo =
+                  p.stock_min_milli && p.stock_min_milli > 0 ? p.stock_min_milli : 5000;
+                const stockBajo =
+                  !sinStockInicial &&
+                  !agotadoEnTicket &&
+                  p.controla_stock &&
+                  !p.es_combo &&
+                  (restante ?? p.stock_milli) <= umbralBajo;
+                const enTicket = cantidadEnTicketPorId.get(p.id) ?? 0;
                 return (
                   <button
                     key={p.id}
                     type="button"
                     className="pos-prod-card"
+                    disabled={bloqueado}
+                    aria-disabled={bloqueado}
+                    title={
+                      sinStockInicial
+                        ? `${p.nombre}: sin stock disponible.`
+                        : agotadoEnTicket
+                          ? `${p.nombre}: ya agregaste todo el stock disponible (${formatearMilesimasEs(p.stock_milli)} ${p.unidad}).`
+                          : p.nombre
+                    }
                     onClick={() => void agregarProducto(p)}
                   >
                     <MiniaturaProducto
@@ -729,19 +1141,33 @@ export function PanelPos() {
                         title={p.sku}
                       >
                         {truncarMedio(p.sku, 16)}
+                        {p.controla_stock && !p.es_combo && !sinStockInicial && (
+                          <span style={{ display: "block", whiteSpace: "nowrap" }}>
+                            Disp. {formatearMilesimasEs(Math.max(0, restante ?? p.stock_milli))}{" "}
+                            {p.unidad}
+                          </span>
+                        )}
                       </div>
                       <div className="acciones-fila" style={{ justifyContent: "space-between", marginTop: 3, gap: 4 }}>
                         <strong className="mono" style={{ fontSize: "0.9rem" }}>
                           {formatearCentavosEs(p.precio_centavos)}
                         </strong>
-                        {sinStock ? (
+                        {sinStockInicial ? (
                           <BadgeEstado tono="err">Sin stock</BadgeEstado>
+                        ) : agotadoEnTicket ? (
+                          <BadgeEstado tono="warn">Tope ({formatearMilesimasEs(enTicket)})</BadgeEstado>
                         ) : stockBajo ? (
                           <BadgeEstado tono="warn">Bajo</BadgeEstado>
                         ) : null}
                       </div>
                     </div>
-                    <Plus size={15} aria-hidden="true" style={{ flexShrink: 0, color: "var(--ink-muted)" }} />
+                    {!bloqueado && (
+                      <Plus
+                        size={15}
+                        aria-hidden="true"
+                        style={{ flexShrink: 0, color: "var(--ink-muted)" }}
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -823,10 +1249,14 @@ export function PanelPos() {
           ) : (
             lineas.map((l) => {
               const subtotalLinea = calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli);
+              const prod = l.producto_id !== null ? productosPorId.get(l.producto_id) : undefined;
+              const restante = prod ? stockRestanteDe(prod, lineas) : null;
+              const maxExcedido = lineasConExcesoStock.get(l.linea_id);
+              const sinMasStock = restante !== null && restante <= 0;
               return (
                 <div
                   key={l.linea_id}
-                  className={`pos-linea-row ${lineaFlashId === l.linea_id ? "item-recien-agregado" : ""}`}
+                  className={`pos-linea-row ${lineaFlashId === l.linea_id ? "item-recien-agregado" : ""} ${maxExcedido !== undefined ? "con-error-stock" : ""}`}
                 >
                   <div style={{ minWidth: 0 }}>
                     <div
@@ -838,7 +1268,25 @@ export function PanelPos() {
                     <div className="mono" style={{ fontSize: "0.75rem", color: "var(--ink-muted)" }}>
                       {formatearCentavosEs(l.precio_unit_centavos)} ×{" "}
                       {formatearMilesimasEs(l.cantidad_milli)} {l.unidad}
+                      {maxExcedido !== undefined && (
+                        <span style={{ color: "var(--err-text)", fontWeight: 600 }}>
+                          {" "}
+                          · Disp. {formatearMilesimasEs(maxExcedido)}
+                        </span>
+                      )}
                     </div>
+                    {maxExcedido !== undefined && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ marginTop: 4, minHeight: 24, fontSize: "0.72rem" }}
+                        onClick={() => ajustarLineaAStock(l.linea_id, maxExcedido)}
+                      >
+                        {maxExcedido <= 0
+                          ? "Quitar (sin stock)"
+                          : `Ajustar a ${formatearMilesimasEs(maxExcedido)}`}
+                      </button>
+                    )}
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
                     <strong className="mono" style={{ fontSize: "0.9rem" }}>
@@ -856,6 +1304,12 @@ export function PanelPos() {
                       <button
                         type="button"
                         className="btn btn-sm btn-icon"
+                        disabled={sinMasStock}
+                        title={
+                          sinMasStock
+                            ? "No queda más stock disponible para agregar."
+                            : `Sumar uno de ${l.nombre}`
+                        }
                         aria-label={`Sumar uno de ${l.nombre}`}
                         onClick={() => cambiarCantidadLinea(l.linea_id, 1000)}
                       >
@@ -1157,9 +1611,17 @@ export function PanelPos() {
           <button
             type="button"
             className="btn btn-primario pos-cobrar-btn"
+            disabled={lineasConExcesoStock.size > 0}
+            title={
+              lineasConExcesoStock.size > 0
+                ? "Ajustá las cantidades que superan el stock disponible."
+                : "Confirmar venta (F12)"
+            }
             onClick={() => void manejarCobrar()}
           >
-            Confirmar venta (F12)
+            {lineasConExcesoStock.size > 0
+              ? "Revisar stock antes de cobrar"
+              : "Confirmar venta (F12)"}
           </button>
         </div>
 

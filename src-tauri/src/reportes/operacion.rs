@@ -202,7 +202,7 @@ pub fn buscar_rapido_global(
         || actor.tiene_permiso("pos.sell")
         || actor.tiene_permiso("catalog.view");
     let productos = if puede_productos {
-        ventas::listar_productos_pos(conn, actor, Some(limpio), Some(lim))?
+        ventas::listar_productos_pos(conn, actor, Some(limpio), Some(lim), None, None)?
     } else {
         Vec::new()
     };

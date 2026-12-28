@@ -7,7 +7,11 @@ import {
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "./ui/CodigoQr";
+import { DateRangePicker } from "./ui/DateRangePicker";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { SegmentedControl } from "./ui/SegmentedControl";
+import { Select } from "./ui/Select";
 import { TablaDatos } from "./ui/TablaDatos";
 import { listarColaArca, reintentarItemArca, type ItemColaArca } from "../lib/arca";
 import { usePerfil } from "../lib/ContextoPerfil";
@@ -46,6 +50,7 @@ export function PanelVentas() {
   const [filtroEstado, setFiltroEstado] = useState<"todas" | "validas" | "anuladas">("todas");
   const [filtroDesde, setFiltroDesde] = useState("");
   const [filtroHasta, setFiltroHasta] = useState("");
+  const [filtroMedio, setFiltroMedio] = useState("");
   const [seleccion, setSeleccion] = useState<Record<number, boolean>>({});
   const [medioDev, setMedioDev] = useState("efectivo");
   const [reponeStock, setReponeStock] = useState(true);
@@ -90,6 +95,9 @@ export function PanelVentas() {
       const fechaYmd = v.fecha.slice(0, 10);
       if (filtroDesde && fechaYmd < filtroDesde) return false;
       if (filtroHasta && fechaYmd > filtroHasta) return false;
+      if (filtroMedio && !v.medios_resumen.toLowerCase().includes(filtroMedio.toLowerCase())) {
+        return false;
+      }
       if (!q) return true;
       return (
         String(v.id).includes(q) ||
@@ -98,7 +106,36 @@ export function PanelVentas() {
         v.vendedor_nombre.toLowerCase().includes(q)
       );
     });
-  }, [ventas, filtroQ, filtroEstado, filtroDesde, filtroHasta]);
+  }, [ventas, filtroQ, filtroEstado, filtroDesde, filtroHasta, filtroMedio]);
+
+  const filtrosActivosVentas = useMemo<FiltroActivoResumen[]>(() => {
+    const arr: FiltroActivoResumen[] = [];
+    if (filtroEstado !== "todas") {
+      arr.push({
+        clave: "est",
+        etiqueta: filtroEstado === "validas" ? "Válidas" : "Anuladas",
+        onQuitar: () => setFiltroEstado("todas"),
+      });
+    }
+    if (filtroMedio) {
+      arr.push({
+        clave: "medio",
+        etiqueta: filtroMedio,
+        onQuitar: () => setFiltroMedio(""),
+      });
+    }
+    if (filtroDesde || filtroHasta) {
+      arr.push({
+        clave: "rango",
+        etiqueta: `${filtroDesde || "…"} → ${filtroHasta || "…"}`,
+        onQuitar: () => {
+          setFiltroDesde("");
+          setFiltroHasta("");
+        },
+      });
+    }
+    return arr;
+  }, [filtroDesde, filtroEstado, filtroHasta, filtroMedio]);
 
   async function abrirDetalle(id: number) {
     try {
@@ -198,50 +235,62 @@ export function PanelVentas() {
         <h2 id="titulo-filtros-ventas" className="sr-only">
           Filtros de ventas
         </h2>
-        <div className="form-grid">
-          <div className="campo">
-            <label htmlFor="vta-buscar">Buscar</label>
+        <FiltrosColapsables
+          ariaLabel="Filtros de ventas"
+          claveStorage="mostrador_ventas_filtros"
+          filtrosActivos={filtrosActivosVentas}
+          onLimpiarTodo={() => {
+            setFiltroEstado("todas");
+            setFiltroMedio("");
+            setFiltroDesde("");
+            setFiltroHasta("");
+          }}
+          buscador={
             <input
               id="vta-buscar"
               type="search"
-              placeholder="# ticket, cliente, medio o vendedor"
+              aria-label="Buscar ventas"
+              placeholder="Buscar por # ticket, cliente, medio o vendedor…"
               value={filtroQ}
               onChange={(e) => setFiltroQ(e.target.value)}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+          }
+        >
+          <div className="campo">
+            <span>Estado</span>
+            <SegmentedControl
+              ariaLabel="Estado de ventas"
+              valor={filtroEstado}
+              onChange={(v) => setFiltroEstado(v)}
+              opciones={[
+                { valor: "todas", etiqueta: "Todas" },
+                { valor: "validas", etiqueta: "Válidas" },
+                { valor: "anuladas", etiqueta: "Anuladas" },
+              ]}
             />
           </div>
-          <div className="campo">
-            <label htmlFor="vta-estado">Estado</label>
-            <select
-              id="vta-estado"
-              value={filtroEstado}
-              onChange={(e) =>
-                setFiltroEstado(e.target.value as "todas" | "validas" | "anuladas")
-              }
-            >
-              <option value="todas">Todas</option>
-              <option value="validas">Válidas</option>
-              <option value="anuladas">Anuladas</option>
-            </select>
-          </div>
-          <div className="campo">
-            <label htmlFor="vta-desde">Desde</label>
-            <input
-              id="vta-desde"
-              type="date"
-              value={filtroDesde}
-              onChange={(e) => setFiltroDesde(e.target.value)}
+          <Select
+            id="vta-medio"
+            etiqueta="Medio de pago"
+            value={filtroMedio}
+            onChange={(e) => setFiltroMedio(e.target.value)}
+            opciones={[
+              { valor: "", etiqueta: "Todos" },
+              ...medios.map((m) => ({ valor: m.nombre, etiqueta: m.nombre })),
+            ]}
+          />
+          <div style={{ gridColumn: "span 2", minWidth: 0 }}>
+            <DateRangePicker
+              desde={filtroDesde}
+              hasta={filtroHasta}
+              onChange={(d, h) => {
+                setFiltroDesde(d);
+                setFiltroHasta(h);
+              }}
             />
           </div>
-          <div className="campo">
-            <label htmlFor="vta-hasta">Hasta</label>
-            <input
-              id="vta-hasta"
-              type="date"
-              value={filtroHasta}
-              onChange={(e) => setFiltroHasta(e.target.value)}
-            />
-          </div>
-        </div>
+        </FiltrosColapsables>
 
         <TablaDatos
           ariaLabel="Listado de ventas"

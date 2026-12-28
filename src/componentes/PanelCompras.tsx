@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Edit3, Plus, Trash2, Truck } from "lucide-react";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { Select } from "./ui/Select";
+import { Switch } from "./ui/Switch";
 import { usePerfil } from "../lib/ContextoPerfil";
 import {
   guardarProveedor,
@@ -68,6 +71,51 @@ export function PanelCompras() {
   const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(
     null,
   );
+  const [busqProv, setBusqProv] = useState("");
+  const [soloProvSaldo, setSoloProvSaldo] = useState(false);
+  const [busqCompra, setBusqCompra] = useState("");
+  const [filtroOrigenCompra, setFiltroOrigenCompra] = useState<"" | "caja" | "cta_cte">("");
+
+  const proveedoresFiltrados = useMemo(() => {
+    const q = busqProv.trim().toLowerCase();
+    return proveedores.filter((p) => {
+      if (soloProvSaldo && p.saldo_centavos <= 0) return false;
+      if (!q) return true;
+      return (
+        p.nombre.toLowerCase().includes(q) ||
+        p.cuit.toLowerCase().includes(q) ||
+        p.telefono.toLowerCase().includes(q)
+      );
+    });
+  }, [proveedores, busqProv, soloProvSaldo]);
+
+  const comprasFiltradas = useMemo(() => {
+    const q = busqCompra.trim().toLowerCase();
+    return compras.filter((c) => {
+      if (filtroOrigenCompra === "caja" && !c.pagado_de_caja) return false;
+      if (filtroOrigenCompra === "cta_cte" && c.pagado_de_caja) return false;
+      if (!q) return true;
+      return (
+        c.proveedor_nombre.toLowerCase().includes(q) ||
+        c.nro_comprobante.toLowerCase().includes(q) ||
+        String(c.id).includes(q)
+      );
+    });
+  }, [compras, busqCompra, filtroOrigenCompra]);
+
+  const filtrosActivosProv: FiltroActivoResumen[] = soloProvSaldo
+    ? [{ clave: "saldo", etiqueta: "Con saldo pendiente", onQuitar: () => setSoloProvSaldo(false) }]
+    : [];
+
+  const filtrosActivosCompra: FiltroActivoResumen[] = filtroOrigenCompra
+    ? [
+        {
+          clave: "orig",
+          etiqueta: filtroOrigenCompra === "caja" ? "Caja física" : "Cuenta corriente",
+          onQuitar: () => setFiltroOrigenCompra(""),
+        },
+      ]
+    : [];
 
   const cargar = useCallback(async () => {
     try {
@@ -541,8 +589,30 @@ export function PanelCompras() {
         </section>
       </div>
 
-      <section className="card">
+      <section className="card form-stack">
         <h2>Proveedores y saldo en cuenta corriente</h2>
+        <FiltrosColapsables
+          ariaLabel="Filtros de proveedores"
+          claveStorage="mostrador_prov_filtros"
+          filtrosActivos={filtrosActivosProv}
+          onLimpiarTodo={() => setSoloProvSaldo(false)}
+          buscador={
+            <input
+              type="search"
+              aria-label="Buscar proveedores"
+              placeholder="Buscar por nombre, CUIT o teléfono…"
+              value={busqProv}
+              onChange={(e) => setBusqProv(e.target.value)}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+          }
+        >
+          <Switch
+            etiqueta="Solo con saldo pendiente"
+            activo={soloProvSaldo}
+            onChange={setSoloProvSaldo}
+          />
+        </FiltrosColapsables>
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Proveedores">
           <table className="data">
             <thead>
@@ -555,7 +625,7 @@ export function PanelCompras() {
               </tr>
             </thead>
             <tbody>
-              {proveedores.map((p) => (
+              {proveedoresFiltrados.map((p) => (
                 <tr key={p.id}>
                   <td dir="auto">
                     <strong>{p.nombre}</strong>
@@ -678,8 +748,36 @@ export function PanelCompras() {
         </section>
       )}
 
-      <section className="card">
+      <section className="card form-stack">
         <h2>Compras recientes</h2>
+        <FiltrosColapsables
+          ariaLabel="Filtros de compras"
+          claveStorage="mostrador_compras_filtros"
+          filtrosActivos={filtrosActivosCompra}
+          onLimpiarTodo={() => setFiltroOrigenCompra("")}
+          buscador={
+            <input
+              type="search"
+              aria-label="Buscar compras"
+              placeholder="Buscar por proveedor, comprobante o #…"
+              value={busqCompra}
+              onChange={(e) => setBusqCompra(e.target.value)}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+          }
+        >
+          <Select
+            id="comp-filtro-origen"
+            etiqueta="Origen de pago"
+            value={filtroOrigenCompra}
+            onChange={(e) => setFiltroOrigenCompra(e.target.value as "" | "caja" | "cta_cte")}
+            opciones={[
+              { valor: "", etiqueta: "Todos" },
+              { valor: "caja", etiqueta: "Caja física" },
+              { valor: "cta_cte", etiqueta: "Cuenta corriente" },
+            ]}
+          />
+        </FiltrosColapsables>
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Compras recientes">
           <table className="data">
             <thead>
@@ -693,7 +791,7 @@ export function PanelCompras() {
               </tr>
             </thead>
             <tbody>
-              {compras.map((c) => (
+              {comprasFiltradas.map((c) => (
                 <tr key={c.id}>
                   <td className="mono">{c.id}</td>
                   <td className="mono">{c.fecha}</td>

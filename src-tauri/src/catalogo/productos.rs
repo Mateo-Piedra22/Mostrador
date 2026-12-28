@@ -1087,12 +1087,17 @@ pub struct ResolucionCodigoPos {
     pub alicuota_iva_bps: i64,
     /// Cantidad resuelta en milésimas (peso de balanza, bulto o paso de unidad).
     pub cantidad_milli: i64,
+    /// Stock disponible actual en milésimas.
+    pub stock_milli: i64,
+    /// `true` si el producto controla stock.
+    pub controla_stock: bool,
+    /// `true` si es un combo compuesto.
+    pub es_combo: bool,
+    /// `true` si el comercio permite vender con stock negativo.
+    pub permitir_stock_negativo: bool,
     /// Origen de la resolución (`balanza_peso`, `balanza_precio`, `codigo_barras`, `sku`).
     pub origen: String,
 }
-
-type FilaResolucionBalanza = (i64, String, String, String, String, i64, i64, i64);
-type FilaResolucionCodigo = (i64, String, String, String, String, i64, i64, i64, i64);
 
 /// Resuelve un código escaneado por lector USB HID: primero balanza EAN-13 (valida DV), luego bulto/barra y finalmente SKU.
 pub fn resolver_codigo_barras_pos(
@@ -1101,6 +1106,14 @@ pub fn resolver_codigo_barras_pos(
     codigo: &str,
 ) -> Result<Option<ResolucionCodigoPos>, ErrorMostrador> {
     let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
+    let permitir_neg = conn
+        .query_row(
+            "SELECT valor FROM configuracion WHERE clave = 'permitir_stock_negativo'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some_and(|v| v.trim() == "1");
     let limpio = codigo.trim();
     if limpio.is_empty() {
         return Ok(None);
@@ -1113,10 +1126,11 @@ pub fn resolver_codigo_barras_pos(
                 "Etiqueta de balanza inválida: dígito verificador EAN-13 incorrecto ('{limpio}')."
             )));
         }
-        let fila: Option<FilaResolucionBalanza> = conn
+        let fila: Option<ResolucionCodigoPos> = conn
             .query_row(
                 "SELECT p.id, p.sku, p.nombre, p.variante, COALESCE(u.codigo, 'kg'),
-                        p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100)
+                        p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100),
+                        p.stock_milli, p.controla_stock, p.es_combo
                  FROM productos p
                  LEFT JOIN unidades_medida u ON u.id = p.unidad_id
                  LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
@@ -1129,52 +1143,52 @@ pub fn resolver_codigo_barras_pos(
                  LIMIT 1",
                 params![lec.codigo_plu, lec.codigo_plu_raw],
                 |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                    ))
+                    let precio: i64 = r.get(5)?;
+                    let costo: i64 = r.get(6)?;
+                    Ok(ResolucionCodigoPos {
+                        producto_id: r.get(0)?,
+                        sku: r.get(1)?,
+                        nombre: r.get(2)?,
+                        variante: r.get(3)?,
+                        unidad: r.get(4)?,
+                        precio_centavos: precio,
+                        costo_centavos: if ver_costos { Some(costo) } else { None },
+                        alicuota_iva_bps: r.get(7)?,
+                        cantidad_milli: 1000,
+                        stock_milli: r.get(8)?,
+                        controla_stock: r.get::<_, i64>(9)? != 0,
+                        es_combo: r.get::<_, i64>(10)? != 0,
+                        permitir_stock_negativo: permitir_neg,
+                        origen: String::new(),
+                    })
                 },
             )
             .optional()?;
-        if let Some((pid, sku, nombre, variante, unidad, precio, costo, iva)) = fila {
+        if let Some(mut res) = fila {
             let (cantidad_milli, origen) = if lec.modo == "peso" {
                 (lec.cantidad_milli.unwrap_or(1000).max(1), "balanza_peso")
             } else {
                 let imp = lec.importe_centavos.unwrap_or(0).max(0);
-                let cant = if precio > 0 {
-                    let c = (i128::from(imp) * 1000 + i128::from(precio) / 2) / i128::from(precio);
+                let cant = if res.precio_centavos > 0 {
+                    let c = (i128::from(imp) * 1000 + i128::from(res.precio_centavos) / 2)
+                        / i128::from(res.precio_centavos);
                     i64::try_from(c).unwrap_or(1000).max(1)
                 } else {
                     1000
                 };
                 (cant, "balanza_precio")
             };
-            return Ok(Some(ResolucionCodigoPos {
-                producto_id: pid,
-                sku,
-                nombre,
-                variante,
-                unidad,
-                precio_centavos: precio,
-                costo_centavos: if ver_costos { Some(costo) } else { None },
-                alicuota_iva_bps: iva,
-                cantidad_milli,
-                origen: origen.to_string(),
-            }));
+            res.cantidad_milli = cantidad_milli;
+            res.origen = origen.to_string();
+            return Ok(Some(res));
         }
     }
 
-    let por_barra: Option<FilaResolucionCodigo> = conn
+    let por_barra: Option<ResolucionCodigoPos> = conn
         .query_row(
             "SELECT p.id, p.sku, p.nombre, p.variante, COALESCE(u.codigo, 'u.'),
                     p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100),
-                    cb.cantidad_bulto_milli
+                    cb.cantidad_bulto_milli, p.stock_milli, p.controla_stock, p.es_combo
              FROM producto_codigos_barras cb
              JOIN productos p ON p.id = cb.producto_id
              LEFT JOIN unidades_medida u ON u.id = p.unidad_id
@@ -1183,40 +1197,36 @@ pub fn resolver_codigo_barras_pos(
              LIMIT 1",
             [limpio],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                ))
+                let costo: i64 = r.get(6)?;
+                let bulto: i64 = r.get(8)?;
+                Ok(ResolucionCodigoPos {
+                    producto_id: r.get(0)?,
+                    sku: r.get(1)?,
+                    nombre: r.get(2)?,
+                    variante: r.get(3)?,
+                    unidad: r.get(4)?,
+                    precio_centavos: r.get(5)?,
+                    costo_centavos: if ver_costos { Some(costo) } else { None },
+                    alicuota_iva_bps: r.get(7)?,
+                    cantidad_milli: bulto.max(1),
+                    stock_milli: r.get(9)?,
+                    controla_stock: r.get::<_, i64>(10)? != 0,
+                    es_combo: r.get::<_, i64>(11)? != 0,
+                    permitir_stock_negativo: permitir_neg,
+                    origen: "codigo_barras".to_string(),
+                })
             },
         )
         .optional()?;
-    if let Some((pid, sku, nombre, variante, unidad, precio, costo, iva, bulto)) = por_barra {
-        return Ok(Some(ResolucionCodigoPos {
-            producto_id: pid,
-            sku,
-            nombre,
-            variante,
-            unidad,
-            precio_centavos: precio,
-            costo_centavos: if ver_costos { Some(costo) } else { None },
-            alicuota_iva_bps: iva,
-            cantidad_milli: bulto.max(1),
-            origen: "codigo_barras".to_string(),
-        }));
+    if por_barra.is_some() {
+        return Ok(por_barra);
     }
 
-    let por_sku: Option<FilaResolucionCodigo> = conn
+    let por_sku: Option<ResolucionCodigoPos> = conn
         .query_row(
             "SELECT p.id, p.sku, p.nombre, p.variante, COALESCE(u.codigo, 'u.'),
                     p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100),
-                    COALESCE(u.paso_milli, 1000)
+                    COALESCE(u.paso_milli, 1000), p.stock_milli, p.controla_stock, p.es_combo
              FROM productos p
              LEFT JOIN unidades_medida u ON u.id = p.unidad_id
              LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
@@ -1224,32 +1234,26 @@ pub fn resolver_codigo_barras_pos(
              LIMIT 1",
             [limpio],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                ))
+                let costo: i64 = r.get(6)?;
+                let paso: i64 = r.get(8)?;
+                Ok(ResolucionCodigoPos {
+                    producto_id: r.get(0)?,
+                    sku: r.get(1)?,
+                    nombre: r.get(2)?,
+                    variante: r.get(3)?,
+                    unidad: r.get(4)?,
+                    precio_centavos: r.get(5)?,
+                    costo_centavos: if ver_costos { Some(costo) } else { None },
+                    alicuota_iva_bps: r.get(7)?,
+                    cantidad_milli: paso.max(1),
+                    stock_milli: r.get(9)?,
+                    controla_stock: r.get::<_, i64>(10)? != 0,
+                    es_combo: r.get::<_, i64>(11)? != 0,
+                    permitir_stock_negativo: permitir_neg,
+                    origen: "sku".to_string(),
+                })
             },
         )
         .optional()?;
-    Ok(por_sku.map(
-        |(pid, sku, nombre, variante, unidad, precio, costo, iva, paso)| ResolucionCodigoPos {
-            producto_id: pid,
-            sku,
-            nombre,
-            variante,
-            unidad,
-            precio_centavos: precio,
-            costo_centavos: if ver_costos { Some(costo) } else { None },
-            alicuota_iva_bps: iva,
-            cantidad_milli: paso.max(1),
-            origen: "sku".to_string(),
-        },
-    ))
+    Ok(por_sku)
 }

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Download, Edit3, FileSpreadsheet, UserX } from "lucide-react";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { Select } from "./ui/Select";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
@@ -36,7 +38,8 @@ export function PanelClientes() {
   const [medios, setMedios] = useState<MedioPago[]>([]);
   const [libro, setLibro] = useState<LibroCliente | null>(null);
   const [busqueda, setBusqueda] = useState("");
-  const [soloConDeuda, setSoloConDeuda] = useState(false);
+  const [filtroIva, setFiltroIva] = useState("");
+  const [filtroEstado, setFiltroEstado] = useState<"todos" | "con_deuda" | "al_dia" | "con_limite" | "anonimizados">("todos");
 
   const [editId, setEditId] = useState<number | null>(null);
   const [nombre, setNombre] = useState("");
@@ -76,7 +79,11 @@ export function PanelClientes() {
   const clientesFiltrados = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return clientes.filter((c) => {
-      if (soloConDeuda && c.saldo_centavos <= 0) return false;
+      if (filtroEstado === "con_deuda" && c.saldo_centavos <= 0) return false;
+      if (filtroEstado === "al_dia" && c.saldo_centavos > 0) return false;
+      if (filtroEstado === "con_limite" && c.limite_centavos <= 0) return false;
+      if (filtroEstado === "anonimizados" && !c.anonimizado) return false;
+      if (filtroIva && (c.condicion_iva || "consumidor_final") !== filtroIva) return false;
       if (!q) return true;
       return (
         c.nombre.toLowerCase().includes(q) ||
@@ -85,7 +92,30 @@ export function PanelClientes() {
         c.telefono.toLowerCase().includes(q)
       );
     });
-  }, [clientes, busqueda, soloConDeuda]);
+  }, [clientes, busqueda, filtroEstado, filtroIva]);
+
+  const filtrosActivosClientes = useMemo<FiltroActivoResumen[]>(() => {
+    const arr: FiltroActivoResumen[] = [];
+    if (filtroEstado !== "todos") {
+      const etq: Record<"con_deuda" | "al_dia" | "con_limite" | "anonimizados", string> = {
+        con_deuda: "Con deuda",
+        al_dia: "Al día",
+        con_limite: "Con límite",
+        anonimizados: "Anonimizados",
+      };
+      arr.push({ clave: "est", etiqueta: etq[filtroEstado], onQuitar: () => setFiltroEstado("todos") });
+    }
+    if (filtroIva) {
+      const etqIva: Record<string, string> = {
+        consumidor_final: "Consumidor final",
+        responsable_inscripto: "Resp. Inscripto",
+        monotributo: "Monotributo",
+        exento: "Exento",
+      };
+      arr.push({ clave: "iva", etiqueta: etqIva[filtroIva] ?? filtroIva, onQuitar: () => setFiltroIva("") });
+    }
+    return arr;
+  }, [filtroEstado, filtroIva]);
 
   function limpiarForm() {
     setEditId(null);
@@ -380,30 +410,62 @@ export function PanelClientes() {
       )}
 
       <section className="card form-stack">
-        <div className="card-head">
-          <div className="acciones-fila" style={{ flex: 1 }}>
+        <FiltrosColapsables
+          ariaLabel="Filtros de clientes"
+          claveStorage="mostrador_clientes_filtros"
+          filtrosActivos={filtrosActivosClientes}
+          onLimpiarTodo={() => {
+            setFiltroEstado("todos");
+            setFiltroIva("");
+          }}
+          buscador={
             <input
               type="search"
               aria-label="Buscar clientes"
-              placeholder="Buscar por nombre, documento, email o teléfono"
+              placeholder="Buscar por nombre, documento, email o teléfono…"
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
-              style={{ flex: 1, minWidth: 220 }}
+              style={{ flex: 1, minWidth: 0 }}
             />
-            <label className="check-inline">
-              <input
-                type="checkbox"
-                checked={soloConDeuda}
-                onChange={(e) => setSoloConDeuda(e.target.checked)}
-              />
-              <span>Solo con deuda</span>
-            </label>
-          </div>
-          <button type="button" className="btn btn-sm" onClick={() => void manejarExportarCsv()}>
-            <FileSpreadsheet size={14} aria-hidden="true" />
-            <span>Exportar CSV</span>
-          </button>
-        </div>
+          }
+          accionesDerecha={
+            <button type="button" className="btn btn-sm" onClick={() => void manejarExportarCsv()}>
+              <FileSpreadsheet size={14} aria-hidden="true" />
+              <span>Exportar CSV</span>
+            </button>
+          }
+        >
+          <Select
+            id="cli-filtro-estado"
+            etiqueta="Estado de cuenta"
+            value={filtroEstado}
+            onChange={(e) =>
+              setFiltroEstado(
+                e.target.value as "todos" | "con_deuda" | "al_dia" | "con_limite" | "anonimizados",
+              )
+            }
+            opciones={[
+              { valor: "todos", etiqueta: "Todos" },
+              { valor: "con_deuda", etiqueta: "Con deuda" },
+              { valor: "al_dia", etiqueta: "Al día" },
+              { valor: "con_limite", etiqueta: "Con límite de crédito" },
+              { valor: "anonimizados", etiqueta: "Anonimizados" },
+            ]}
+          />
+          <Select
+            id="cli-filtro-iva"
+            etiqueta="Condición frente al IVA"
+            value={filtroIva}
+            onChange={(e) => setFiltroIva(e.target.value)}
+            opciones={[
+              { valor: "", etiqueta: "Todas" },
+              { valor: "consumidor_final", etiqueta: "Consumidor final" },
+              { valor: "monotributo", etiqueta: "Monotributo" },
+              { valor: "responsable_inscripto", etiqueta: "IVA Responsable Inscripto" },
+              { valor: "exento", etiqueta: "Exento" },
+            ]}
+          />
+        </FiltrosColapsables>
 
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de clientes">
           <table className="data">

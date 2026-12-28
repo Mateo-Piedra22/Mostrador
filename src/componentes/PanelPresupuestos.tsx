@@ -3,6 +3,8 @@ import { Printer } from "lucide-react";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { SegmentedControl } from "./ui/SegmentedControl";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearCentavosEs } from "../lib/dinero";
 import { presupuestoResumenAComprobante } from "../lib/impresion_helpers";
@@ -24,7 +26,8 @@ interface Props {
 export function PanelPresupuestos({ onCargadoEnPos }: Props) {
   const { perfil } = usePerfil();
   const [lista, setLista] = useState<PresupuestoResumen[]>([]);
-  const [filtro, setFiltro] = useState("");
+  const [filtro, setFiltro] = useState<"todos" | "abiertos" | "vencidos" | "convertidos">("todos");
+  const [busqueda, setBusqueda] = useState("");
   const [aBorrar, setABorrar] = useState<PresupuestoResumen | null>(null);
   const [vencidoAConvertir, setVencidoAConvertir] = useState<PresupuestoResumen | null>(null);
   const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
@@ -33,7 +36,7 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
 
   const cargar = useCallback(async () => {
     try {
-      setLista(await listarPresupuestos(filtro || undefined));
+      setLista(await listarPresupuestos(filtro === "todos" ? undefined : filtro));
     } catch (err) {
       setAviso({
         tipo: "err",
@@ -41,6 +44,25 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
       });
     }
   }, [filtro]);
+
+  const listaFiltrada = lista.filter((p) => {
+    const q = busqueda.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.cliente_nombre.toLowerCase().includes(q) ||
+      String(p.id).includes(q) ||
+      p.vendedor_nombre.toLowerCase().includes(q)
+    );
+  });
+
+  const filtrosActivos: FiltroActivoResumen[] = [];
+  if (filtro !== "todos") {
+    filtrosActivos.push({
+      clave: "estado",
+      etiqueta: filtro.charAt(0).toUpperCase() + filtro.slice(1),
+      onQuitar: () => setFiltro("todos"),
+    });
+  }
 
   useEffect(() => {
     void cargar();
@@ -112,20 +134,42 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
         </div>
       )}
 
-      <div className="acciones-fila">
-        {["", "abiertos", "vencidos", "convertidos"].map((est) => (
-          <button
-            key={est || "todos"}
-            type="button"
-            className={`btn btn-sm ${filtro === est ? "btn-primario" : ""}`}
-            onClick={() => setFiltro(est)}
-          >
-            {est === "" ? "Todos" : est.charAt(0).toUpperCase() + est.slice(1)}
-          </button>
-        ))}
-      </div>
+      <section className="card form-stack">
+        <FiltrosColapsables
+          ariaLabel="Filtros de presupuestos"
+          claveStorage="mostrador_presup_filtros"
+          filtrosActivos={filtrosActivos}
+          onLimpiarTodo={() => {
+            setFiltro("todos");
+            setBusqueda("");
+          }}
+          buscador={
+            <input
+              type="search"
+              aria-label="Buscar presupuesto"
+              placeholder="Buscar por # presupuesto, cliente o vendedor…"
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+          }
+        >
+          <div className="campo">
+            <span>Estado</span>
+            <SegmentedControl
+              ariaLabel="Estado de presupuestos"
+              valor={filtro}
+              onChange={(v) => setFiltro(v)}
+              opciones={[
+                { valor: "todos", etiqueta: "Todos" },
+                { valor: "abiertos", etiqueta: "Abiertos" },
+                { valor: "vencidos", etiqueta: "Vencidos" },
+                { valor: "convertidos", etiqueta: "Convertidos" },
+              ]}
+            />
+          </div>
+        </FiltrosColapsables>
 
-      <section className="card">
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Listado de presupuestos">
           <table className="data">
             <thead>
@@ -140,14 +184,14 @@ export function PanelPresupuestos({ onCargadoEnPos }: Props) {
               </tr>
             </thead>
             <tbody>
-              {lista.length === 0 ? (
+              {listaFiltrada.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="texto-suave">
                     No hay presupuestos para este filtro.
                   </td>
                 </tr>
               ) : (
-                lista.map((p) => (
+                listaFiltrada.map((p) => (
                   <tr key={p.id}>
                     <td className="mono">#{p.id}</td>
                     <td className="mono">{p.fecha}</td>

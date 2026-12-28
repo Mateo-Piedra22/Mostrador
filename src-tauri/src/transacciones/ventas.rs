@@ -44,6 +44,20 @@ pub struct ProductoPos {
     pub alicuota_iva_bps: u32,
     /// Destacado en favoritos.
     pub favorito: bool,
+    /// ID de categoría asignada (si posee).
+    pub categoria_id: Option<i64>,
+    /// Nombre de categoría asignada (vacío si no posee).
+    pub categoria_nombre: String,
+    /// Stock mínimo configurado en milésimas.
+    pub stock_min_milli: i64,
+    /// `true` si el producto es un combo compuesto.
+    pub es_combo: bool,
+    /// `true` si el producto es pesable/balanza.
+    pub es_pesable: bool,
+    /// `true` si tiene variantes activas cargadas.
+    pub tiene_variantes: bool,
+    /// `true` si el comercio permite vender con stock negativo.
+    pub permitir_stock_negativo: bool,
     /// Hash SHA-256 de imagen WebP asociada (vacío si no tiene).
     pub imagen_hash: String,
     /// Texto alternativo de accesibilidad de la imagen.
@@ -306,12 +320,53 @@ pub fn listar_productos_pos(
     actor: &ContextoSesion,
     busqueda: Option<&str>,
     limite: Option<i64>,
+    categoria_id: Option<i64>,
+    ocultar_sin_stock: Option<bool>,
 ) -> Result<Vec<ProductoPos>, ErrorMostrador> {
-    let lim = limite.unwrap_or(60).clamp(1, 200);
+    let lim = limite.unwrap_or(120).clamp(1, 500);
     let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
+    let permitir_neg = leer_config_i64(conn, "permitir_stock_negativo", 0) == 1;
     let q_limpio = busqueda.map(str::trim).filter(|s| !s.is_empty());
+    let filtro_cat_sql = if categoria_id.is_some() {
+        " AND p.categoria_id = ?4"
+    } else {
+        ""
+    };
+    let filtro_stock_sql = if ocultar_sin_stock.unwrap_or(false) && !permitir_neg {
+        " AND (p.controla_stock = 0 OR p.es_combo = 1 OR p.stock_milli > 0)"
+    } else {
+        ""
+    };
 
     let mut out = Vec::new();
+    let map_fila = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ProductoPos> {
+        Ok(ProductoPos {
+            id: r.get(0)?,
+            sku: r.get(1)?,
+            codigo_barras: r.get(2)?,
+            nombre: r.get(3)?,
+            variante: r.get(4)?,
+            unidad: r.get(5)?,
+            permite_decimales: r.get::<_, i64>(6)? != 0,
+            paso_milli: r.get(7)?,
+            precio_centavos: r.get(8)?,
+            costo_centavos: if ver_costos { Some(r.get(9)?) } else { None },
+            stock_milli: r.get(10)?,
+            controla_stock: r.get::<_, i64>(11)? != 0,
+            alicuota_iva_bps: u32::try_from(r.get::<_, i64>(12)?).unwrap_or(2100),
+            favorito: r.get::<_, i64>(13)? != 0,
+            imagen_hash: r.get(14)?,
+            imagen_alt: r.get(15)?,
+            categoria_id: r.get(16)?,
+            categoria_nombre: r.get(17)?,
+            stock_min_milli: r.get(18)?,
+            es_combo: r.get::<_, i64>(19)? != 0,
+            es_pesable: r.get::<_, i64>(20)? != 0,
+            tiene_variantes: r.get::<_, i64>(21)? != 0,
+            permitir_stock_negativo: permitir_neg,
+        })
+    };
+
     if let Some(q) = q_limpio {
         let fts_q = construir_query_fts(q);
         let like = format!("%{q}%");
@@ -338,40 +393,34 @@ pub fn listar_productos_pos(
                     COALESCE(u.permite_decimales, 0),
                     COALESCE(u.paso_milli, 1000),
                     p.precio_centavos, p.costo_centavos, p.stock_milli, p.controla_stock,
-                    COALESCE(a.tasa_bps, 2100), p.favorito, p.imagen_hash, p.imagen_alt
+                    COALESCE(a.tasa_bps, 2100), p.favorito, p.imagen_hash, p.imagen_alt,
+                    p.categoria_id, COALESCE(cat.nombre, ''), p.stock_min_milli,
+                    p.es_combo, p.es_pesable,
+                    EXISTS(SELECT 1 FROM producto_variantes pv WHERE pv.producto_id = p.id AND pv.activa = 1)
              FROM productos p
              LEFT JOIN unidades_medida u ON u.id = p.unidad_id
              LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-             WHERE p.activo = 1 AND {where_q}
+             LEFT JOIN categorias cat ON cat.id = p.categoria_id
+             WHERE p.activo = 1 AND {where_q}{filtro_cat_sql}{filtro_stock_sql}
              ORDER BY p.favorito DESC, p.nombre ASC
              LIMIT ?3"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let filas = stmt.query_map(params![p1, q, lim], |r| {
-            Ok(ProductoPos {
-                id: r.get(0)?,
-                sku: r.get(1)?,
-                codigo_barras: r.get(2)?,
-                nombre: r.get(3)?,
-                variante: r.get(4)?,
-                unidad: r.get(5)?,
-                permite_decimales: r.get::<_, i64>(6)? != 0,
-                paso_milli: r.get(7)?,
-                precio_centavos: r.get(8)?,
-                costo_centavos: if ver_costos { Some(r.get(9)?) } else { None },
-                stock_milli: r.get(10)?,
-                controla_stock: r.get::<_, i64>(11)? != 0,
-                alicuota_iva_bps: u32::try_from(r.get::<_, i64>(12)?).unwrap_or(2100),
-                favorito: r.get::<_, i64>(13)? != 0,
-                imagen_hash: r.get(14)?,
-                imagen_alt: r.get(15)?,
-            })
-        })?;
+        let filas = if let Some(cid) = categoria_id {
+            stmt.query_map(params![p1, q, lim, cid], map_fila)?
+        } else {
+            stmt.query_map(params![p1, q, lim], map_fila)?
+        };
         for f in filas {
             out.push(f?);
         }
     } else {
-        let mut stmt = conn.prepare(
+        let cat_sin_q = if categoria_id.is_some() {
+            " AND p.categoria_id = ?2"
+        } else {
+            ""
+        };
+        let sql = format!(
             "SELECT p.id, p.sku,
                     COALESCE((SELECT cb.codigo FROM producto_codigos_barras cb WHERE cb.producto_id = p.id ORDER BY cb.es_principal DESC, cb.id ASC LIMIT 1), ''),
                     p.nombre, p.variante,
@@ -379,34 +428,24 @@ pub fn listar_productos_pos(
                     COALESCE(u.permite_decimales, 0),
                     COALESCE(u.paso_milli, 1000),
                     p.precio_centavos, p.costo_centavos, p.stock_milli, p.controla_stock,
-                    COALESCE(a.tasa_bps, 2100), p.favorito, p.imagen_hash, p.imagen_alt
+                    COALESCE(a.tasa_bps, 2100), p.favorito, p.imagen_hash, p.imagen_alt,
+                    p.categoria_id, COALESCE(cat.nombre, ''), p.stock_min_milli,
+                    p.es_combo, p.es_pesable,
+                    EXISTS(SELECT 1 FROM producto_variantes pv WHERE pv.producto_id = p.id AND pv.activa = 1)
              FROM productos p
              LEFT JOIN unidades_medida u ON u.id = p.unidad_id
              LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-             WHERE p.activo = 1
+             LEFT JOIN categorias cat ON cat.id = p.categoria_id
+             WHERE p.activo = 1{cat_sin_q}{filtro_stock_sql}
              ORDER BY p.favorito DESC, p.nombre ASC
-             LIMIT ?1",
-        )?;
-        let filas = stmt.query_map([lim], |r| {
-            Ok(ProductoPos {
-                id: r.get(0)?,
-                sku: r.get(1)?,
-                codigo_barras: r.get(2)?,
-                nombre: r.get(3)?,
-                variante: r.get(4)?,
-                unidad: r.get(5)?,
-                permite_decimales: r.get::<_, i64>(6)? != 0,
-                paso_milli: r.get(7)?,
-                precio_centavos: r.get(8)?,
-                costo_centavos: if ver_costos { Some(r.get(9)?) } else { None },
-                stock_milli: r.get(10)?,
-                controla_stock: r.get::<_, i64>(11)? != 0,
-                alicuota_iva_bps: u32::try_from(r.get::<_, i64>(12)?).unwrap_or(2100),
-                favorito: r.get::<_, i64>(13)? != 0,
-                imagen_hash: r.get(14)?,
-                imagen_alt: r.get(15)?,
-            })
-        })?;
+             LIMIT ?1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let filas = if let Some(cid) = categoria_id {
+            stmt.query_map(params![lim, cid], map_fila)?
+        } else {
+            stmt.query_map([lim], map_fila)?
+        };
         for f in filas {
             out.push(f?);
         }
@@ -743,6 +782,81 @@ pub fn confirmar_venta(
             entrada.token_autorizacion.as_deref(),
             "pos.price_override",
         )?;
+    }
+
+    // Validar consumo acumulado por producto/variante (cierra líneas duplicadas + combos).
+    if !permitir_negativo {
+        let mut consumo_prod: std::collections::BTreeMap<i64, i64> =
+            std::collections::BTreeMap::new();
+        let mut consumo_var: std::collections::BTreeMap<i64, i64> =
+            std::collections::BTreeMap::new();
+        for l in &calculadas {
+            if let Some(vid) = l.variante_id {
+                if l.controla_stock {
+                    let e = consumo_var.entry(vid).or_insert(0);
+                    *e = e.saturating_add(l.cantidad_milli);
+                }
+            }
+            if let Some(pid) = l.producto_id {
+                if l.es_combo {
+                    let mut stmt_cc = tx.prepare(
+                        "SELECT cc.componente_producto_id, cc.cantidad_milli, p.controla_stock
+                         FROM combo_componentes cc
+                         JOIN productos p ON p.id = cc.componente_producto_id
+                         WHERE cc.combo_producto_id = ?1",
+                    )?;
+                    let comps = stmt_cc
+                        .query_map([pid], |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, i64>(2)?,
+                            ))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    for (cid, cant_comp, cctrl) in comps {
+                        if cctrl == 0 {
+                            continue;
+                        }
+                        let c_uso = i64::try_from(
+                            (i128::from(cant_comp) * i128::from(l.cantidad_milli) + 500) / 1000,
+                        )
+                        .unwrap_or(0);
+                        let e = consumo_prod.entry(cid).or_insert(0);
+                        *e = e.saturating_add(c_uso);
+                    }
+                } else if l.controla_stock {
+                    let e = consumo_prod.entry(pid).or_insert(0);
+                    *e = e.saturating_add(l.cantidad_milli);
+                }
+            }
+        }
+        for (pid, req) in consumo_prod {
+            let (nom, stk): (String, i64) = tx.query_row(
+                "SELECT nombre, stock_milli FROM productos WHERE id = ?1",
+                [pid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if stk < req {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "Stock insuficiente para '{nom}': disponible {}.",
+                    crate::core::dinero::formatear_milesimas_es(Milesimas(stk.max(0)))
+                )));
+            }
+        }
+        for (vid, req) in consumo_var {
+            let (sku_v, stk_v): (String, i64) = tx.query_row(
+                "SELECT sku_variante, stock_milli FROM producto_variantes WHERE id = ?1",
+                [vid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if stk_v < req {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "Stock insuficiente en la variante '{sku_v}': disponible {}.",
+                    crate::core::dinero::formatear_milesimas_es(Milesimas(stk_v.max(0)))
+                )));
+            }
+        }
     }
 
     let descuento_centavos = aplicar_bps_half_up(subtotal, entrada.descuento_bps)?;

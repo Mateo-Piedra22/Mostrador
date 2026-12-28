@@ -41,6 +41,13 @@ export interface ProductoPos {
   controla_stock: boolean;
   alicuota_iva_bps: number;
   favorito: boolean;
+  categoria_id?: number | null;
+  categoria_nombre?: string;
+  stock_min_milli?: number;
+  es_combo?: boolean;
+  es_pesable?: boolean;
+  tiene_variantes?: boolean;
+  permitir_stock_negativo?: boolean;
   imagen_hash?: string | undefined;
   imagen_alt?: string | undefined;
 }
@@ -329,12 +336,19 @@ export async function listarDenominacionesEfectivo(): Promise<DenominacionEfecti
   });
 }
 
-export async function listarProductosPos(busqueda?: string, limite = 60): Promise<ProductoPos[]> {
+export async function listarProductosPos(
+  busqueda?: string,
+  limite = 120,
+  categoriaId?: number | null,
+  ocultarSinStock?: boolean,
+): Promise<ProductoPos[]> {
   if (!enEntornoTauri()) return [];
   return invocarSeguro<ProductoPos[]>("listar_productos_pos", {
     token: obtenerTokenSesion(),
     busqueda: busqueda ?? null,
     limite,
+    categoriaId: categoriaId ?? null,
+    ocultarSinStock: ocultarSinStock ?? null,
   });
 }
 

@@ -740,4 +740,127 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[test]
+    fn confirmar_venta_rechaza_lineas_duplicadas_que_superan_stock() {
+        let (bd, pid, _) = crear_entorno();
+        bd.con_conexion(|conn| {
+            let actor = seguridad::resolver_sesion(conn, None)?;
+            // Stock disponible: 10 u. Dos líneas de 6 u. + 5 u. = 11 u. deben rechazarse.
+            let res = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![
+                        ventas::EntradaItemVenta {
+                            producto_id: Some(pid),
+                            variante_id: None,
+                            sku: "SKU-1".to_string(),
+                            nombre: "Café Test".to_string(),
+                            variante: String::new(),
+                            unidad: "u.".to_string(),
+                            cantidad_milli: 6_000,
+                            precio_unit_centavos: 10_000,
+                            costo_unit_centavos: 5_000,
+                            alicuota_iva_bps: 2100,
+                            nota: String::new(),
+                        },
+                        ventas::EntradaItemVenta {
+                            producto_id: Some(pid),
+                            variante_id: None,
+                            sku: "SKU-1".to_string(),
+                            nombre: "Café Test".to_string(),
+                            variante: String::new(),
+                            unidad: "u.".to_string(),
+                            cantidad_milli: 5_000,
+                            precio_unit_centavos: 10_000,
+                            costo_unit_centavos: 5_000,
+                            alicuota_iva_bps: 2100,
+                            nota: String::new(),
+                        },
+                    ],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "efectivo".to_string(),
+                        monto_centavos: 110_000,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 110_000,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                },
+            );
+            let err = match res {
+                Ok(_) => {
+                    return Err(crate::error::ErrorMostrador::Validacion(
+                        "Debía rechazar la suma acumulada > stock".to_string(),
+                    ));
+                }
+                Err(e) => e,
+            };
+            assert!(
+                err.to_string().contains("Stock insuficiente"),
+                "Error inesperado: {err}"
+            );
+
+            let stock_actual: i64 = conn.query_row(
+                "SELECT stock_milli FROM productos WHERE id = ?1",
+                [pid],
+                |r| r.get(0),
+            )?;
+            assert_eq!(stock_actual, 10_000);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn listar_productos_pos_filtra_categoria_y_oculta_sin_stock() {
+        let (bd, pid_con_stock, _) = crear_entorno();
+        bd.con_conexion(|conn| {
+            let actor = seguridad::resolver_sesion(conn, None)?;
+            conn.execute(
+                "INSERT INTO categorias (nombre, color, orden, activa) VALUES ('Bebidas', '#1d4ed8', 1, 1)",
+                [],
+            )?;
+            let cat_bebidas = conn.last_insert_rowid();
+            conn.execute(
+                "UPDATE productos SET categoria_id = ?1 WHERE id = ?2",
+                [cat_bebidas, pid_con_stock],
+            )?;
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, categoria_id, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
+                 VALUES ('SKU-0', 'Agua Sin Stock', ?1, 500, 1000, 0, 1, '2026-12-27 10:00:00')",
+                [cat_bebidas],
+            )?;
+            let visibles = ventas::listar_productos_pos(
+                conn,
+                &actor,
+                None,
+                Some(50),
+                Some(cat_bebidas),
+                Some(true),
+            )?;
+            assert_eq!(visibles.len(), 1);
+            assert_eq!(visibles[0].sku, "SKU-1");
+            assert_eq!(visibles[0].categoria_id, Some(cat_bebidas));
+
+            let todos = ventas::listar_productos_pos(
+                conn,
+                &actor,
+                None,
+                Some(50),
+                Some(cat_bebidas),
+                Some(false),
+            )?;
+            assert_eq!(todos.len(), 2);
+            Ok(())
+        })
+        .unwrap();
+    }
 }

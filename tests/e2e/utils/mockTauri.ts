@@ -494,8 +494,23 @@ export async function instalarMockTauriEnPagina(
           case "listar_denominaciones_efectivo": return denominaciones;
           case "listar_productos_pos": {
             const q = String(args.busqueda ?? "").toLowerCase();
-            const filtrados = productos.filter((p) => !q || p.nombre.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q));
-            return filtrados.slice(0, 200);
+            const catId = args.categoriaId != null ? Number(args.categoriaId) : null;
+            const ocultarSinStock = Boolean(args.ocultarSinStock);
+            const limite = Number(args.limite ?? 200);
+            const filtrados = productos.filter((p) => {
+              if (q && !p.nombre.toLowerCase().includes(q) && !p.sku.toLowerCase().includes(q)) {
+                return false;
+              }
+              if (catId != null && p.categoria_id !== catId) return false;
+              if (ocultarSinStock && p.controla_stock && !p.es_combo && p.stock_milli <= 0) {
+                return false;
+              }
+              return true;
+            });
+            return filtrados.slice(0, limite).map((p) => ({
+              ...p,
+              permitir_stock_negativo: false,
+            }));
           }
           case "listar_productos_catalogo": {
             const q = String(args.busqueda ?? "").toLowerCase();

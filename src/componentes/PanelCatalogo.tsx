@@ -16,6 +16,10 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { truncarMedio } from "../lib/soporte";
+import { Combobox } from "./ui/Combobox";
+import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { Select } from "./ui/Select";
+import { Switch } from "./ui/Switch";
 import {
   MiniaturaProducto,
   SelectorImagenProducto,
@@ -104,6 +108,10 @@ export function PanelCatalogo() {
   const [pestana, setPestana] = useState<PestanaCatalogo>("productos");
   const [busqueda, setBusqueda] = useState("");
   const [soloBajoStock, setSoloBajoStock] = useState(false);
+  const [catFiltroId, setCatFiltroId] = useState("");
+  const [estadoFiltro, setEstadoFiltro] = useState<"todos" | "activos" | "inactivos">("activos");
+  const [tipoFiltro, setTipoFiltro] = useState<"todos" | "simple" | "combo" | "pesable">("todos");
+  const [soloSinStock, setSoloSinStock] = useState(false);
   const [offset, setOffset] = useState(0);
   const [totalProductos, setTotalProductos] = useState(0);
   const [productos, setProductos] = useState<ProductoCatalogo[]>([]);
@@ -229,10 +237,25 @@ export function PanelCatalogo() {
   const cargarProductos = useCallback(async () => {
     try {
       const [pagina, kdx] = await Promise.all([
-        listarProductosCatalogo(busqueda, null, false, soloBajoStock, LIMITE_PAGINA, offset),
+        listarProductosCatalogo(
+          busqueda,
+          catFiltroId ? Number(catFiltroId) : null,
+          estadoFiltro === "activos",
+          soloBajoStock,
+          LIMITE_PAGINA,
+          offset,
+        ),
         listarKardex(editId, 30),
       ]);
-      setProductos(pagina.items);
+      const filtrados = pagina.items.filter((p) => {
+        if (estadoFiltro === "inactivos" && p.activo) return false;
+        if (soloSinStock && (!p.controla_stock || p.es_combo || p.stock_milli > 0)) return false;
+        if (tipoFiltro === "simple" && (p.es_combo || p.es_pesable)) return false;
+        if (tipoFiltro === "combo" && !p.es_combo) return false;
+        if (tipoFiltro === "pesable" && !p.es_pesable) return false;
+        return true;
+      });
+      setProductos(filtrados);
       setTotalProductos(pagina.total);
       setKardex(kdx);
       for (const p of pagina.items) {
@@ -252,7 +275,7 @@ export function PanelCatalogo() {
         texto: extraerMensajeError(err, "No se pudo cargar el listado de productos."),
       });
     }
-  }, [busqueda, soloBajoStock, offset, editId]);
+  }, [busqueda, catFiltroId, estadoFiltro, soloBajoStock, soloSinStock, tipoFiltro, offset, editId]);
 
   const cargarTodo = useCallback(async () => {
     await Promise.all([cargarEstaticos(), cargarProductos()]);
@@ -1286,12 +1309,78 @@ export function PanelCatalogo() {
             </section>
           )}
 
-          <section className="card">
+          <section className="card form-stack">
             <div className="card-head">
-              <h2>Listado de productos</h2>
-              <div className="acciones-fila">
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <Search size={15} aria-hidden="true" />
+              <h2>Listado de productos ({totalProductos})</h2>
+            </div>
+            <FiltrosColapsables
+              ariaLabel="Filtros del catálogo"
+              claveStorage="mostrador_catalogo_filtros"
+              filtrosActivos={((): FiltroActivoResumen[] => {
+                const res: FiltroActivoResumen[] = [];
+                if (catFiltroId) {
+                  const cat = categorias.find((c) => String(c.id) === catFiltroId);
+                  res.push({
+                    clave: "cat",
+                    etiqueta: cat ? cat.nombre : "Categoría",
+                    onQuitar: () => {
+                      setCatFiltroId("");
+                      setOffset(0);
+                    },
+                  });
+                }
+                if (estadoFiltro !== "activos") {
+                  res.push({
+                    clave: "est",
+                    etiqueta: estadoFiltro === "inactivos" ? "Inactivos" : "Activos e inactivos",
+                    onQuitar: () => {
+                      setEstadoFiltro("activos");
+                      setOffset(0);
+                    },
+                  });
+                }
+                if (tipoFiltro !== "todos") {
+                  res.push({
+                    clave: "tipo",
+                    etiqueta:
+                      tipoFiltro === "combo"
+                        ? "Combos"
+                        : tipoFiltro === "pesable"
+                          ? "Pesables"
+                          : "Simples",
+                    onQuitar: () => setTipoFiltro("todos"),
+                  });
+                }
+                if (soloBajoStock) {
+                  res.push({
+                    clave: "bajo",
+                    etiqueta: "Bajo stock",
+                    onQuitar: () => {
+                      setSoloBajoStock(false);
+                      setOffset(0);
+                    },
+                  });
+                }
+                if (soloSinStock) {
+                  res.push({
+                    clave: "sin_stock",
+                    etiqueta: "Sin stock",
+                    onQuitar: () => setSoloSinStock(false),
+                  });
+                }
+                return res;
+              })()}
+              onLimpiarTodo={() => {
+                setCatFiltroId("");
+                setEstadoFiltro("activos");
+                setTipoFiltro("todos");
+                setSoloBajoStock(false);
+                setSoloSinStock(false);
+                setOffset(0);
+              }}
+              buscador={
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                  <Search size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
                   <input
                     type="search"
                     aria-label="Buscar producto por SKU, nombre o código"
@@ -1301,24 +1390,74 @@ export function PanelCatalogo() {
                       setBusqueda(e.target.value);
                       setOffset(0);
                     }}
+                    style={{ flex: 1, minWidth: 0 }}
                   />
                 </div>
-                <label className="chip" style={{ cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={soloBajoStock}
-                    onChange={(e) => {
-                      setSoloBajoStock(e.target.checked);
-                      setOffset(0);
-                    }}
-                  />{" "}
-                  Bajo stock
-                </label>
+              }
+              accionesDerecha={
                 <button type="button" className="btn btn-sm" onClick={() => void cargarTodo()}>
                   <RefreshCw size={14} aria-hidden="true" /> Refrescar
                 </button>
+              }
+            >
+              <div className="campo">
+                <label htmlFor="cat-filtro-cat">Categoría</label>
+                <Combobox
+                  id="cat-filtro-cat"
+                  opciones={[
+                    { valor: "", etiqueta: "Todas las categorías" },
+                    ...categorias.map((c) => ({ valor: String(c.id), etiqueta: c.nombre })),
+                  ]}
+                  valor={catFiltroId}
+                  placeholder="Todas las categorías"
+                  onChange={(val) => {
+                    setCatFiltroId(val);
+                    setOffset(0);
+                  }}
+                />
               </div>
-            </div>
+              <Select
+                id="cat-filtro-estado"
+                etiqueta="Estado"
+                value={estadoFiltro}
+                onChange={(e) => {
+                  setEstadoFiltro(e.target.value as "todos" | "activos" | "inactivos");
+                  setOffset(0);
+                }}
+                opciones={[
+                  { valor: "activos", etiqueta: "Solo activos" },
+                  { valor: "todos", etiqueta: "Activos e inactivos" },
+                  { valor: "inactivos", etiqueta: "Solo inactivos" },
+                ]}
+              />
+              <Select
+                id="cat-filtro-tipo"
+                etiqueta="Tipo de producto"
+                value={tipoFiltro}
+                onChange={(e) =>
+                  setTipoFiltro(e.target.value as "todos" | "simple" | "combo" | "pesable")
+                }
+                opciones={[
+                  { valor: "todos", etiqueta: "Todos" },
+                  { valor: "simple", etiqueta: "Simples" },
+                  { valor: "combo", etiqueta: "Combos" },
+                  { valor: "pesable", etiqueta: "Pesables" },
+                ]}
+              />
+              <Switch
+                etiqueta="Solo bajo stock"
+                activo={soloBajoStock}
+                onChange={(v) => {
+                  setSoloBajoStock(v);
+                  setOffset(0);
+                }}
+              />
+              <Switch
+                etiqueta="Solo sin stock"
+                activo={soloSinStock}
+                onChange={setSoloSinStock}
+              />
+            </FiltrosColapsables>
             <div
               ref={listaScrollRef}
               className="lista-virtual-contenedor"
