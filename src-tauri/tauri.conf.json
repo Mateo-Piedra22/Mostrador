@@ -45,9 +45,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwMDAwMDAwMDAwMDAwMDAKUldTQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQT0K",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ0NzJERDcxOURDODJCRjEKUldUeEs4aWRjZDF5MU5hVWhWVlFEVHlzd2ZDN2FzRHFjUGtiMUZOeXJOZTZhczVlY2xlNFdRQmgK",
       "endpoints": [
-        "https://github.com/mostrador-pos/mostrador/releases/latest/download/latest.json"
+        "https://github.com/Mateo-Piedra22/Mostrador/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"
