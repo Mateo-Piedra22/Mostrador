@@ -120,7 +120,22 @@
 - [x] Versión `0.7.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` (`VERSION_APP`) y `CHANGELOG.md`
 - [x] `pnpm verificar:todo` alineado a los gates de `AGENTS.md §5` (coverage, docs, UI, IPC, Playwright, fmt, clippy `--locked`, cargo test `--locked`)
 - [x] `release.yml` con 4 jobs de verificación (incluye E2E Playwright con artefactos `if: failure()`), `cargo-audit@0.23.0`, validación `latest.json` y release en **borrador** por defecto en tags `v*`
-- [ ] Publicar tag `v0.7.0` y promover el release borrador a público tras revisión manual
+- [x] Publicar tag `v0.7.0` (superado por `v0.8.0`)
+
+## Remediación Total `v0.8.0` (Fases F1–F8)
+- [x] F1: toasts Top Layer (`popover="manual"`), `MenuUsuario` agrupado y compacto, `PopoverAlertas` en portal + snooze `"Indefinido"` real, `@media print`/`beforeprint` sin fondo, RBAC en `App.tsx`/`navegacion.ts`, `cargandoSesion`, `Drawer` anti-drag, `useModalAccesible` + `hayCapaModalAbierta()` en `atajos.ts` (`cb209ca`)
+- [x] F2: tokens WCAG 1.4.11 (`--line >= 3,12:1`), sistema de layout (`PageHeader`, `KpiStrip`, `SeccionCard`, `.grid-12`, `.config-rail-layout`), primitivas endurecidas y armonización de las 12 vistas no-POS + 6 tablas crudas migradas a `<TablaDatos>` (`5e0e989`)
+- [x] F3: `PanelPos` modularizado en `src/componentes/pos/`, 2 columnas desde `960×640`, `ajuste_bps` mixto e `ivaTotalEstimado` exactos en `BigInt`, `escanerHid.ts` ES/GS1 día `00`, `ModalCobroDigital` endurecido (`e85457d`)
+- [x] F4: actualizador directo con `actualizacion://progreso` throttled, `version_esperada`, cierre ordenado de hilos/WAL, errores honestos 404/borrador, `obtener_historial_cambios()` sobre `CHANGELOG.md` embebido, `TabActualizaciones` + `<Drawer>` solo lectura para cajero (`a3b8da3`)
+- [x] F5: remediación de flujos operativos y gestión (`condicion_iva`, prefs personales, `Por billetes` vs `Importe manual`, devoluciones parciales, presupuestos, `DrawerProducto`, variantes/combos/CSV, `actualizar_precio_venta` en Compras, `Promise.allSettled`, `FormularioImpresora`, `ModalEscanerMovil`, Etiquetas, contextos e `ipc.ts`) (`9d66e73`)
+- [x] F6: `fixtures/contratos.json` SSOT ↔ `constantes.ts` ↔ `contratos.rs`, `CodigoQr` sin colores nombrados, `public/tema-init.js` CSP-safe, `0` `style={{}}` fuera de allowlist, `webapp_movil.rs` synced con `tokens.css`, `verificar-ui`/`verificar-ipc` endurecidos (`9b85ba4`)
+- [x] F7: blindaje crítico backend Rust, migración `017_integridad_restricciones.sql` (`59` tablas, `66/66` FKs), ARCA, Mercado Pago, SQLite recovery, `db/perfil.rs`, Seguridad/Argon2id/WebP async, `escpos.rs` + `escaner/*` TLS `NameConstraints`/DPAPI y negocio (`03ef7ef`)
+- [x] F8: E2E honestos (`32/32`, cero `waitForTimeout`, `960×640`, `f8-flujos-reales.spec.ts`), cobertura Vitest real (`296/296`, `76,39%` líneas, pisos `74/71/67/66`) y archivo SHA-256 de `data/` fuera de OneDrive (`c2ee529`)
+
+## Cierre y release `v0.8.0`
+- [x] `pnpm docs:generar && pnpm docs:verificar` (`docs/ESQUEMA_BD.md` `001–017` y `docs/COMANDOS_IPC.md` `148` comandos)
+- [x] Versión `0.8.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` y `CHANGELOG.md`
+- [x] Push `main` + tag anotado `v0.8.0` disparando `.github/workflows/release.yml`
 
 ## Validaciones externas / físicas pendientes (hacia `v1.0.0`)
 - [ ] Emitir Factura A/B/C + NC real en **Homologación / Producción ARCA** con certificado propio y verificar QR `arca.gob.ar`

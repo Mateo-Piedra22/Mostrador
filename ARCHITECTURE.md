@@ -28,9 +28,9 @@ Mostrador/
         ├── actualizador/         # Verificación e instalación firmada con checkpoint WAL
         ├── arca/                 # DPAPI secretos, certificados X.509, qr_matriz, transporte, wsaa, wsfe, cobros_digitales, mercadopago
         ├── catalogo/             # Auxiliares, FTS5, productos, variantes/lotes/series, WebP, CSV, balanzas, compras
-        ├── comandos/             # 147 comandos #[tauri::command] con RBAC explícito (incl. comandos/escaner.rs)
+        ├── comandos/             # 148 comandos #[tauri::command] con RBAC explícito (incl. comandos/escaner.rs)
         ├── core/                 # Dinero exacto (i64/i128), fechas locales AR y validaciones SSOT
-        ├── db/                   # SQLite WAL, migraciones 001–016 (59 tablas), perfil_comercio y migrador legacy
+        ├── db/                   # SQLite WAL, migraciones 001–017 (59 tablas), perfil_comercio y migrador legacy
         ├── escaner/              # Servidor LAN opt-in (mod.rs, certificados.rs, servidor.rs, webapp_movil.rs)
         ├── impresion/            # ESC/POS PC858, winspool.drv RAW Unicode, comprobante.rs y etiquetas.rs
         ├── logging.rs            # Registro de errores con scrubbing en `registro_errores` y archivo rotativo
@@ -119,7 +119,8 @@ flowchart LR
   13. `013_integridad_operativa.sql` — Tabla `registro_errores` e índice parcial único de turno abierto por caja física.
   14. `014_alertas_descartadas.sql` — Persistencia de alertas operativas descartadas/snooze por `(id, clave_entidad)`.
   15. `015_usuario_preferencias.sql` — Preferencias UI aisladas por usuario autenticado (máx. 64 KiB, deep-merge estricto).
-  16. `016_snapshot_y_fks.sql` — `venta_items.componentes_snapshot_json` (receta de combos vendidos) y `ON DELETE RESTRICT` en `venta_item_lotes.{producto_id,lote_id}` y `cliente_movimientos.cliente_id` (**`59` tablas, `64/64` FKs indexadas, `0` sin índice líder**).
+  16. `016_snapshot_y_fks.sql` — `venta_items.componentes_snapshot_json` (receta de combos vendidos) y `ON DELETE RESTRICT` en `venta_item_lotes.{producto_id,lote_id}` y `cliente_movimientos.cliente_id`.
+17. `017_integridad_restricciones.sql` — `ON DELETE RESTRICT` en `proveedor_movimientos`, `movimientos_stock`, `historial_precios` y `producto_series`; FKs `medio_pago_codigo -> medios_pago(codigo)` con índice líder en `venta_pagos` y `devoluciones`; `CHECK`s de montos, cuotas, estados y `repone_stock` (**`59` tablas, `66/66` FKs indexadas, `0` sin índice líder**).
 
 *(Detalle exacto autogenerado en [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md); duplicaciones de configuración conocidas marcadas allí bajo estado SSOT.)*
 

@@ -3,7 +3,7 @@
 **Fecha:** 2026-12-28 · **Base auditada:** `v0.7.0` (`HEAD ffedeed`) · **Idioma obligatorio:** `es-AR`  
 **Alcance:** Auditoría integral en frío de **todo** el repositorio: estilos y primitivas UI (**42 archivos**), paneles de gestión/contextos/`src/lib/` (**51 archivos**), backend Rust completo + **16 migraciones SQL (`001`–`016`)**, scripts de verificación, workflows CI/CD, capturas reales en Chromium vía Playwright, y los **5 ejes adicionales** exigidos por el usuario (actualizador directo con progreso, changelogs en Configuración, armonización total de bloques/tablas/pestañas, rediseño agrupado de `MenuUsuario`, y erradicación de hardcodeos/estilos inline con SSOT obligatorio).
 
-> **Advertencia de estado:** Este documento es un **plan de remediación listo para aprobar**. No se modificó ningún archivo de código fuente. Ninguna fase debe considerarse cerrada hasta cumplir su compuerta de verificación real (sin falsos verdes).
+> **Estado final (2026-12-29):** **EJECUTADO AL 100 % EN `v0.8.0` (Fases F1–F8 completadas y verificadas en verde).** `157/157` tests Rust (`--locked`), `296/296` tests Vitest (`76,39%` líneas), `32/32` tests Playwright E2E (`960×640`, cero `waitForTimeout`), `148/148` comandos IPC, `59` tablas / `66/66` FKs (`001–017`), `data/` archivada fuera de OneDrive.
 
 ---
 

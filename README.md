@@ -32,7 +32,7 @@
   </p>
 </div>
 
-> **Estado honesto (`v0.7.0` — Fases 11–20 + Auditoría R1–R5 completadas en código y compuerta automatizada):** Mostrador implementa en código la totalidad de los módulos operativos locales, rediseño ergonómico de POS y CRUDs modulares, pistola USB HID v2, escáner móvil por QR en LAN (HTTPS Vía A + captura nativa HTTP Vía B), seguridad endurecida y clientes pure-Rust para **ARCA WSAA/WSFEv1 (RG 5700 / RG 5616 / RG 5614 / QR v1 `arca.gob.ar`)**, **QR Transferencias 3.0 EMVCo (`ar.com.coelsa`)** y **Mercado Pago Orders/Point**.
+> **Estado honesto (`v0.8.0` — Fases 11–20 + Auditoría R1–R5 + Remediación Total F1–F8 completadas en código y compuerta automatizada):** Mostrador implementa en código la totalidad de los módulos operativos locales, sistema de layout unificado WCAG 2.2 AA+, POS modular desde `960×640`, actualizador directo con progreso y changelogs integrados, pistola USB HID v2, escáner móvil por QR en LAN (HTTPS Vía A + captura nativa HTTP Vía B), seguridad endurecida y clientes pure-Rust para **ARCA WSAA/WSFEv1 (RG 5700 / RG 5616 / RG 5614 / QR v1 `arca.gob.ar`)**, **QR Transferencias 3.0 EMVCo (`ar.com.coelsa`)** y **Mercado Pago Orders/Point**.
 >
 > **Validaciones externas y físicas pendientes (no ejecutadas en CI ni en este entorno):**
 > - Emisión en vivo con **certificado `.crt`/`.key` real de homologación o producción ARCA**.
@@ -46,13 +46,13 @@
 
 ## Por qué Mostrador
 
-- **Local-first**: opera sin Internet sobre **SQLite WAL + FTS5** en `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db` (fuera de carpetas sincronizadas como OneDrive, con detección `en_onedrive` en diagnóstico y lock de instancia única `mostrador.lock`; sobrescribible con `MOSTRADOR_DATA_DIR`). Esquema **`001–016`** (**59 tablas**, **64/64 FKs con índice líder**).
+- **Local-first**: opera sin Internet sobre **SQLite WAL + FTS5** en `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db` (fuera de carpetas sincronizadas como OneDrive, con detección `en_onedrive` en diagnóstico y lock de instancia única `mostrador.lock`; sobrescribible con `MOSTRADOR_DATA_DIR`). Esquema **`001–017`** (**59 tablas**, **66/66 FKs con índice líder**).
 - **Exactitud monetaria e impositiva**: todo importe se opera en `Centavos(i64)`, `Milesimas(i64)` y `PuntosBase(u32)` (`1050 = 10,5% IVA`) con cálculo intermedio `i128` y redondeo *half-up*, validado contra vectores compartidos (`fixtures/vectores_paridad.json`).
 - **Ergonomía de mostrador**: asistente inicial de 3 pasos (rubro, datos mínimos y ancho de ticket), arranque directo en **Vender**, temas **Papel**/**Obsidiana**, paletas **Lino**/**Lino Noche** y **ArgenPOS Cobalto**/**ArgenPOS Noche**, **densidad** (`comoda`/`compacta`), toasts SSOT en 6 posiciones configurables, alertas persistentes con snooze (`1h`/`hoy`/`24h`/`7d`/`indefinido`) en la topbar, `AvisoEnLinea` reutilizable, tarjetas uniformes, filtros colapsables flotantes, `Confirmar venta (F12)` sobre el fold (`1366×768` y `1024×768`), pestañas móviles `Catálogo`/`Ticket` en `390×844` y CRUDs modulares en `<Drawer>`.
 - **Pistola USB HID v2 y Escáner Móvil por QR**: cola FIFO async, limpieza automática en inputs `data-scanner-ok`, mapeo `ev.code` para teclados `es-AR`, GS1-128, QR fiscal/interno (`MST-PRES:`, `MST-VTA:`), calibrador en vivo y servidor LAN opt-in pure-Rust con **Vía A** (HTTPS ECDSA P-256 + SAS 4 dígitos), **Vía B** (captura nativa HTTP sin certificado), aviso de `60 s` en topbar, conteo rápido `sumar`/`fijar` con preview `actual → nuevo (delta)` y apagado limpio al cerrar sesión o restaurar respaldos.
 - **Seguridad nativa**: **Argon2id**, sesiones **CSPRNG** (SHA-256), token single-use de supervisor (aislado por actor), matriz de 25 permisos, **DPAPI `CurrentUser`** en Windows (sin fallback en texto plano fuera de Windows), `logging.rs` con scrubbing de secretos, `unsafe_code = "forbid"` y `clippy::unwrap_used` / `expect_used` / `panic` denegados (incluyendo tests).
 - **Base argentina**: CUIT Módulo 11, CBU/CVU doble DV BCRA, EAN-13/EAN-8 GS1, balanzas EAN-13 (`20–29`), billetes ARS en arqueo, comprobante X RG 1415, RG 5700/2025 (`$10.000.000` CF sin identificar), RG 5616 (`CondicionIVAReceptorId`) y RG 5614 (Ley 27.743 Transparencia Fiscal).
-- **Gates automatizados (`v0.7.0`, cierre de Auditoría R1–R5)**: **`123/123`** tests Rust (`--locked`), **`156/156`** tests Vitest (`28/28` archivos, cobertura **55,68 % Stmts / 53,20 % Branch / 47,27 % Funcs / 57,37 % Lines**), **`25/25`** tests Playwright E2E + **`axe-core`** (WCAG 2.2 AA+, 6 combinaciones `tema × paleta`, `0` violaciones críticas/serias), **`147/147`** comandos IPC documentados y verificados, **`64/64`** FKs con índice líder (`0` sin índice), `scripts/verificar-ui.mjs` (`95` archivos en `src/`), `0` vulnerabilidades en `pnpm audit --audit-level=high`, `vite build` sin warnings `> 500 kB` (`index` `225,77 kB`) y `0` errores de TypeScript (`src/` + `tests/e2e/`), ESLint y Clippy.
+- **Gates automatizados (`v0.8.0`, cierre de Remediación Total F1–F8)**: **`157/157`** tests Rust (`--locked`), **`296/296`** tests Vitest (`46/46` archivos, cobertura **73,97 % Stmts / 69,39 % Branch / 69,07 % Funcs / 76,39 % Lines**), **`32/32`** tests Playwright E2E + **`axe-core`** (WCAG 2.2 AA+, 6 combinaciones `tema × paleta`, viewport **`960×640`**, `0` `waitForTimeout`, `0` violaciones críticas/serias), **`148/148`** comandos IPC (`4` eventos) documentados y verificados con `fixtures/contratos.json`, **`66/66`** FKs con índice líder (`0` sin índice), `scripts/verificar-ui.mjs` (`105` archivos en `src/`, colores nombrados + allowlist `style={{}}`), `0` vulnerabilidades en `pnpm audit --audit-level=high`, `vite build` sin warnings `> 500 kB` y `0` errores de TypeScript (`src/` + `tests/e2e/`), ESLint y Clippy.
 
 ---
 
@@ -60,7 +60,7 @@
 
 | Módulo | Estado en código | Qué incluye hoy y verificación |
 | --- | :---: | --- |
-| **Fundación y datos** | Completo | Tauri v2 (`unsafe_code = "forbid"`), SQLite WAL (`rusqlite 0.44.0` / SQLite `3.55.0`), migraciones `001–016` (`59` tablas, `64/64` FKs con índice líder, `ON DELETE RESTRICT` en tablas históricas), `mostrador.lock`, `logging.rs`, migrador Blood v1–v7, actualizador firmado minisign y CI/CD con Playwright (`if: failure()`), `cargo-audit@0.23.0` y cobertura. |
+| **Fundación y datos** | Completo | Tauri v2 (`unsafe_code = "forbid"`), SQLite WAL (`rusqlite 0.44.0` / SQLite `3.55.0`), migraciones `001–017` (`59` tablas, `66/66` FKs con índice líder, `ON DELETE RESTRICT` en tablas históricas), `mostrador.lock`, `logging.rs`, migrador Blood v1–v7, actualizador directo firmado minisign con progreso en vivo + `TabActualizaciones`, y CI/CD con Playwright (`if: failure()`), `cargo-audit@0.23.0` y cobertura. |
 | **Seguridad y RBAC** | Completo | Argon2id, sesiones revocables, rate-limiting aislado en `autorizar_supervisor`, token single-use de supervisor sin bypass entre `pos.discount` y `pos.price_override`, 25 permisos, Ley 25.326 restringida (`audit.view` / `config.manage`), costos protegidos (`Option<i64>`), cierre ciego real y DPAPI `CurrentUser`. |
 | **Core transaccional (POS)** | Completo | Asistente inicial de 3 pasos y arranque directo en Vender, atajos `Ctrl+K`, `Ctrl+L`, `?`, `Escape`, `F2`, `F4`, `F6`, `F8`, `F9`, `F10` (reimprimir último comprobante) y `F12` (pausados ante `<dialog open>`), tarjetas uniformes con stock inline, `Vaciar`, `Nota`, `paso_milli` real, cantidad inline editable, recálculo en vivo de lista de precios, lock anti doble cobro, validación `faltanteMulti`/`excedenteMulti`, presupuestos reales con `Ver`/Imprimir/`+ Nuevo` y estado `cerrado`, Drawers en Ventas/Clientes/Compras. |
 | **Catálogo, balanzas, CSV e imágenes** | Completo | 5 monolitos descompuestos en submódulos `< 490 LOC`, `<Drawer>` de producto con los 11 campos antes ocultos, buscador server-side en Compras (sin tope de 200), FTS5 sanitizado, SKU automático (5 modos), WebP local sin EXIF (límites pre-decode en Fase 16), variantes/lotes FEFO/series/combos/listas/promos, balanzas EAN-13 y CSV (`es-AR`, anti *formula injection*). |
@@ -74,7 +74,7 @@
 
 ```mermaid
 flowchart LR
-    UI["Frontend React 19 (lazy)\nTypeScript estricto + Vite + ui/"] --> IPC["Comandos IPC Tauri v2\n(147 comandos · RBAC por permiso)"]
+    UI["Frontend React 19 (lazy)\nTypeScript estricto + Vite + ui/"] --> IPC["Comandos IPC Tauri v2\n(148 comandos · RBAC por permiso)"]
     IPC --> DOM["Módulos Rust de Dominio\ncore · seguridad · transacciones · catalogo\nimpresion · reportes · arca · escaner"]
     DOM --> DB[("SQLite WAL + FTS5\n...\\Mostrador\\Mostrador\\data\\mostrador.db")]
     DOM --> SEC["DPAPI CurrentUser\nClave ARCA · TA · Token MP"]
@@ -135,13 +135,13 @@ pnpm verificar:todo            # Suite integral (typecheck, lint, coverage, buil
 | --- | --- |
 | [docs/GUIA_USUARIO.md](docs/GUIA_USUARIO.md) | Manual práctico: operación diaria, POS, presupuestos, Drawers, pistola USB, escáner QR móvil, ARCA y cobros. |
 | [PRODUCT.md](PRODUCT.md) | Visión, los 19 mandatos de producto, perfiles multirubro y estado honesto actual. |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Arquitectura por capas, concurrencia sin lock en red, migraciones `001–016`, escáner LAN y clientes reales. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Arquitectura por capas, concurrencia sin lock en red, migraciones `001–017`, escáner LAN y clientes reales. |
 | [DESIGN.md](DESIGN.md) | Sistema *Operate*, tokens Papel/Obsidiana, `PopoverAlertas`, `Drawer`, POS compacto y gates visuales/WCAG. |
 | [SECURITY.md](SECURITY.md) | Controles activos, modelo de amenaza de escáner LAN, DPAPI, RustCrypto, Ley 25.326 y reporte privado. |
 | [docs/MATRIZ_CUMPLIMIENTO_NORMAS.md](docs/MATRIZ_CUMPLIMIENTO_NORMAS.md) | Matriz normativa honesta (`Cumple` / `Parcial` / `Implementado`), incluyendo RG 5700/2025 e ISO 9241-110/210. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Guía de contribución, reglas en español, `cliff.toml` y flujo de Pull Requests. |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Código de conducta (Contributor Covenant v2.1). |
-| [CHANGELOG.md](CHANGELOG.md) | Historial de cambios versionado (`v0.7.0`, `v0.6.0`, `v0.5.0` y `v0.4.0`). |
+| [CHANGELOG.md](CHANGELOG.md) | Historial de cambios versionado (`v0.8.0`, `v0.7.0`, `v0.6.0`, `v0.5.0` y `v0.4.0`). |
 | [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md) | Tablas, columnas, índices, FKs sin índice líder, duplicaciones SSOT y triggers *(autogenerado)*. |
 | [docs/COMANDOS_IPC.md](docs/COMANDOS_IPC.md) | Comandos Tauri IPC (`Sync`/`Async`) y permisos RBAC efectivos *(autogenerado)*. |
 | [docs/LANZAMIENTOS.md](docs/LANZAMIENTOS.md) | Flujo de CI/CD, 4 jobs de verificación de `release.yml` (frontend, Rust, seguridad y E2E Playwright), firma minisign, verificación post-release y rollback. |

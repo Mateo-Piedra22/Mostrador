@@ -6,7 +6,7 @@ Reestructuración del prototipo Blood a una aplicación de escritorio **local-fi
 
 ## Decisiones Arquitectónicas
 - **Runtime**: Tauri v2 (Rust edition 2021, `unsafe_code = "forbid"`, cero `unwrap`/`expect`/`panic!`/`let _ =` en producción).
-- **Persistencia**: SQLite WAL (`rusqlite 0.44.0`, SQLite `3.55.0`), `foreign_keys = ON`, `busy_timeout = 5000`, FTS5, esquema **`001–016`** (`59` tablas, `64/64` FKs con índice líder) en `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db`, protegido por `mostrador.lock`.
+- **Persistencia**: SQLite WAL (`rusqlite 0.44.0`, SQLite `3.55.0`), `foreign_keys = ON`, `busy_timeout = 5000`, FTS5, esquema **`001–017`** (`59` tablas, `66/66` FKs con índice líder) en `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db`, protegido por `mostrador.lock`.
 - **Dinero e impuestos**: `Centavos(i64)`, `Milesimas(i64)`, `PuntosBase(u32)` (`1050` = 10,5% IVA), cálculo intermedio `i128` con redondeo *half-up* exacto (`(2*num + denom) / (2*denom)`) para denominadores pares e impares. Paridad Rust ↔ TypeScript (`fixtures/vectores_paridad.json`).
 - **Criptografía y transporte pure-Rust**: `reqwest 0.13.5` + `rustls 0.23.49` (TLS verificado, solo `https://`), `quick-xml 0.42.0`, `qrcode 0.15.0`, `cms 0.3.0-rc.2`, `rsa 0.10.0`, `x509-cert 0.3.2` y **DPAPI `CurrentUser`** en Windows (cero OpenSSL C).
 - **Actualizador**: `tauri-plugin-updater` + `tauri-plugin-process`, publicación NSIS firmada (minisign) y `latest.json` + `SHA256SUMS.txt` desde GitHub Releases (borrador por defecto en tags `v*`).
@@ -34,17 +34,18 @@ Reestructuración del prototipo Blood a una aplicación de escritorio **local-fi
 | **Fase 18** | Completada | Persistencia y sesión: `guardar_preferencias_ui` + migración `012_preferencias_ui.sql` (tema/paleta como SSOT en SQLite), paletas **Lino** y **ArgenPOS Cobalto**, contraste WCAG AA+ de acciones destructivas y avisos en Obsidiana y `cerrar_sesion` detiene el servidor del escáner móvil. |
 | **Fase 19** | Completada | Escáner, respaldos y operación: eventos `escaner-movil://por-vencer` y `escaner-movil://expirado`, `extender_sesion_escaner_movil`, respaldos sin retener lock de conexión, restauración con rollback (`rollback_actual.sqlite`), caja transaccional con turno abierto único (migración `013_integridad_operativa.sql`), reposición FEFO exacta y robustez Mercado Pago. |
 | **Fase 20** | Completada | UX/UI masiva, avisos y calidad: scrollbars internos con cabecera fija en tablas, paneles de 2 columnas, toasts SSOT (`avisos.ts`/`AvisosToast.tsx`), atajos SSOT (`atajos.ts`), modal accesible (`useModalAccesible.ts`) y tests de accesibilidad UI. |
-| **Auditoría R1–R5 (`v0.7.0`)** | Completada (local) | Migraciones `014–016` (`59` tablas, `64/64` FKs, `ON DELETE RESTRICT` + snapshot combos), 5 comandos muertos retirados (`147` IPC), `fixtures/contratos.json`, paletas `Lino Noche`/`ArgenPOS Noche` + densidad + 6 posiciones de toasts, `AvisoEnLinea`, `MenuUsuario` portal, `verificar-ui`/`verificar-ipc` endurecidos, `tsconfig.e2e.json`, `manualChunks` (`index` `225,77 kB`), `.nvmrc` `22.22.2`, `123/123` Rust, `156/156` Vitest (`57,37%` líneas), `25/25` Playwright (`axe-core`) y docs sincronizadas. |
+| **Auditoría R1–R5 (`v0.7.0`)** | Completada | Migraciones `014–016` (`59` tablas, `64/64` FKs, `ON DELETE RESTRICT` + snapshot combos), 5 comandos muertos retirados (`147` IPC), `fixtures/contratos.json`, paletas `Lino Noche`/`ArgenPOS Noche` + densidad + 6 posiciones de toasts, `AvisoEnLinea`, `MenuUsuario` portal, `verificar-ui`/`verificar-ipc` endurecidos, `tsconfig.e2e.json`, `manualChunks` (`index` `225,77 kB`), `.nvmrc` `22.22.2`, `123/123` Rust, `156/156` Vitest (`57,37%` líneas), `25/25` Playwright (`axe-core`) y docs sincronizadas. |
+| **Remediación Total F1–F8 (`v0.8.0`)** | Completada | Top Layer e impresión real, `MenuUsuario` agrupado, layout unificado + `--line >= 3,12:1`, POS modular desde `960×640`, actualizador directo con progreso + `TabActualizaciones`, `fixtures/contratos.json` SSOT, `0` `style={{}}` fuera de allowlist, migración `017` (`66/66` FKs), blindaje crítico ARCA/MP/SQLite/Seguridad/Periféricos, limpieza de `data/` en OneDrive, `157/157` Rust, `296/296` Vitest (`76,39%` líneas) y `32/32` Playwright E2E (`0` `waitForTimeout`). |
 
 ---
 
-## Cierre de `v0.7.0` y validaciones externas/físicas hacia `v1.0.0`
+## Cierre de `v0.8.0` y validaciones externas/físicas hacia `v1.0.0`
 
-### Cierre técnico de repositorio (`v0.7.0`)
-1. Ejecutar `pnpm docs:generar && pnpm docs:verificar` (sincroniza `docs/ESQUEMA_BD.md` con migraciones `001–016` y `docs/COMANDOS_IPC.md` con los 147 comandos IPC).
-2. Mantener la versión `0.7.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` (`VERSION_APP`) y `CHANGELOG.md` (verificado por `scripts/generar-docs.mjs`).
-3. Ejecutar `pnpm verificar:todo` (typecheck, lint, coverage, build, docs, UI, IPC, Playwright, `cargo fmt`, `cargo clippy --locked` y `cargo test --locked`).
-4. Publicar tag `v0.7.0` vía `.github/workflows/release.yml` (4 jobs de verificación + `cargo-audit@0.23.0` + `pnpm audit` + firma minisign + validación `latest.json`; el release queda como **borrador** por defecto para promoción manual).
+### Cierre técnico de repositorio (`v0.8.0`)
+1. Ejecutar `pnpm docs:generar && pnpm docs:verificar` (sincroniza `docs/ESQUEMA_BD.md` con migraciones `001–017` y `docs/COMANDOS_IPC.md` con los 148 comandos IPC).
+2. Mantener la versión `0.8.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` (`VERSION_APP`) y `CHANGELOG.md` (verificado por `scripts/generar-docs.mjs`).
+3. Ejecutar `pnpm verificar:todo` / compuerta `AGENTS.md §5` (typecheck, lint, coverage, build, docs, UI, IPC, Playwright, `cargo fmt`, `cargo clippy --locked` y `cargo test --locked`).
+4. Publicar `main` + tag `v0.8.0` vía `.github/workflows/release.yml` (4 jobs de verificación + `cargo-audit@0.23.0` + `pnpm audit` + firma minisign + validación `latest.json`; el release queda como **borrador** por defecto para promoción manual).
 
 ### Validaciones externas/físicas pendientes (no ejecutadas en CI)
 - **ARCA Homologación / Producción**: emitir Factura A/B/C + NC con certificado `.crt`/`.key` real y escanear QR `arca.gob.ar`.

@@ -1,6 +1,6 @@
 # Sistema de Diseño — Mostrador (Modo *Operate*)
 
-Documentación del sistema visual vigente en **`v0.7.0`** ([src/estilos/tokens.css](src/estilos/tokens.css), [src/estilos/base.css](src/estilos/base.css), [src/estilos/ui.css](src/estilos/ui.css), [src/estilos/impresion.css](src/estilos/impresion.css)), la biblioteca `src/componentes/ui/` y los gates automáticos de calidad visual y accesibilidad WCAG 2.2 AA+.
+Documentación del sistema visual vigente en **`v0.8.0`** ([src/estilos/tokens.css](src/estilos/tokens.css), [src/estilos/base.css](src/estilos/base.css), [src/estilos/ui.css](src/estilos/ui.css), [src/estilos/impresion.css](src/estilos/impresion.css)), la biblioteca `src/componentes/ui/` y los gates automáticos de calidad visual y accesibilidad WCAG 2.2 AA+.
 
 ---
 
@@ -14,7 +14,7 @@ Todos los colores viven exclusivamente en `src/estilos/tokens.css` (verificado p
 | `--surface` | `#ffffff` | `#111827` | Tarjetas, tablas y paneles |
 | `--surface-sub` | `#f8fafc` | `#172033` | Subsecciones y encabezados |
 | `--surface-hover` | `#eef2f6` | `#1f293d` | Hover de superficies y botones |
-| `--line` / `--line-strong` | `#b6c2d2` / `#64748b` | `#384761` / `#7c8fa8` | Separadores reforzados y bordes de controles (AA+ en Obsidiana) |
+| `--line` / `--line-strong` | `#7e8ca0` / `#64748b` | `#5c6f8b` / `#7c8fa8` | Separadores reforzados WCAG 1.4.11 (`>= 3,12:1` en los 6 temas/paletas) y bordes de controles AA+ |
 | `--ink` / `--ink-muted` | `#0f172a` / `#475569` | `#f8fafc` / `#cbd5e1` | Texto principal y secundario |
 | `--sidebar-bg` | `#0f172a` | `#080b12` | Navegación lateral |
 | `--sidebar-ink` / `--sidebar-muted` | `#e2e8f0` / `#94a3b8` | `#e2e8f0` / `#94a3b8` | Texto y etiquetas de menú |
@@ -74,6 +74,6 @@ Todos los colores viven exclusivamente en `src/estilos/tokens.css` (verificado p
 ---
 
 ## 6. Gates automáticos de diseño y accesibilidad
-1. **`scripts/verificar-ui.mjs`** (incluido en `ci.yml`): revisa **`95` archivos en `src/`** (con limpieza segura de comentarios y chequeo multilínea): `0` colores literales fuera de `tokens.css`, `0` `.tabla-wrap`, `0` `dangerouslySetInnerHTML`/`eval`/`new Function`/`.innerHTML`/`document.write`, `0` `window.open` sin `noopener`, `0` `sonner` fuera de `AvisosToast.tsx`/`avisos.ts`, `0` `parseFloat`/`.toFixed()` en `src/componentes/` y `src/lib/`, `0` `alert/confirm/prompt`, `0` `console.log/debug/info`, `0` `target="_blank"` sin `rel="noopener noreferrer"` y `0` jerga técnica prohibida en UI estándar.
-2. **Playwright + `axe-core`** (`tests/e2e/visual-a11y.spec.ts` y `tests/e2e/r5-blindaje.spec.ts`, ejecutados en CI y local con `reuseExistingServer: false`): **25 pruebas** cubriendo 11 vistas Papel y Obsidiana, las **6 combinaciones `tema × paleta`** (`0` violaciones `axe-core` `critical`/`serious`), `MenuUsuario` portal dentro del drawer móvil `390×844`, `@media print` en etiquetas (`overflow: visible`, `max-height: none`), `PaletaComandos` sin filtrar `nav-*`, `thead th` sticky tras scroll interno, aviso de `60 s` del escáner móvil en topbar + motivo `respaldo_restaurado`, `pos worst`, matriz responsive 4 viewports, `break-ui` (1.005 filas, RTL, XSS, `-$65.882.100,50`, RBAC `cajero`), presupuestos reales + footer A4, Drawer + QR `<dialog>` con `Escape`, uniformidad `.pos-prod-card`, `Vaciar`, etiquetas humanas, `<h1>` único y `ModalEscanerMovil`.
+1. **`scripts/verificar-ui.mjs`** (incluido en `ci.yml`): revisa **`105` archivos en `src/`** (con limpieza segura de comentarios y chequeo multilínea): `0` colores literales o nombrados fuera de `tokens.css`, `0` `style={{}}` fuera de allowlist dinámica, `0` `.tabla-wrap`, `0` `dangerouslySetInnerHTML`/`eval`/`new Function`/`.innerHTML`/`document.write`, `0` `window.open` sin `noopener`, `0` `sonner` fuera de `AvisosToast.tsx`/`avisos.ts`, `0` `parseFloat`/`.toFixed()` en `src/componentes/` y `src/lib/`, `0` `alert/confirm/prompt`, `0` `console.log/debug/info`, `0` `target="_blank"` sin `rel="noopener noreferrer"` y `0` jerga técnica prohibida en UI estándar.
+2. **Playwright + `axe-core`** (`tests/e2e/visual-a11y.spec.ts`, `tests/e2e/r5-blindaje.spec.ts` y `tests/e2e/f8-flujos-reales.spec.ts`, con `reuseExistingServer: false` y cero `waitForTimeout`): **32 pruebas** cubriendo 11 vistas Papel y Obsidiana, las **6 combinaciones `tema × paleta`** (`0` violaciones `axe-core` `critical`/`serious`), viewport mínimo oficial **`960×640`**, `MenuUsuario` agrupado en portal dentro del drawer móvil `960×640` y `390×844` con `tema="sistema"`, toasts Top Layer sobre `<dialog showModal()>`, `@media print` ocultando `#root`/`.capa-toasts`, RBAC real de `cajero` sobre filas renderizadas, `Actualizaciones y novedades` (admin instala / cajero solo lectura), `PaletaComandos`, `thead th` sticky tras scroll interno, aviso de `60 s` del escáner móvil en topbar + `respaldo_restaurado`, `pos worst`, `break-ui` y `ModalEscanerMovil`.
 3. **Identidad visual**: isotipo vectorial en [assets/logo-mostrador.svg](assets/logo-mostrador.svg) y generador de iconos en [scripts/generar-iconos.py](scripts/generar-iconos.py).
