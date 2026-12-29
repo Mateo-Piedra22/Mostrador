@@ -149,8 +149,8 @@ export function ModalEscanerMovilVista({ modelo }: { modelo: ModalEscanerMovilMo
                 </div>
               }
             >
-              <div className="form-grid-3">
-                <div className="campo">
+              <div className="form-grid-2">
+                <div className="campo campo-ancho">
                   <label htmlFor="esc-modo">Modo de lectura</label>
                   <select
                     id="esc-modo"

@@ -188,6 +188,13 @@
   --cat-default-bg: #1e3a5f;
   --cat-default-ink: #bfdbfe; /* 8,10:1 sobre --cat-default-bg */
   --focus-ring: #60a5fa; /* ≥ 6.5:1 sobre #111827 */
+
+  /* Isotipo de marca en noche: azul profundo iluminado, distinguible del sidebar */
+  --brand-bg: #0b1220;
+  --brand-panel: #172554;
+  --brand-accent: #60a5fa;
+  --brand-sky: #93c5fd;
+  --brand-ink: #eff6ff;
 }
 
 /* Paletas adicionales (P1-12 / N-P1-02): disponibles tanto en Papel como en Obsidiana
@@ -219,6 +226,11 @@
   --cat-6: #1d4ed8;
   --cat-7: #be185d;
   --cat-8: #57534e;
+  --brand-bg: #1c1917;
+  --brand-panel: #292524;
+  --brand-accent: #0e7490;
+  --brand-sky: #67e8f9;
+  --brand-ink: #fafaf9;
 }
 
 :root[data-theme="obsidiana"][data-paleta="lino"] {
@@ -257,6 +269,11 @@
   --cat-6: #93c5fd;
   --cat-7: #f9a8d4;
   --cat-8: #d6cfc5;
+  --brand-bg: #141210;
+  --brand-panel: #2b211b;
+  --brand-accent: #67e8f9;
+  --brand-sky: #a5f3fc;
+  --brand-ink: #faf7f2;
 }
 
 :root[data-theme="papel"][data-paleta="argenpos"] {
@@ -302,6 +319,12 @@
   --cat-6: #0e7490;
   --cat-7: #be185d;
   --cat-8: #555f70;
+  /* Isotipo ArgenPOS Emerald Ledger v2 (claro) */
+  --brand-bg: #003824;
+  --brand-panel: #005137;
+  --brand-accent: #68dba9;
+  --brand-sky: #a7f3d0;
+  --brand-ink: #ffffff;
 }
 
 :root[data-theme="obsidiana"][data-paleta="argenpos"] {
@@ -347,6 +370,12 @@
   --cat-6: #7dd3fc;
   --cat-7: #f9a8d4;
   --cat-8: #cbd5e1;
+  /* Isotipo ArgenPOS Emerald Ledger v2 (noche) */
+  --brand-bg: #00281a;
+  --brand-panel: #003824;
+  --brand-accent: #68dba9;
+  --brand-sky: #c9f2df;
+  --brand-ink: #f8fafc;
 }
 
 :root[data-densidad="compacta"] {

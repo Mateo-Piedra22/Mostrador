@@ -22,6 +22,7 @@ import { enEntornoTauri, extraerMensajeError } from "./ipc";
 import {
   aplicarDensidadAlDom,
   aplicarPaletaAlDom,
+  aplicarTamanoTextoAlDom,
   aplicarTemaAlDom,
   guardarPreferenciasUiCache,
   invocarGuardarPreferenciasUi,
@@ -58,6 +59,7 @@ if (typeof window !== "undefined") {
   aplicarTemaAlDom(cache.tema);
   aplicarPaletaAlDom(cache.paleta);
   aplicarDensidadAlDom(cache.densidad);
+  aplicarTamanoTextoAlDom(cache.tamano_texto);
 }
 
 export interface ValorContextoPerfil {
@@ -96,6 +98,7 @@ const ContextoPerfilReact = createContext<ValorContextoPerfil>({
     paleta: "ninguna",
     sidebar_colapsada: false,
     densidad: "comoda",
+    tamano_texto: "normal",
     toast_posicion: "top-right",
     tabs: {},
     filtros: {},
@@ -214,12 +217,17 @@ export function ProveedorPerfil({
     }
     if (!mantenerPrefs) {
       aplicarDensidadAlDom(prefsGuardadas.densidad);
+      aplicarTamanoTextoAlDom(prefsGuardadas.tamano_texto);
     }
   }, []);
 
   useEffect(() => {
     aplicarDensidadAlDom(preferenciasUi.densidad);
   }, [preferenciasUi.densidad]);
+
+  useEffect(() => {
+    aplicarTamanoTextoAlDom(preferenciasUi.tamano_texto);
+  }, [preferenciasUi.tamano_texto]);
 
   useEffect(() => {
     const efectivo = aplicarTemaAlDom(temaPreferido);

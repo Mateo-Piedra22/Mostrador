@@ -11,7 +11,7 @@ Manual práctico paso a paso en español (`es-AR`) para dueños, encargados y ca
 3. Al iniciar por primera vez:
    - Tu base de datos se crea en **`%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db`** (fuera de OneDrive).
    - Los respaldos se guardan en **`%LOCALAPPDATA%\Mostrador\Mostrador\data\respaldos\`**.
-   - El **asistente inicial guiado** (3 pasos) permite elegir rubro, nombre y dirección del comercio y ancho de comprobante (no configura el tema), o saltarlo con **Completar después**; al finalizar muestra el aviso *«Todo listo para empezar a vender»* y abre directo en **Vender (POS)**. Después podés cambiar tema y paleta (**Predeterminada**, **Lino** o **ArgenPOS Cobalto**) desde el menú de usuario.
+   - El **asistente inicial guiado** (3 pasos) permite elegir rubro, nombre y dirección del comercio y ancho de comprobante (no configura el tema), o saltarlo con **Completar después**; al finalizar muestra el aviso *«Todo listo para empezar a vender»* y abre directo en **Vender (POS)**. Después podés cambiar tema (Papel/Obsidiana), paleta (**Predeterminada**, **Lino** o **ArgenPOS Esmeralda**), densidad y **tamaño de texto** (**Normal**, **Grande** o **XL**) desde el menú de usuario. El logo se adapta automáticamente al tema y la paleta activa.
 4. En la cabecera superior (topbar) tenés:
    - **Campana de alertas** con contador numérico (hacé clic para ver avisos de turno de día anterior, stock bajo/sin stock, lotes por vencer, respaldos atrasados, errores ARCA, vencimiento de certificado o actualización disponible — sin franjas molestas sobre el POS).
    - Botón **Escáner** (emparejar celular por QR o calibrar pistola USB).
@@ -91,8 +91,8 @@ Apagado por defecto: solo abre puertos en tu red local cuando lo encendés.
        - **Android:** descargá **`/cert.crt`** → *Ajustes → Seguridad → Instalar certificado → Certificado de CA*.
        - **iOS (iPhone/iPad):** descargá **`/mostrador-ca.mobileconfig`** → *Ajustes → Perfil descargado → Instalar* y luego activá la confianza en *Ajustes → General → Información → Configuración de confianza de certificados*.
      - **Aprobación segura:** en el escritorio aparece el dispositivo con un **código SAS de 4 dígitos**. Verificá que coincida con el celular y pulsá **Aprobar** (o **Revocar** en cualquier momento).
-   - **Vía B — HTTP captura nativa (`48732`, sin instalar certificados):**
-     - Si necesitás salir del paso rápido o estás en un celular ajeno, escaneá el QR Vía B: abre la cámara nativa para sacar foto del código y lo decodifica en el escritorio. *(Usar únicamente en red Wi-Fi privada de confianza.)*
+   - **Vía B — Bootstrap/redirección HTTP (`48732`):**
+     - Si el celular no acepta el certificado local, escaneá el QR Vía B: el puerto HTTP solo muestra la huella SHA-256 visible y redirige a la sesión HTTPS; no expone API, CA ni captura de códigos sin autenticación. *(Usar únicamente en red Wi-Fi privada de confianza.)*
 4. **Conteo rápido:** los escaneos quedan como borradores idempotentes sin tocar el stock real; revisalos y pulsá **Aplicar conteos** (requiere `catalog.edit`) o **Descartar**.
 5. **Si el celular no conecta (Firewall de Windows):** dentro del modal tenés el comando PowerShell para habilitar únicamente el perfil **`Private`** (puertos `48731` y `48732`). Mostrador nunca pide permisos de administrador automáticamente.
 

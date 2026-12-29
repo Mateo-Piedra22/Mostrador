@@ -57,8 +57,8 @@
 .filtros-panel-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 8px;
-  align-items: end;
+  gap: 10px 12px;
+  align-items: start;
 }
 
 .filtros-panel-grid > .segmented,
@@ -115,7 +115,7 @@
   border-radius: var(--radius-full);
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-size: 0.74rem;
+  font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -138,7 +138,7 @@
   border-radius: var(--radius-full);
   background: var(--surface-sub);
   color: var(--ink-muted);
-  font-size: 0.74rem;
+  font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
@@ -201,7 +201,7 @@
   height: 18px;
   padding: 0 5px;
   border-radius: var(--radius-full);
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   font-weight: 700;
   font-family: var(--font-mono);
   background: var(--accent);
@@ -327,7 +327,7 @@
 .popover-alertas-snooze select {
   min-height: 28px;
   padding: 0 6px;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
 }
 
 /* Capa Top Layer para toasts de Sonner sobre modales `<dialog showModal()>` */
@@ -501,7 +501,7 @@
   background: var(--warn-badge-bg);
   color: var(--warn-badge-ink);
   border: 1px solid var(--line-strong);
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -541,7 +541,7 @@
 
 .drawer-seccion-titulo {
   margin: 0;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -745,8 +745,8 @@
 .form-grid-compacta {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 220px));
-  gap: 12px;
-  align-items: end;
+  gap: 12px 14px;
+  align-items: start;
   min-width: 0;
 }
 

@@ -578,6 +578,28 @@ test.describe("Fase 15 — Botón Escáner en topbar, ModalEscanerMovil (Vía A/
     const esModal = await dlg.evaluate((el) => el.matches(":modal"));
     expect(esModal, "ModalEscanerMovil debe abrirse con showModal()").toBe(true);
 
+    const alineacionCampos = await dlg.evaluate((el) => {
+      const rect = (sel: string) => el.querySelector(sel)?.getBoundingClientRect() ?? null;
+      const modo = rect("#esc-modo");
+      const ip = rect("#esc-ip");
+      const ttl = rect("#esc-ttl");
+      const redLabel = rect('label[for="esc-ip"]');
+      const ttlLabel = rect('label[for="esc-ttl"]');
+      const body = el.querySelector(".seccion-card-body")?.getBoundingClientRect() ?? null;
+      return {
+        mismaFila: Boolean(redLabel && ttlLabel && Math.abs(redLabel.top - ttlLabel.top) <= 1),
+        inputsAlineados: Boolean(ip && ttl && Math.abs(ip.top - ttl.top) <= 1),
+        modoAnchoCompleto: Boolean(modo && body && modo.width >= body.width * 0.9),
+        separacionVertical: Boolean(
+          modo && redLabel && redLabel.top > modo.bottom && redLabel.top - modo.bottom <= 20,
+        ),
+      };
+    });
+    expect(alineacionCampos.mismaFila).toBe(true);
+    expect(alineacionCampos.inputsAlineados).toBe(true);
+    expect(alineacionCampos.modoAnchoCompleto).toBe(true);
+    expect(alineacionCampos.separacionVertical).toBe(true);
+
     // Enciende servidor LAN mock y verifica Vía A/B, SAS 4821 y borrador de conteo rápido.
     const btnIniciar = dlg.getByRole("button", { name: /Iniciar|Encender|Activar/i }).first();
     await btnIniciar.click();

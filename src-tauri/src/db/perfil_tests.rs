@@ -10,7 +10,8 @@ fn preferencias_ui_fusiona_sin_perder_claves_y_valida_entradas() -> Result<(), E
             "UPDATE perfil_comercio SET preferencias_json = ?1 WHERE id = 1",
             [r#"{"densidad":"compacta","atajos":true}"#],
         )?;
-        let parche = serde_json::json!({"paleta": "lino", "tabs": {"ventas": "todo"}});
+        let parche =
+            serde_json::json!({"paleta": "lino", "tamano_texto": "grande", "tabs": {"ventas": "todo"}});
         let perfil =
             guardar_preferencias_ui(conn, &actor, Some("obsidiana"), Some("lino"), Some(&parche))?;
         let doc: serde_json::Value = serde_json::from_str(&perfil.preferencias_json)
@@ -19,8 +20,17 @@ fn preferencias_ui_fusiona_sin_perder_claves_y_valida_entradas() -> Result<(), E
         assert_eq!(doc["tema"], "obsidiana");
         assert_eq!(doc["paleta"], "lino");
         assert_eq!(doc["densidad"], "compacta");
+        assert_eq!(doc["tamano_texto"], "grande");
         assert_eq!(doc["atajos"], true);
         assert_eq!(doc["tabs"]["ventas"], "todo");
+        assert!(guardar_preferencias_ui(
+            conn,
+            &actor,
+            None,
+            None,
+            Some(&serde_json::json!({"tamano_texto": "gigante"}))
+        )
+        .is_err());
         assert!(guardar_preferencias_ui(conn, &actor, Some("invalido"), None, None).is_err());
         assert!(guardar_preferencias_ui(conn, &actor, None, Some("invalida"), None).is_err());
         assert!(

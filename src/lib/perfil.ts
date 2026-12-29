@@ -9,6 +9,7 @@ import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 export type TemaPreferencia = "papel" | "obsidiana" | "sistema";
 export type PaletaPreferida = "ninguna" | "lino" | "argenpos";
 export type DensidadUi = "compacta" | "comoda";
+export type TamanoTextoUi = "normal" | "grande" | "extra";
 export type ToastPosicionUi =
   | "top-left"
   | "top-center"
@@ -24,6 +25,7 @@ export interface PreferenciasUi {
   paleta: PaletaPreferida;
   sidebar_colapsada: boolean;
   densidad: DensidadUi;
+  tamano_texto: TamanoTextoUi;
   toast_posicion: ToastPosicionUi;
   tabs: Record<string, string>;
   filtros: Record<string, unknown>;
@@ -35,6 +37,7 @@ export const PREFERENCIAS_UI_DEFAULT: PreferenciasUi = {
   paleta: "ninguna",
   sidebar_colapsada: false,
   densidad: "comoda",
+  tamano_texto: "normal",
   toast_posicion: "top-right",
   tabs: {},
   filtros: {},
@@ -219,6 +222,12 @@ export function aplicarDensidadAlDom(densidad: DensidadUi): void {
   document.documentElement.dataset.densidad = densidad;
 }
 
+/** Aplica la escala tipográfica accesible sobre `document.documentElement.dataset.texto`. */
+export function aplicarTamanoTextoAlDom(tamano: TamanoTextoUi): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.texto = tamano;
+}
+
 function esRegistro(valor: unknown): valor is Record<string, unknown> {
   return typeof valor === "object" && valor !== null && !Array.isArray(valor);
 }
@@ -232,6 +241,7 @@ export function normalizarPreferenciasUi(
   const tema = entrada.tema;
   const paleta = entrada.paleta;
   const densidad = entrada.densidad;
+  const tamanoTexto = entrada.tamano_texto;
   const toastPosicion = entrada.toast_posicion;
   return {
     tema:
@@ -250,6 +260,10 @@ export function normalizarPreferenciasUi(
       densidad === "compacta" || densidad === "comoda"
         ? densidad
         : PREFERENCIAS_UI_DEFAULT.densidad,
+    tamano_texto:
+      tamanoTexto === "normal" || tamanoTexto === "grande" || tamanoTexto === "extra"
+        ? tamanoTexto
+        : PREFERENCIAS_UI_DEFAULT.tamano_texto,
     toast_posicion:
       toastPosicion === "top-left" ||
       toastPosicion === "top-center" ||

@@ -2,13 +2,13 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Barcode, Plus, Printer, Trash2 } from "lucide-react";
 import { FormularioImpresora } from "./compartidos/FormularioImpresora";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
-import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { PageHeader } from "./ui/PageHeader";
 import { SeccionCard } from "./ui/SeccionCard";
 import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
 import { obtenerIdPanelTab, obtenerIdTab, TabPanel, Tabs } from "./ui/Tabs";
 import { useSesion } from "../lib/ContextoSesion";
+import { notificar } from "../lib/avisos";
 import {
   listarProductosCatalogo,
   resolverCodigoBarrasPos,
@@ -61,6 +61,14 @@ export function PanelImpresionEtiquetas() {
   const [lote, setLote] = useState<EtiquetaEnLote[]>([]);
   const seqBusquedaRef = useRef(0);
 
+  function avisarError(texto: string) {
+    notificar({ id: "etiquetas-error", tono: "error", texto });
+  }
+
+  function avisarExito(texto: string) {
+    notificar({ id: "etiquetas-exito", tono: "exito", texto });
+  }
+
   // Alta manual opcional
   const [formato, setFormato] = useState<"ean13" | "code128">("ean13");
   const [codigo, setCodigo] = useState("");
@@ -68,8 +76,6 @@ export function PanelImpresionEtiquetas() {
   const [precioEtiq, setPrecioEtiq] = useState("");
   const [copiasEtiqTexto, setCopiasEtiqTexto] = useState("2");
   const [copiasBorrador, setCopiasBorrador] = useState<Record<string, string>>({});
-
-  const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
 
   useEffect(() => {
     let activo = true;
@@ -95,10 +101,7 @@ export function PanelImpresionEtiquetas() {
             setCatalogo([]);
             setTotalCatalogo(0);
             setCargandoInicial(false);
-            setMensaje({
-              tipo: "err",
-              texto: extraerMensajeError(err, "No se pudo buscar productos para etiquetar."),
-            });
+            avisarError(extraerMensajeError(err, "No se pudo buscar productos para etiquetar."));
           }
         });
     }, 180);
@@ -129,10 +132,7 @@ export function PanelImpresionEtiquetas() {
       setTotalCatalogo(pag.total);
     } catch (err) {
       if (seqBusquedaRef.current === seq) {
-        setMensaje({
-          tipo: "err",
-          texto: extraerMensajeError(err, "No se pudieron cargar más productos."),
-        });
+        avisarError(extraerMensajeError(err, "No se pudieron cargar más productos."));
       }
     } finally {
       setCargandoMas(false);
@@ -155,10 +155,7 @@ export function PanelImpresionEtiquetas() {
       const totalActual = lote.reduce((a, b) => a + b.copias, 0);
       if (totalActual >= MAX_TOTAL_LOTE_ETIQUETAS) {
         reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
-        setMensaje({
-          tipo: "err",
-          texto: `El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas. Imprimí o vaciá el lote antes de sumar más.`,
-        });
+        avisarError(`El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas. Imprimí o vaciá el lote antes de sumar más.`);
         return;
       }
       setLote((prev) => {
@@ -182,13 +179,10 @@ export function PanelImpresionEtiquetas() {
         ];
       });
       reproducirBeepEscaner("ok", cfgHid.sonido_habilitado);
-      setMensaje({ tipo: "ok", texto: `Etiqueta sumada: ${titulo}.` });
+      avisarExito(`Etiqueta sumada: ${titulo}.`);
     } catch (err) {
       reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, `No se pudo generar la etiqueta para “${codBuscar}”.`),
-      });
+      avisarError(extraerMensajeError(err, `No se pudo generar la etiqueta para “${codBuscar}”.`));
     }
   }
 
@@ -207,10 +201,9 @@ export function PanelImpresionEtiquetas() {
   );
 
   async function agregarProductoAlLote(p: ProductoCatalogo) {
-    setMensaje(null);
     const cod = (p.codigo_principal || p.sku).trim();
     if (!cod) {
-      setMensaje({ tipo: "err", texto: `El producto ${p.nombre} no tiene código ni SKU.` });
+      avisarError(`El producto ${p.nombre} no tiene código ni SKU.`);
       return;
     }
     const fmt: "ean13" | "code128" = /^\d{12,13}$/.test(cod) ? "ean13" : "code128";
@@ -218,17 +211,11 @@ export function PanelImpresionEtiquetas() {
     const totalActual = lote.reduce((a, b) => a + b.copias, 0);
     if (existente) {
       if (existente.copias >= MAX_COPIAS_ETIQUETA) {
-        setMensaje({
-          tipo: "err",
-          texto: `“${existente.titulo}” ya tiene el máximo de ${MAX_COPIAS_ETIQUETA} copias.`,
-        });
+        avisarError(`“${existente.titulo}” ya tiene el máximo de ${MAX_COPIAS_ETIQUETA} copias.`);
         return;
       }
       if (totalActual >= MAX_TOTAL_LOTE_ETIQUETAS) {
-        setMensaje({
-          tipo: "err",
-          texto: `El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`,
-        });
+        avisarError(`El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`);
         return;
       }
       setLote((prev) =>
@@ -236,14 +223,11 @@ export function PanelImpresionEtiquetas() {
           it.codigo === cod ? { ...it, copias: Math.min(MAX_COPIAS_ETIQUETA, it.copias + 1) } : it,
         ),
       );
-      setMensaje({ tipo: "ok", texto: `Se sumó 1 copia de “${existente.titulo}” (${existente.copias + 1}).` });
+      avisarExito(`Se sumó 1 copia de “${existente.titulo}” (${existente.copias + 1}).`);
       return;
     }
     if (totalActual + 2 > MAX_TOTAL_LOTE_ETIQUETAS) {
-      setMensaje({
-        tipo: "err",
-        texto: `El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`,
-      });
+      avisarError(`El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`);
       return;
     }
     try {
@@ -261,30 +245,20 @@ export function PanelImpresionEtiquetas() {
         },
       ]);
     } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, `No se pudo generar código para ${p.nombre}.`),
-      });
+      avisarError(extraerMensajeError(err, `No se pudo generar código para ${p.nombre}.`));
     }
   }
 
   async function manejarAgregarManual(ev: FormEvent) {
     ev.preventDefault();
-    setMensaje(null);
     const copiasParsed = parsearEnteroNoNegativo(copiasEtiqTexto, MAX_COPIAS_ETIQUETA);
     if (copiasParsed === null || copiasParsed < 1) {
-      setMensaje({
-        tipo: "err",
-        texto: `Ingresá una cantidad de copias entre 1 y ${MAX_COPIAS_ETIQUETA}.`,
-      });
+      avisarError(`Ingresá una cantidad de copias entre 1 y ${MAX_COPIAS_ETIQUETA}.`);
       return;
     }
     const totalActual = lote.reduce((a, b) => a + b.copias, 0);
     if (totalActual + copiasParsed > MAX_TOTAL_LOTE_ETIQUETAS) {
-      setMensaje({
-        tipo: "err",
-        texto: `El lote superaría el tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`,
-      });
+      avisarError(`El lote superaría el tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`);
       return;
     }
     try {
@@ -306,10 +280,7 @@ export function PanelImpresionEtiquetas() {
       setPrecioEtiq("");
       setCopiasEtiqTexto("2");
     } catch (err) {
-      setMensaje({
-        tipo: "err",
-        texto: extraerMensajeError(err, "No se pudo generar el código de barras."),
-      });
+      avisarError(extraerMensajeError(err, "No se pudo generar el código de barras."));
     }
   }
 
@@ -322,10 +293,7 @@ export function PanelImpresionEtiquetas() {
     const totalSinEsta = lote.reduce((a, b) => a + (b.id === itemId ? 0 : b.copias), 0);
     if (actual && totalSinEsta + copiasValidas > MAX_TOTAL_LOTE_ETIQUETAS) {
       copiasValidas = Math.max(1, MAX_TOTAL_LOTE_ETIQUETAS - totalSinEsta);
-      setMensaje({
-        tipo: "err",
-        texto: `Se limitó a ${copiasValidas} copias para no superar el tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`,
-      });
+      avisarError(`Se limitó a ${copiasValidas} copias para no superar el tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`);
     }
     setLote((prev) =>
       prev.map((x) => (x.id === itemId ? { ...x, copias: copiasValidas } : x)),
@@ -340,15 +308,10 @@ export function PanelImpresionEtiquetas() {
   return (
     <div className="form-stack">
       <PageHeader
+        className="no-print"
         titulo="Impresión Térmica y Etiquetas"
         subtitulo="Planchas de etiquetas con códigos reales del catálogo, impresoras térmicas y cajón de dinero."
       />
-
-      {mensaje && (
-        <AvisoEnLinea tono={mensaje.tipo} descartable onDescartar={() => setMensaje(null)}>
-          {mensaje.texto}
-        </AvisoEnLinea>
-      )}
 
       <Tabs<TabEtiquetas>
         ariaLabel="Secciones de impresión y etiquetas"
@@ -376,7 +339,7 @@ export function PanelImpresionEtiquetas() {
         oculto={tab !== "etiquetas"}
       >
         <div className="grid-12">
-          <div className="col-span-7 form-stack">
+          <div className="col-span-7 form-stack no-print">
             <SeccionCard
               titulo="Seleccionar productos del catálogo"
               className="no-print"
@@ -624,7 +587,7 @@ export function PanelImpresionEtiquetas() {
 
           <SeccionCard
             titulo="Vista previa de etiquetas"
-            className="col-span-5 sticky-aside"
+            className="col-span-5 sticky-aside etiquetas-print-area"
             acciones={<span className="chip info mono">{totalCopias} copias</span>}
           >
             {lote.length > 0 ? (

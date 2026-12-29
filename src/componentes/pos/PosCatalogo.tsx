@@ -67,6 +67,12 @@ export interface PosCatalogoProps {
   onSolicitarBorrarEspera: (espera: CarritoEspera) => void;
 }
 
+function calcularAlturaFilaPos(): number {
+  if (typeof window === "undefined" || typeof document === "undefined") return 104;
+  const root = Number.parseInt(window.getComputedStyle(document.documentElement).fontSize, 10);
+  return Math.ceil(3.36 * (Number.isFinite(root) && root > 0 ? root : 15) + 54);
+}
+
 export function PosCatalogo({
   searchRef,
   busqueda,
@@ -104,20 +110,32 @@ export function PosCatalogo({
   onSolicitarBorrarEspera,
 }: PosCatalogoProps) {
   const hayTopeCatalogo = totalCatalogoCargado >= LIMITE_CATALOGO_POS;
+  const seccionRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [columnas, setColumnas] = useState(3);
+  const [alturaFila, setAlturaFila] = useState(calcularAlturaFilaPos);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
+    const seccion = seccionRef.current;
+    const objetivo = seccion ?? scrollRef.current;
+    if (!objetivo) return;
     const calcular = () => {
-      const ancho = el.clientWidth > 0 ? el.clientWidth : 640;
-      setColumnas(Math.max(1, Math.min(6, Math.floor((ancho + 8) / 184))));
+      const estilo = seccion ? window.getComputedStyle(seccion) : null;
+      const padIzq = estilo ? Number.parseInt(estilo.paddingLeft, 10) || 0 : 0;
+      const padDer = estilo ? Number.parseInt(estilo.paddingRight, 10) || 0 : 0;
+      const ancho =
+        seccion && seccion.clientWidth > 0
+          ? seccion.clientWidth - padIzq - padDer
+          : scrollRef.current && scrollRef.current.clientWidth > 0
+            ? scrollRef.current.clientWidth
+            : 640;
+      const siguientes = Math.max(1, Math.min(8, Math.floor((ancho + 8) / 184)));
+      setColumnas((prev) => (prev === siguientes ? prev : siguientes));
     };
     calcular();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(calcular);
-    ro.observe(el);
+    ro.observe(objetivo);
     return () => ro.disconnect();
   }, []);
 
@@ -129,16 +147,33 @@ export function PosCatalogo({
     return salida;
   }, [productosVisibles, columnas]);
 
+  useEffect(() => {
+    if (typeof MutationObserver === "undefined") return;
+    const obs = new MutationObserver(() => {
+      const siguiente = calcularAlturaFilaPos();
+      setAlturaFila((prev) => (prev === siguiente ? prev : siguiente));
+    });
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-texto"],
+    });
+    return () => obs.disconnect();
+  }, []);
+
   const virtualizer = useVirtualizer({
     count: filas.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 112,
+    estimateSize: () => alturaFila,
     overscan: 3,
     getItemKey: (idx) => filas[idx]?.[0]?.id ?? idx,
   });
 
+  useEffect(() => {
+    virtualizer.measure();
+  }, [alturaFila, columnas, virtualizer]);
+
   return (
-    <section className="pos-izq" aria-label="Catálogo de productos">
+    <section ref={seccionRef} className="pos-izq" aria-label="Catálogo de productos">
       <FiltrosColapsables
         ariaLabel="Filtros del catálogo de venta"
         claveStorage="mostrador_pos_filtros_abiertos"
@@ -255,11 +290,12 @@ export function PosCatalogo({
                 ? vItems
                 : filas.slice(0, 8).map((_f, index) => ({
                     index,
-                    start: index * 112,
-                    size: 112,
+                    start: index * alturaFila,
+                    size: alturaFila,
                     key: filas[index]?.[0]?.id ?? index,
                   }));
-            const totalSize = vItems.length > 0 ? virtualizer.getTotalSize() : filas.length * 112;
+            const totalSize =
+              vItems.length > 0 ? virtualizer.getTotalSize() : filas.length * alturaFila;
             return (
               <div
                 className="pos-virtual-lienzo"
@@ -274,11 +310,15 @@ export function PosCatalogo({
                       data-index={vr.index}
                       className="pos-virtual-fila"
                       style={{
-                        height: `${vr.size}px`,
+                        height: `${alturaFila}px`,
                         transform: `translateY(${vr.start}px)`,
                       }}
                     >
-                      <div className="pos-productos-grid" data-columnas={columnas}>
+                      <div
+                        className="pos-productos-grid"
+                        data-columnas={columnas}
+                        style={{ gridTemplateColumns: `repeat(${columnas}, minmax(0, 1fr))` }}
+                      >
                         {fila.map((p) => {
                           const restante = stockRestanteDe(p, lineas);
                           const sinStockInicial =

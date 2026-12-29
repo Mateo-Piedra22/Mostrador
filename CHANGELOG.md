@@ -3,6 +3,25 @@
 Todas las modificaciones notables de este proyecto se documentan en este archivo (generado con `git-cliff` en cada release).
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.9.1] - 2026-12-29
+
+> Pulido visual y de accesibilidad posterior a `v0.9.0`: POS virtualizado estable, foco y espaciado consistentes, notificaciones no invasivas, impresión de etiquetas sin salto de página, escala tipográfica accesible, logo adaptativo y render correcto de Markdown inline.
+> Verificado al cierre de `v0.9.1`: **`59` tablas / `70/70` FKs con índice líder / esquema `001–018`**, **`149/149` comandos IPC (`4` eventos)**, **`171/171` tests Rust (`--locked`)**, **`333/333` tests Vitest (`49/49` archivos; `74,03%` stmts / `69,17%` branch / `70,26%` funcs / `76,48%` líneas)**, **`34/34` tests E2E Playwright**, **`127` archivos limpios en `verificar-ui.mjs`**.
+
+### 🐛 Correcciones
+- **POS y scroll:** filas virtuales con posicionamiento absoluto y altura estable por escala tipográfica; se elimina el salto/parpadeo de scrollbar y los huecos verticales entre productos.
+- **Sidebar y borde derecho:** la grilla de productos admite hasta 8 columnas y calcula columnas exactas al colapsar la sidebar sin columna vacía; se elimina el `scrollbar-gutter` global que dejaba una tira blanca junto al ticket.
+- **Foco accesible:** anillo de foco de `2px` con compensación interna en inputs/selects/textareas para que no se recorte en grillas compactas.
+- **Espaciado y formularios:** grillas y campos alineados al inicio, separación uniforme, helpers consistentes y reorganización del servidor LAN en `ModalEscanerMovil` (modo a ancho completo, IP y duración alineados).
+- **Etiquetas:** avisos de éxito/error por toasts (`notificar`) en lugar de banner inline que desplazaba el layout.
+- **Impresión A4 de etiquetas:** se oculta el chrome de pantalla, se anula el padding/borde de la vista previa y la página nombrada se aplica al documento para evitar la página en blanco y el salto de página (plancha de 2 etiquetas en 1 página A4).
+- **Legibilidad y accesibilidad:** piso de `0.8rem` para textos secundarios y nueva preferencia **Tamaño de texto** (`normal` | `grande` | `extra`) persistida en `usuario_preferencias`, validada en backend y aplicada en `data-texto`.
+- **Marca:** logo con tokens `--brand-*` por tema y paleta (`ArgenPOS Emerald Ledger v2` claro/noche; variantes nocturnas para Obsidiana y Lino).
+
+### ✅ Pruebas
+- Tests unitarios de `MenuUsuario`, `PanelImpresionEtiquetas`, `PanelPos` y backend de preferencias actualizados.
+- Nuevas pruebas E2E de virtualización POS, colapso de sidebar, escala XL, logo por tema, alineación de campos del escáner y PDF de etiquetas en una página.
+
 ## [0.9.0] - 2026-12-29
 
 > Remediación integral de la auditoría sobre `v0.8.0` (`A1–A5`, `M1–M17`, Baja/Higiene), migración `018`, paleta **Emerald Ledger v2** en claro/oscuro, partición completa de monolitos (`0` archivos `> 1.000 LOC`) y render Markdown inline en el visor de novedades/changelog.

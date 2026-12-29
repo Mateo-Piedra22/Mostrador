@@ -377,6 +377,16 @@ fn validar_enums_preferencias(
             ));
         }
     }
+    if let Some(v) = mapa.get("tamano_texto") {
+        let valid = v
+            .as_str()
+            .is_some_and(|s| matches!(s, "normal" | "grande" | "extra"));
+        if !valid {
+            return Err(ErrorMostrador::Validacion(
+                "Tamaño de texto inválido (use 'normal', 'grande' o 'extra').".to_string(),
+            ));
+        }
+    }
     if let Some(v) = mapa.get("toast_posicion") {
         let valid = v.as_str().is_some_and(|s| {
             matches!(
@@ -429,6 +439,7 @@ const CLAVES_PREFERENCIAS_PERSONALES: &[&str] = &[
     "paleta",
     "sidebar_colapsada",
     "densidad",
+    "tamano_texto",
     "toast_posicion",
     "tabs",
     "filtros",

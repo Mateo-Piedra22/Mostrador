@@ -33,12 +33,14 @@ async function renderMenu() {
 beforeEach(() => {
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.paleta;
+  delete document.documentElement.dataset.texto;
 });
 
 afterEach(() => {
   limpiarMockTauri();
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.paleta;
+  delete document.documentElement.dataset.texto;
 });
 
 describe("MenuUsuario (selector de tema y paleta accesible)", () => {
@@ -166,6 +168,16 @@ describe("MenuUsuario (selector de tema y paleta accesible)", () => {
     expect(screen.getByRole("menuitemradio", { name: "Avisos arriba al centro" })).toBeInTheDocument();
     expect(screen.getByRole("menuitemradio", { name: "Avisos abajo a la izquierda" })).toBeInTheDocument();
     expect(screen.getByRole("menuitemradio", { name: "Avisos abajo al centro" })).toBeInTheDocument();
+
+    // Escala tipográfica accesible: Normal / Grande / XL.
+    expect(screen.getByRole("menuitemradio", { name: "Texto normal" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Texto extra grande" }));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.texto).toBe("extra");
+    });
   });
 
   it("persiste tema y paleta en modo Tauri mediante guardar_preferencias_ui", async () => {

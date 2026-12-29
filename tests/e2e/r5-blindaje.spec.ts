@@ -80,23 +80,53 @@ test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos
     await expect(page.locator(".etiquetas-grid").first()).toBeVisible();
 
     await page.emulateMedia({ media: "print" });
+    await page.evaluate(() => {
+      document.documentElement.dataset.printMode = "etiquetas-a4";
+    });
     const estilos = await page.evaluate(() => {
       const scroll = document.querySelector(".etiquetas-preview-scroll");
       const grid = document.querySelector(".etiquetas-grid");
       const csScroll = scroll ? getComputedStyle(scroll) : null;
       const csGrid = grid ? getComputedStyle(grid) : null;
+      const header = document.querySelector<HTMLElement>(".page-header");
+      const tabs = document.querySelector<HTMLElement>(".tabs");
+      const izquierda = document.querySelector<HTMLElement>(".col-span-7");
+      const preview = document.querySelector<HTMLElement>(".etiquetas-print-area");
+      const csPreview = preview ? getComputedStyle(preview) : null;
       return {
         scrollOverflow: csScroll?.overflow ?? "",
         scrollMaxHeight: csScroll?.maxHeight ?? "",
         gridOverflow: csGrid?.overflow ?? "",
         gridMaxHeight: csGrid?.maxHeight ?? "",
+        headerDisplay: header ? getComputedStyle(header).display : "missing",
+        tabsDisplay: tabs ? getComputedStyle(tabs).display : "missing",
+        izquierdaDisplay: izquierda ? getComputedStyle(izquierda).display : "missing",
+        previewBorder: csPreview?.borderTopWidth ?? "",
+        previewPadding: csPreview?.paddingTop ?? "",
+        gridColumnas: grid
+          ? getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length
+          : 0,
       };
     });
     expect(estilos.scrollOverflow).toBe("visible");
     expect(estilos.scrollMaxHeight).toBe("none");
     expect(estilos.gridOverflow).toBe("visible");
     expect(estilos.gridMaxHeight).toBe("none");
+    expect(estilos.headerDisplay).toBe("none");
+    expect(estilos.tabsDisplay).toBe("none");
+    expect(estilos.izquierdaDisplay).toBe("none");
+    expect(estilos.previewBorder).toBe("0px");
+    expect(estilos.previewPadding).toBe("0px");
+    expect(estilos.gridColumnas).toBe(2);
+
+    const pdf = await page.pdf({ format: "A4", printBackground: true });
+    const paginas = (Buffer.from(pdf).toString("latin1").match(/\/Type\s*\/Page\b/g) ?? []).length;
+    expect(paginas, "La plancha de 2 etiquetas debe ocupar una sola página A4").toBe(1);
+
     await page.emulateMedia({ media: "screen" });
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.printMode;
+    });
   });
 
   test("PaletaComandos navega a la vista sin filtrar nav-* con el texto parcial", async ({

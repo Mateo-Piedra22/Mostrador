@@ -15,7 +15,13 @@ import {
 import { createPortal } from "react-dom";
 import { Check, Keyboard, Lock, LogOut, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
 import { usePerfil } from "../../lib/ContextoPerfil";
-import type { DensidadUi, PaletaPreferida, TemaPreferencia, ToastPosicionUi } from "../../lib/perfil";
+import type {
+  DensidadUi,
+  PaletaPreferida,
+  TamanoTextoUi,
+  TemaPreferencia,
+  ToastPosicionUi,
+} from "../../lib/perfil";
 import { VERSION_APP } from "../../lib/version";
 import { useModalAccesible } from "./useModalAccesible";
 
@@ -33,6 +39,12 @@ const OPCIONES_TEMA: Array<{
 const OPCIONES_DENSIDAD: Array<{ valor: DensidadUi; etiqueta: string; aria: string }> = [
   { valor: "comoda", etiqueta: "Cómoda", aria: "Densidad cómoda" },
   { valor: "compacta", etiqueta: "Compacta", aria: "Densidad compacta" },
+];
+
+const OPCIONES_TEXTO: Array<{ valor: TamanoTextoUi; etiqueta: string; aria: string }> = [
+  { valor: "normal", etiqueta: "Normal", aria: "Texto normal" },
+  { valor: "grande", etiqueta: "Grande", aria: "Texto grande" },
+  { valor: "extra", etiqueta: "XL", aria: "Texto extra grande" },
 ];
 
 const OPCIONES_POSICION_TOAST: Array<{ valor: ToastPosicionUi; etiqueta: string; aria: string }> = [
@@ -229,6 +241,11 @@ export function MenuUsuario({
     setAbierto(false);
   }
 
+  function elegirTamanoTexto(tamano: TamanoTextoUi) {
+    void guardarPreferenciasUi({ tamano_texto: tamano });
+    setAbierto(false);
+  }
+
   function elegirPosicionToast(posicion: ToastPosicionUi) {
     void guardarPreferenciasUi({ toast_posicion: posicion });
     setAbierto(false);
@@ -359,6 +376,31 @@ export function MenuUsuario({
                         aria-checked={activo}
                         className="segmented-btn menu-seg-btn"
                         onClick={() => elegirDensidad(op.valor)}
+                      >
+                        {activo && <Check size={11} className="menu-check-activo" aria-hidden="true" />}
+                        <span>{op.etiqueta}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="menu-fila-inline">
+                <span className="menu-ctrl-label" aria-hidden="true">
+                  Texto
+                </span>
+                <div className="segmented menu-segmented menu-segmented-texto" role="none">
+                  {OPCIONES_TEXTO.map((op) => {
+                    const activo = preferenciasUi.tamano_texto === op.valor;
+                    return (
+                      <button
+                        key={op.valor}
+                        type="button"
+                        role="menuitemradio"
+                        aria-label={op.aria}
+                        aria-checked={activo}
+                        className="segmented-btn menu-seg-btn"
+                        onClick={() => elegirTamanoTexto(op.valor)}
                       >
                         {activo && <Check size={11} className="menu-check-activo" aria-hidden="true" />}
                         <span>{op.etiqueta}</span>

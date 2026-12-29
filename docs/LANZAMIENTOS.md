@@ -60,8 +60,8 @@ En cada `push` y `pull_request` a `main`, `ci.yml` ejecuta **4 jobs paralelos** 
 3. Commiteá (Conventional Commits en español — recordá que `cliff.toml` usa `filter_unconventional = true`) y creá el tag anotado con prefijo `v`:
    ```powershell
    git add -A
-   git commit -m "chore(release): preparar v0.9.0"
-   git tag -a v0.9.0 -m "Mostrador v0.9.0"
+   git commit -m "chore(release): preparar v0.9.1"
+   git tag -a v0.9.1 -m "Mostrador v0.9.1"
    git push origin main --tags
    ```
 4. El workflow **`release.yml`** (actions pineadas por SHA, Node **`22.22.2`**, `permissions: contents: read` por defecto) ejecuta **4 jobs paralelos de verificación** antes de compilar:

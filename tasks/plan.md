@@ -37,16 +37,17 @@ Reestructuración del prototipo Blood a una aplicación de escritorio **local-fi
 | **Auditoría R1–R5 (`v0.7.0`)** | Completada | Migraciones `014–016` (`59` tablas, `64/64` FKs, `ON DELETE RESTRICT` + snapshot combos), 5 comandos muertos retirados (`147` IPC), `fixtures/contratos.json`, paletas `Lino Noche`/`ArgenPOS Noche` + densidad + 6 posiciones de toasts, `AvisoEnLinea`, `MenuUsuario` portal, `verificar-ui`/`verificar-ipc` endurecidos, `tsconfig.e2e.json`, `manualChunks` (`index` `225,77 kB`), `.nvmrc` `22.22.2`, `123/123` Rust, `156/156` Vitest (`57,37%` líneas), `25/25` Playwright (`axe-core`) y docs sincronizadas. |
 | **Remediación Total F1–F8 (`v0.8.0`)** | Completada | Top Layer e impresión real, `MenuUsuario` agrupado, layout unificado + `--line >= 3,12:1`, POS modular desde `960×640`, actualizador directo con progreso + `TabActualizaciones`, `fixtures/contratos.json` SSOT, `0` `style={{}}` fuera de allowlist, migración `017` (`66/66` FKs), blindaje crítico ARCA/MP/SQLite/Seguridad/Periféricos, limpieza de `data/` en OneDrive, `157/157` Rust, `296/296` Vitest (`76,39%` líneas) y `32/32` Playwright E2E (`0` `waitForTimeout`). |
 | **Remediación Integral de Auditoría (`v0.9.0`)** | Completada | `A1–A5`, `M1–M17`, Baja/Higiene, migración `018` (`59` tablas, `70/70` FKs), Emerald Ledger v2 claro/oscuro, respaldos cifrados, monolitos `< 1.000 LOC`, render inline de changelog/notas, `171/171` Rust, `333/333` Vitest (`76,40%` líneas), `32/32` E2E, `149` IPC y `127` archivos UI. |
+| **Pulido UX y accesibilidad (`v0.9.1`)** | Completada | POS virtualizado estable sin parpadeo/huecos, grilla hasta 8 columnas y sidebar colapsada sin hueco, sin tira blanca derecha, foco `2px` interno, espaciado uniforme y Modal LAN alineado, toasts en etiquetas, PDF A4 sin salto de página, texto mínimo `0.8rem` + escala Normal/Grande/XL, logo adaptativo por tema/paleta, `171/171` Rust, `333/333` Vitest (`76,48%` líneas), `34/34` E2E. |
 
 ---
 
-## Cierre de `v0.9.0` y validaciones externas/físicas hacia `v1.0.0`
+## Cierre de `v0.9.1` y validaciones externas/físicas hacia `v1.0.0`
 
-### Cierre técnico de repositorio (`v0.9.0`)
+### Cierre técnico de repositorio (`v0.9.1`)
 1. Ejecutar `pnpm docs:generar && pnpm docs:verificar` (sincroniza `docs/ESQUEMA_BD.md` con migraciones `001–018` y `docs/COMANDOS_IPC.md` con los 149 comandos IPC).
-2. Mantener la versión `0.9.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` (`VERSION_APP`) y `CHANGELOG.md` (verificado por `scripts/generar-docs.mjs`).
+2. Mantener la versión `0.9.1` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` (`VERSION_APP`) y `CHANGELOG.md` (verificado por `scripts/generar-docs.mjs`).
 3. Ejecutar `pnpm verificar:todo` / compuerta `AGENTS.md §5` (typecheck, lint, coverage, build, docs, UI, IPC, Playwright, `cargo fmt`, `cargo clippy --locked` y `cargo test --locked`).
-4. Publicar `main` + tag `v0.9.0` vía `.github/workflows/release.yml` (4 jobs de verificación + `cargo-audit@0.23.0` + `pnpm audit` + firma minisign + validación `latest.json`; el release queda como **borrador** por defecto para promoción manual).
+4. Publicar `main` + tag `v0.9.1` vía `.github/workflows/release.yml` (4 jobs de verificación + `cargo-audit@0.23.0` + `pnpm audit` + firma minisign + validación `latest.json`; el release queda como **borrador** por defecto para promoción manual).
 
 ### Validaciones externas/físicas pendientes (no ejecutadas en CI)
 - **ARCA Homologación / Producción**: emitir Factura A/B/C + NC con certificado `.crt`/`.key` real y escanear QR `arca.gob.ar`.

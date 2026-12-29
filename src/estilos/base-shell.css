@@ -7,7 +7,16 @@
 }
 
 html {
-  scrollbar-gutter: stable;
+  font-size: 15px;
+  overflow-x: clip;
+}
+
+:root[data-texto="grande"] {
+  font-size: 16px;
+}
+
+:root[data-texto="extra"] {
+  font-size: 18px;
 }
 
 html,
@@ -18,9 +27,12 @@ body {
   background-color: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 15px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-size: 1rem;
 }
 
 h1,
@@ -41,8 +53,17 @@ h2 {
 }
 
 :focus-visible {
-  outline: 3px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Los controles de formulario usan el anillo dentro del borde para no recortarse en grillas compactas */
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-color: var(--focus-ring);
 }
 
 /* Scrollbars coherentes y cómodos en todos los contenedores con scroll */
@@ -59,6 +80,7 @@ h2 {
   background: var(--scrollbar-thumb);
   border: 2px solid var(--scrollbar-track);
   border-radius: var(--radius-full);
+  min-height: 36px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
@@ -169,7 +191,7 @@ textarea {
 }
 
 .sb-brand-texto span {
-  font-size: 0.76rem;
+  font-size: 0.8rem;
   color: var(--sidebar-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -212,7 +234,7 @@ textarea {
 
 .sb-grupo-titulo {
   padding: 0 10px 4px;
-  font-size: 0.68rem;
+  font-size: 0.8rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -270,7 +292,7 @@ textarea {
 
 .sb-item-badge {
   margin-left: auto;
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: var(--radius-full);

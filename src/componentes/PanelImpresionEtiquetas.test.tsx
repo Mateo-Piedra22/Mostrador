@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PanelImpresionEtiquetas } from "./PanelImpresionEtiquetas";
 import * as ComprobanteImprimible from "./comprobantes/ComprobanteImprimible";
 import { ProveedorSesion } from "../lib/ContextoSesion";
+import { notificar } from "../lib/avisos";
 import {
   errorMostrador,
   instalarMockTauri,
@@ -15,9 +16,11 @@ import {
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => invocarMock(cmd, args),
 }));
+vi.mock("../lib/avisos", () => ({ notificar: vi.fn() }));
 
 beforeEach(() => {
   instalarPolyfillDialog();
+  vi.mocked(notificar).mockClear();
 });
 
 afterEach(() => {
@@ -103,7 +106,14 @@ describe("PanelImpresionEtiquetas", () => {
 
     // Volver a agregar el mismo producto suma una copia en lugar de duplicar la fila.
     fireEvent.click(btnAgregar);
-    expect(await screen.findByText(/Se sumó 1 copia/i)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(notificar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tono: "exito",
+          texto: expect.stringMatching(/Se sumó 1 copia/i),
+        }),
+      ),
+    );
   });
 
   it("respeta el tope total de lote y el de copias por fila", async () => {
@@ -189,10 +199,24 @@ describe("PanelImpresionEtiquetas", () => {
     if (!fila) throw new Error("Falta fila de 20 copias.");
     fireEvent.change(fila, { target: { value: "40" } });
     fireEvent.keyDown(fila, { key: "Enter" });
-    expect(await screen.findByText(/Se limitó a 30 copias para no superar el tope/i)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(notificar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tono: "error",
+          texto: expect.stringMatching(/Se limitó a 30 copias para no superar el tope/i),
+        }),
+      ),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /^Agregar$/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/tope de 400 etiquetas/i);
+    await waitFor(() =>
+      expect(notificar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tono: "error",
+          texto: expect.stringMatching(/tope de 400 etiquetas/i),
+        }),
+      ),
+    );
   });
 
   it("permite carga manual, edición de copias, impresión A4, quitar/vaciar y cambio a tab impresora", async () => {
@@ -272,7 +296,14 @@ describe("PanelImpresionEtiquetas", () => {
     // Producto sin SKU ni código informa error.
     await screen.findByText("Sin código");
     fireEvent.click(screen.getByRole("button", { name: /^Agregar$/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/no tiene código ni SKU/i);
+    await waitFor(() =>
+      expect(notificar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tono: "error",
+          texto: expect.stringMatching(/no tiene código ni SKU/i),
+        }),
+      ),
+    );
 
     // Validación de copias inválidas en alta manual.
     fireEvent.change(screen.getByLabelText(/Formato/i), { target: { value: "code128" } });
@@ -281,7 +312,14 @@ describe("PanelImpresionEtiquetas", () => {
     fireEvent.change(screen.getByLabelText(/Precio visible/i), { target: { value: "$1.200" } });
     fireEvent.change(screen.getByLabelText(/Copias \(1–40\)/i), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/copias entre 1 y 40/i);
+    await waitFor(() =>
+      expect(notificar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tono: "error",
+          texto: expect.stringMatching(/copias entre 1 y 40/i),
+        }),
+      ),
+    );
 
     // Alta manual válida.
     fireEvent.change(screen.getByLabelText(/Copias \(1–40\)/i), { target: { value: "3" } });
@@ -347,10 +385,24 @@ describe("PanelImpresionEtiquetas", () => {
       </ProveedorSesion>,
     );
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Falló la consulta de etiquetas/i);
+    await waitFor(() =>
+      expect(notificar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tono: "error",
+          texto: expect.stringMatching(/Falló la consulta de etiquetas/i),
+        }),
+      ),
+    );
 
     fireEvent.change(screen.getByLabelText(/Código a codificar/i), { target: { value: "123" } });
     fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/EAN-13 con dígito inválido/i);
+    await waitFor(() =>
+      expect(notificar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tono: "error",
+          texto: expect.stringMatching(/EAN-13 con dígito inválido/i),
+        }),
+      ),
+    );
   });
 });

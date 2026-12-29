@@ -148,6 +148,19 @@
 - [x] Versión `0.9.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` y `CHANGELOG.md`
 - [x] Documentación vigente actualizada (`README`, `DESIGN`, `PRODUCT`, `ARCHITECTURE`, `SECURITY`, `AGENTS`, `MATRIZ`, `AUDITORIA`, `LANZAMIENTOS`, `tasks`)
 
+## Pulido UX, accesibilidad y release `v0.9.1`
+- [x] Scrollbar POS sin parpadeo ni saltos: filas virtuales absolutas, altura estable por escala y `flex: 0 0 auto` en el lienzo
+- [x] Grilla POS hasta 8 columnas con columnas exactas al colapsar sidebar y sin `scrollbar-gutter` global (sin tira blanca derecha)
+- [x] Foco accesible `2px` con anillo interno en inputs/selects/textareas (sin recorte en grillas)
+- [x] Espaciado uniforme de grillas/campos + ModalEscanerMovil con modo a ancho completo e IP/duración alineados
+- [x] Avisos de etiquetas por toast (`notificar`) sin banner inline invasivo
+- [x] Impresión A4 de etiquetas sin página en blanco/salto (PDF de 2 etiquetas en 1 página verificado en E2E)
+- [x] Legibilidad: piso `0.8rem` en textos secundarios + preferencia **Tamaño de texto** Normal/Grande/XL persistida y validada en backend
+- [x] Logo adaptativo por tema/paleta con tokens `--brand-*` (ArgenPOS Emerald claro/noche, Obsidiana y Lino)
+- [x] `pnpm docs:generar && pnpm docs:verificar` y versión `0.9.1` sincronizada en package/Cargo/Cargo.lock/tauri.conf/version.ts/CHANGELOG
+- [x] Documentación vigente actualizada (`README`, `DESIGN`, `PRODUCT`, `ARCHITECTURE`, `SECURITY`, `AGENTS`, `MATRIZ`, `AUDITORIA`, `LANZAMIENTOS`, `tasks`)
+- [x] Compuerta final completa, commit, push de `main`, tag `v0.9.1`, release firmado y promoción a Latest
+
 ## Validaciones externas / físicas pendientes (hacia `v1.0.0`)
 - [ ] Emitir Factura A/B/C + NC real en **Homologación / Producción ARCA** con certificado propio y verificar QR `arca.gob.ar`
 - [ ] Probar orden QR dinámico, Terminal Point, polling y cancelación en **sandbox / producción Mercado Pago**
