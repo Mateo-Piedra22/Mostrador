@@ -6,7 +6,9 @@ import {
   guardarTokenSesion,
   obtenerTokenSesion,
 } from "../../lib/ipc";
+import * as reportesImpresion from "../../lib/reportes_impresion";
 import {
+  errorMostrador,
   instalarMockTauri,
   instalarPolyfillDialog,
   invocarMock,
@@ -70,5 +72,125 @@ describe("TabAvanzado (confirmación de migración legacy y limpieza de token)",
     await waitFor(() => expect(ctrl.llamadasDe("migrar_desde_legacy_json")).toHaveLength(1));
     await waitFor(() => expect(obtenerTokenSesion()).toBeNull());
     expect(onRecargarEstado).toHaveBeenCalledTimes(1);
+  });
+
+  it("muestra indicadores de diagnóstico, exporta JSON, limpia huérfanas y tolera errores de migración", async () => {
+    const spyDescargar = vi
+      .spyOn(reportesImpresion, "descargarArchivoTexto")
+      .mockImplementation(() => {});
+    const onLimpiar = vi.fn();
+    const ctrl = instalarMockTauri(
+      {
+        exportar_diagnostico_soporte: () => ({
+          nombre_archivo: "diagnostico.json",
+          contenido_json: '{"ok":true}',
+        }),
+        migrar_desde_legacy_json: () => {
+          throw errorMostrador("MIGRACION", "Respaldo heredado corrupto.");
+        },
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+    guardarTokenSesion("token-debe-persistir");
+
+    const { container, rerender } = render(
+      <TabAvanzado
+        estadoSistema={{
+          version_app: "0.7.0",
+          version_esquema: 16,
+          modo_journal: "wal",
+          ruta_bd: "C:\\datos\\mostrador.db",
+          integridad_ok: true,
+          total_productos: 42,
+          total_categorias: 4,
+          total_clientes: 10,
+          total_ventas: 20,
+          total_medios_pago: 4,
+          total_alicuotas_iva: 3,
+          modulos: {
+            rubro_activo: "general",
+            mod_variantes: false,
+            mod_balanzas_ean13: false,
+            mod_lotes_vencimientos: false,
+            mod_series_garantia: false,
+            mod_listas_precios: false,
+            mod_combos_promos: false,
+            mod_cuentas_corrientes: false,
+            mod_arca_fiscal: false,
+          },
+          en_vista_previa: false,
+        }}
+        onLimpiarHuerfanas={onLimpiar}
+        onRecargarEstado={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByText("OK")).toBeInTheDocument();
+    expect(screen.getByText("42")).toBeInTheDocument();
+    expect(screen.getByText("C:\\datos\\mostrador.db")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Exportar diagnóstico JSON/i }));
+    await waitFor(() => expect(ctrl.llamadasDe("exportar_diagnostico_soporte")).toHaveLength(1));
+    expect(spyDescargar).toHaveBeenCalledWith(
+      "diagnostico.json",
+      '{"ok":true}',
+      "application/json",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Limpiar imágenes huérfanas/i }));
+    expect(onLimpiar).toHaveBeenCalledTimes(1);
+
+    // Cancelar migración no invoca IPC.
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const archivo = new File(["{}"], "viejo.json", { type: "application/json" });
+    Object.defineProperty(archivo, "text", { value: () => Promise.resolve("{}") });
+    fireEvent.change(input, { target: { files: [archivo] } });
+    const dlg = await screen.findByRole("dialog", { name: /Confirmar importación/i });
+    fireEvent.click(within(dlg).getByRole("button", { name: /Cancelar/i }));
+    expect(ctrl.llamadasDe("migrar_desde_legacy_json")).toHaveLength(0);
+
+    // Si falla migrar_desde_legacy_json, se preserva el token local.
+    fireEvent.change(input, { target: { files: [archivo] } });
+    const dlg2 = await screen.findByRole("dialog", { name: /Confirmar importación/i });
+    fireEvent.click(within(dlg2).getByRole("button", { name: /Importar y cerrar sesiones/i }));
+    await waitFor(() => expect(ctrl.llamadasDe("migrar_desde_legacy_json")).toHaveLength(1));
+    expect(obtenerTokenSesion()).toBe("token-debe-persistir");
+
+    // Estado de integridad con error y vista previa web.
+    rerender(
+      <TabAvanzado
+        estadoSistema={{
+          version_app: "0.7.0",
+          version_esquema: 16,
+          modo_journal: "wal",
+          ruta_bd: "",
+          integridad_ok: false,
+          total_productos: null,
+          total_categorias: null,
+          total_clientes: null,
+          total_ventas: null,
+          total_medios_pago: null,
+          total_alicuotas_iva: null,
+          modulos: {
+            rubro_activo: "general",
+            mod_variantes: false,
+            mod_balanzas_ean13: false,
+            mod_lotes_vencimientos: false,
+            mod_series_garantia: false,
+            mod_listas_precios: false,
+            mod_combos_promos: false,
+            mod_cuentas_corrientes: false,
+            mod_arca_fiscal: false,
+          },
+          en_vista_previa: true,
+        }}
+        onLimpiarHuerfanas={onLimpiar}
+        onRecargarEstado={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByText("Revisar")).toBeInTheDocument();
+    expect(screen.getByText(/Vista previa web/i)).toBeInTheDocument();
+
+    spyDescargar.mockRestore();
   });
 });

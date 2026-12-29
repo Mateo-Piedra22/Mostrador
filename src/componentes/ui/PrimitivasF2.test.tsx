@@ -539,6 +539,82 @@ describe("AsistenteInicial (F2)", () => {
       );
     });
   });
+
+  it("completa los 3 pasos con navegación Atrás/Siguiente y permite saltar con Completar después", async () => {
+    const onTerminar = vi.fn();
+    vi.mocked(obtenerPresetRubro).mockResolvedValueOnce({
+      ...MODULOS_DEFAULT,
+      rubro_activo: "indumentaria",
+      mod_variantes: true,
+    });
+    vi.mocked(actualizarModulosRubro).mockResolvedValueOnce({
+      ...MODULOS_DEFAULT,
+      rubro_activo: "indumentaria",
+      mod_variantes: true,
+    });
+    vi.mocked(guardarPerfilComercio).mockResolvedValueOnce({
+      ...PERFIL_PREVIEW_DEFAULT,
+      nombre_comercio: "Tienda Sur",
+      direccion: "San Martín 100",
+      ancho_ticket: "58mm",
+      onboarding_completado: true,
+    });
+
+    const { rerender } = render(
+      <ProveedorPerfil perfilInicial={PERFIL_PREVIEW_DEFAULT} modulosIniciales={MODULOS_DEFAULT}>
+        <AsistenteInicial onTerminar={onTerminar} />
+      </ProveedorPerfil>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Indumentaria/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Siguiente$/i }));
+
+    fireEvent.change(await screen.findByLabelText(/Nombre del comercio/i), {
+      target: { value: "Tienda Sur" },
+    });
+    fireEvent.change(screen.getByLabelText(/Dirección \(opcional\)/i), {
+      target: { value: "San Martín 100" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Siguiente$/i }));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Ticket 58 mm/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Atrás$/i }));
+    expect(await screen.findByLabelText(/Nombre del comercio/i)).toHaveValue("Tienda Sur");
+    fireEvent.click(screen.getByRole("button", { name: /^Atrás$/i }));
+    expect(await screen.findByRole("button", { name: /Indumentaria/i })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Siguiente$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Siguiente$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Empezar a vender/i }));
+
+    await waitFor(() => expect(onTerminar).toHaveBeenCalledTimes(1));
+    expect(guardarPerfilComercio).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nombre_comercio: "Tienda Sur",
+        direccion: "San Martín 100",
+        ancho_ticket: "58mm",
+        onboarding_completado: true,
+      }),
+    );
+
+    // Flujo "Completar después" sin tocar módulos.
+    const onSaltar = vi.fn();
+    vi.mocked(guardarPerfilComercio).mockResolvedValueOnce({
+      ...PERFIL_PREVIEW_DEFAULT,
+      onboarding_completado: true,
+    });
+    rerender(
+      <ProveedorPerfil perfilInicial={PERFIL_PREVIEW_DEFAULT} modulosIniciales={MODULOS_DEFAULT}>
+        <AsistenteInicial onTerminar={onSaltar} />
+      </ProveedorPerfil>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Completar después/i }));
+    await waitFor(() => expect(onSaltar).toHaveBeenCalledTimes(1));
+    expect(actualizarModulosRubro).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("Tabs y TabPanel (F2)", () => {

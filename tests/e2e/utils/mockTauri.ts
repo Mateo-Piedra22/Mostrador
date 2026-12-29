@@ -21,7 +21,7 @@ const CONTRATOS_E2E = JSON.parse(
 
 export type EscenarioMock = "demo" | "worst";
 export type RolMock = "admin" | "cajero";
-export type TemaMock = "papel" | "obsidiana";
+export type TemaMock = "papel" | "obsidiana" | "sistema";
 export type PaletaMock = "ninguna" | "lino" | "argenpos";
 
 export interface OpcionesMockBrowser {
@@ -30,6 +30,7 @@ export interface OpcionesMockBrowser {
   tema?: TemaMock;
   paleta?: PaletaMock;
   onboardingCompletado?: boolean;
+  actualizacionDisponible?: boolean;
   modulosOverride?: Partial<{
     mod_variantes: boolean;
     mod_balanzas_ean13: boolean;
@@ -70,15 +71,15 @@ const PERMISOS_ADMIN = [
   "backup.manage",
 ];
 
+// Alineado 1:1 con `src-tauri/src/db/semilla.rs`.
 const PERMISOS_CAJERO = [
   "pos.sell",
   "sales.view",
-  "sales.return",
+  "quotes.manage",
   "prints.manage",
   "cash.open",
-  "cash.close",
-  "cash.movement",
   "catalog.view",
+  "customers.manage",
 ];
 
 /** Instala el runtime simulado de Tauri v2 antes de cargar la SPA en Chromium. */
@@ -91,6 +92,7 @@ export async function instalarMockTauriEnPagina(
   const tema = opciones.tema ?? "papel";
   const paleta = opciones.paleta ?? "ninguna";
   const onboardingCompletado = opciones.onboardingCompletado ?? true;
+  const actualizacionDisponible = opciones.actualizacionDisponible ?? false;
   const permisos = rol === "admin" ? PERMISOS_ADMIN : PERMISOS_CAJERO;
   const modulos = {
     rubro_activo: "almacen_fiambreria",
@@ -106,7 +108,18 @@ export async function instalarMockTauriEnPagina(
   };
 
   await page.addInitScript(
-    ({ escenario, rol, tema, paleta, onboardingCompletado, permisos, modulos, alertaIdsValidas, modosConteoValidos }) => {
+    ({
+      escenario,
+      rol,
+      tema,
+      paleta,
+      onboardingCompletado,
+      actualizacionDisponible,
+      permisos,
+      modulos,
+      alertaIdsValidas,
+      modosConteoValidos,
+    }) => {
       // Marca detectable si alguna carga XSS intentara ejecutarse.
       (window as unknown as Record<string, unknown>).__xss_disparado = false;
       window.localStorage.setItem("mostrador_tema", tema);
@@ -691,7 +704,7 @@ export async function instalarMockTauriEnPagina(
           case "obtener_estado_sistema":
             return {
               version_app: "0.7.0",
-              version_esquema: 16,
+              version_esquema: 17,
               ruta_bd: esAdmin ? "C:\\Users\\Demo\\AppData\\Local\\Mostrador\\Mostrador\\data\\mostrador.db" : null,
               modo_journal: "wal",
               integridad_ok: true,
@@ -1342,8 +1355,79 @@ export async function instalarMockTauriEnPagina(
             listenersEventos.delete(eventId);
             return null;
           }
+          case "resolver_codigo_barras_pos": {
+            const raw = String(args.codigo ?? "").trim();
+            if (!raw) return null;
+            const coincidencia =
+              productos.find((p) => p.sku.toLowerCase() === raw.toLowerCase()) ??
+              (raw === "7790895000997" ? productos[0] : undefined);
+            if (!coincidencia) return null;
+            return {
+              producto_id: coincidencia.id,
+              sku: coincidencia.sku,
+              nombre: coincidencia.nombre,
+              variante: coincidencia.variante,
+              unidad: coincidencia.unidad,
+              cantidad_milli: 1000,
+              precio_unit_centavos: coincidencia.precio_centavos,
+              costo_unit_centavos: coincidencia.costo_centavos,
+              alicuota_iva_bps: coincidencia.alicuota_iva_bps,
+              stock_milli: coincidencia.stock_milli,
+              controla_stock: coincidencia.controla_stock,
+              es_combo: coincidencia.es_combo,
+              permitir_stock_negativo: false,
+            };
+          }
           case "verificar_actualizacion":
-            return { version_actual: "0.7.0", disponible: false, version_nueva: null, fecha: null, notas: null, mensaje: "Tenés la última versión.", error: null };
+            if (actualizacionDisponible) {
+              return {
+                version_actual: "0.7.0",
+                disponible: true,
+                version_nueva: "0.8.0",
+                fecha: "2026-12-29",
+                notas:
+                  "### Novedades\n- Actualizador directo con progreso en vivo\n- Historial de cambios en Configuración",
+                mensaje: "Nueva versión v0.8.0 disponible.",
+                error: null,
+              };
+            }
+            return {
+              version_actual: "0.7.0",
+              disponible: false,
+              version_nueva: null,
+              fecha: null,
+              notas: null,
+              mensaje: "Tenés la última versión.",
+              error: null,
+            };
+          case "obtener_historial_cambios":
+            return [
+              {
+                version: "0.7.0",
+                fecha: "2026-12-28",
+                resumen: "Consolidación de accesibilidad, escáner móvil y cobros digitales.",
+                secciones: [
+                  {
+                    titulo: "Agregado",
+                    items: [
+                      "Escáner móvil por QR con verificación de dispositivo",
+                      "Cobro digital con QR y seguimiento de estado en vivo",
+                    ],
+                  },
+                ],
+              },
+              {
+                version: "0.6.0",
+                fecha: "2026-12-15",
+                resumen: "Mejoras de impresión editorial y caja.",
+                secciones: [
+                  {
+                    titulo: "Corregido",
+                    items: ["Ajuste de redondeo comercial en comprobantes"],
+                  },
+                ],
+              },
+            ];
           case "previsualizar_proximo_sku":
             return "ART-1006";
           case "exportar_diagnostico_soporte":
@@ -1394,6 +1478,7 @@ export async function instalarMockTauriEnPagina(
       tema,
       paleta,
       onboardingCompletado,
+      actualizacionDisponible,
       permisos,
       modulos,
       alertaIdsValidas: CONTRATOS_E2E.alerta_ids_validas,

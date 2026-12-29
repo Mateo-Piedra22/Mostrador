@@ -150,4 +150,114 @@ describe("Seguridad y RBAC (Fase 1)", () => {
     fireEvent.click(within(dlgDescarte2).getByRole("button", { name: /Descartar cambios/i }));
     await waitFor(() => expect(inputNombreRol).toHaveValue("Cajero"));
   });
+
+  it("TabUsuarios valida nombre/PIN, edita usuarios preservando PIN vacío y muestra badges reales", async () => {
+    const ctrl = instalarMockTauri(
+      {
+        obtener_config_seguridad: () => ({
+          seguridad_activa: true,
+          sesion_ttl_min: 480,
+          max_intentos_login: 5,
+          bloqueo_login_min: 5,
+        }),
+        listar_catalogo_permisos: () => [],
+        listar_roles: () => [
+          {
+            id: 1,
+            codigo: "admin",
+            nombre: "Administrador",
+            descripcion: "Acceso total",
+            sistema: true,
+            permisos: ["pos.sell"],
+          },
+          {
+            id: 2,
+            codigo: "cajero",
+            nombre: "Cajero",
+            descripcion: "Mostrador",
+            sistema: true,
+            permisos: ["pos.sell"],
+          },
+        ],
+        listar_usuarios: () => [
+          {
+            id: 10,
+            nombre: "Ana",
+            rol_id: 1,
+            rol_nombre: "Administrador",
+            tiene_pin: true,
+            activo: true,
+          },
+          {
+            id: 11,
+            nombre: "Beto",
+            rol_id: 2,
+            rol_nombre: "Cajero",
+            tiene_pin: false,
+            activo: false,
+          },
+        ],
+        listar_auditoria: () => [],
+        guardar_usuario: (args) => args?.["entrada"],
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(<PanelSeguridad />);
+    fireEvent.click(screen.getByRole("tab", { name: /Usuarios/i }));
+
+    expect(await screen.findByText("PIN activo")).toBeInTheDocument();
+    expect(screen.getByText("Sin PIN")).toBeInTheDocument();
+    expect(screen.getByText("Inactivo")).toBeInTheDocument();
+
+    // Validación de nombre vacío y PIN inválido al crear usuario.
+    fireEvent.click(screen.getByRole("button", { name: /Nuevo usuario/i }));
+    const dlg = await screen.findByRole("dialog", { name: /Nuevo usuario/i });
+    const q = within(dlg);
+    fireEvent.click(q.getByRole("button", { name: /Agregar usuario/i }));
+    expect(await q.findByRole("alert")).toHaveTextContent(/Ingresá el nombre del usuario/i);
+
+    fireEvent.change(q.getByLabelText(/^Nombre$/i), { target: { value: "Clara" } });
+    fireEvent.change(q.getByLabelText(/PIN/i), { target: { value: "12a" } });
+    fireEvent.click(q.getByRole("button", { name: /Agregar usuario/i }));
+    expect(await q.findByRole("alert")).toHaveTextContent(/entre 4 y 12 dígitos/i);
+
+    // Descartar alerta inline y cerrar.
+    fireEvent.click(q.getByRole("button", { name: /Cerrar aviso/i }));
+    expect(q.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(q.getByRole("button", { name: /Cancelar/i }));
+
+    // Editar usuario existente sin cambiar PIN envía pin: null.
+    fireEvent.click(screen.getAllByRole("button", { name: /^Editar$/i })[1] as HTMLElement);
+    const dlgEdit = await screen.findByRole("dialog", { name: /Editar usuario/i });
+    const qe = within(dlgEdit);
+    expect(qe.getByLabelText(/^Nombre$/i)).toHaveValue("Beto");
+    fireEvent.change(qe.getByLabelText(/^Rol$/i), { target: { value: "1" } });
+    fireEvent.click(qe.getByRole("checkbox", { name: /Usuario activo/i }));
+    fireEvent.click(qe.getByRole("button", { name: /Actualizar usuario/i }));
+
+    await waitFor(() => expect(ctrl.llamadasDe("guardar_usuario")).toHaveLength(1));
+    expect(ctrl.llamadasDe("guardar_usuario")[0]?.args).toMatchObject({
+      entrada: {
+        id: 11,
+        nombre: "Beto",
+        rol_id: 1,
+        pin: null,
+        activo: true,
+      },
+    });
+  });
+
+  it("TabUsuarios informa que requiere entorno de escritorio fuera de Tauri", async () => {
+    limpiarMockTauri();
+    render(<PanelSeguridad />);
+    fireEvent.click(screen.getByRole("tab", { name: /Usuarios/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Nuevo usuario/i }));
+    const dlg = await screen.findByRole("dialog", { name: /Nuevo usuario/i });
+    fireEvent.change(within(dlg).getByLabelText(/^Nombre$/i), { target: { value: "Test" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: /Agregar usuario/i }));
+    expect(await within(dlg).findByRole("alert")).toHaveTextContent(
+      /requiere aplicación de escritorio/i,
+    );
+  });
 });

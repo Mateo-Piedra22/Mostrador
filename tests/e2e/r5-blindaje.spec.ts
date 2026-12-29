@@ -1,18 +1,10 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { esperarVistaLista, medirOverflowX } from "./utils/esperas";
 import { instalarMockTauriEnPagina, type PaletaMock, type TemaMock } from "./utils/mockTauri";
 
-async function esperarVistaLista(page: Page) {
-  await page.waitForLoadState("domcontentloaded");
-  await page.waitForTimeout(250);
-}
-
-async function medirOverflowX(page: Page): Promise<number> {
-  return page.evaluate(() => Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth)));
-}
-
 test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos", () => {
-  const TEMAS: TemaMock[] = ["papel", "obsidiana"];
+  const TEMAS: Exclude<TemaMock, "sistema">[] = ["papel", "obsidiana"];
   const PALETAS: PaletaMock[] = ["ninguna", "lino", "argenpos"];
 
   for (const tema of TEMAS) {
@@ -23,7 +15,7 @@ test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos
         await page.setViewportSize({ width: 1366, height: 768 });
         await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema, paleta });
         await page.goto("/#/pos");
-        await esperarVistaLista(page);
+        await esperarVistaLista(page, "pos");
 
         const attrs = await page.evaluate(() => ({
           theme: document.documentElement.dataset.theme ?? "",
@@ -55,7 +47,6 @@ test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos
     await esperarVistaLista(page);
 
     await page.locator(".btn-hamburguesa").click();
-    await page.waitForTimeout(150);
 
     const drawer = page.getByRole("dialog", { name: "Menú" });
     await expect(drawer).toBeVisible();
@@ -79,7 +70,7 @@ test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos
     await page.setViewportSize({ width: 1366, height: 768 });
     await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
     await page.goto("/#/etiquetas");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "etiquetas");
 
     await page.getByLabel("Código a codificar").fill("7790895000997");
     await page.getByLabel("Título de la etiqueta").fill("Yerba Prueba");
@@ -125,7 +116,7 @@ test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos
     await dlg.getByRole("option", { name: /Productos/i }).first().click();
 
     await expect(page).toHaveURL(/#\/productos$/);
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "productos");
     const buscador = page.getByRole("searchbox").first();
     if (await buscador.isVisible()) {
       await expect(buscador).not.toHaveValue("prod");
@@ -136,7 +127,7 @@ test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos
     await page.setViewportSize({ width: 1366, height: 768 });
     await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
     await page.goto("/#/ventas");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "ventas");
     await expect(page.locator(".table-wrap table.data tbody tr").first()).toBeVisible();
 
     const resultado = await page.evaluate(() => {
@@ -206,17 +197,18 @@ test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos
     await expect(dlg).toContainText(/respaldo/i);
   });
 
-  test("vistas clave sin desborde horizontal en 1024×768 y 390×844", async ({ page }) => {
+  test("vistas clave sin desborde horizontal en 1024×768, 960×640 y 390×844", async ({ page }) => {
     const rutas = ["#/pos", "#/productos", "#/reportes", "#/etiquetas", "#/facturacion", "#/configuracion"];
     for (const vp of [
       { width: 1024, height: 768 },
+      { width: 960, height: 640 },
       { width: 390, height: 844 },
     ]) {
       await page.setViewportSize(vp);
       await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "obsidiana", paleta: "lino" });
       for (const ruta of rutas) {
         await page.goto(`/${ruta}`);
-        await esperarVistaLista(page);
+        await esperarVistaLista(page, ruta);
         const overflow = await medirOverflowX(page);
         expect(overflow, `Overflow X en ${ruta} @ ${vp.width}×${vp.height}: ${overflow}px`).toBeLessThanOrEqual(1);
       }

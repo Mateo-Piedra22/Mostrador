@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { esperarVistaLista, medirOverflowX } from "./utils/esperas";
 import { instalarMockTauriEnPagina, type TemaMock } from "./utils/mockTauri";
 
 const DIR_CAPTURAS =
@@ -25,6 +26,7 @@ const VISTAS: Array<{ hash: string; nombre: string }> = [
 
 const VIEWPORTS = [
   { width: 390, height: 844, tag: "390x844" },
+  { width: 960, height: 640, tag: "960x640" },
   { width: 1024, height: 768, tag: "1024x768" },
   { width: 1366, height: 768, tag: "1366x768" },
   { width: 1920, height: 1080, tag: "1920x1080" },
@@ -45,18 +47,6 @@ const COPY_PROHIBIDO: Array<{ etiqueta: string; regex: RegExp }> = [
 
 async function asegurarDirCapturas() {
   fs.mkdirSync(DIR_CAPTURAS, { recursive: true });
-}
-
-async function esperarVistaLista(page: Page) {
-  await page.waitForLoadState("domcontentloaded");
-  await page.waitForTimeout(250);
-}
-
-async function medirOverflowX(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const doc = document.documentElement;
-    return Math.max(0, Math.round(doc.scrollWidth - window.innerWidth));
-  });
 }
 
 async function recolectarAxe(page: Page, contexto: string, errores: string[]) {
@@ -92,7 +82,7 @@ test.beforeAll(async () => {
 });
 
 test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)", () => {
-  for (const tema of ["papel", "obsidiana"] as TemaMock[]) {
+  for (const tema of ["papel", "obsidiana"] as Exclude<TemaMock, "sistema">[]) {
     test(`@smoke recorre las 11 vistas en tema ${tema} (1366x768) sin overflow, jerga ni fallas WCAG`, async ({
       page,
     }) => {
@@ -102,14 +92,14 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
       await page.setViewportSize({ width: 1366, height: 768 });
       await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema });
       await page.goto("/#/pos");
-      await esperarVistaLista(page);
+      await esperarVistaLista(page, "pos");
       // Fase 12 (UI-010): el menú hamburguesa debe permanecer oculto en desktop 1366x768.
       await expect(page.locator(".btn-hamburguesa")).toBeHidden();
 
       const hallazgos: string[] = [];
       for (const vista of VISTAS) {
         await page.goto(`/${vista.hash}`);
-        await esperarVistaLista(page);
+        await esperarVistaLista(page, vista.nombre);
 
         const textoBody = await page.evaluate(() => document.body.innerText ?? "");
         if (textoBody.includes("Algo salió mal")) {
@@ -147,10 +137,6 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
       );
       expect(xss).toBe(false);
       expect(erroresPagina, `Errores uncaught en ${tema}`).toEqual([]);
-      if (hallazgos.length > 0) {
-        console.log(`=== HALLAZGOS ${tema} (${hallazgos.length}) ===`);
-        for (const h of hallazgos) console.log(h);
-      }
       expect(hallazgos, `Hallazgos en tema ${tema}:\n${hallazgos.join("\n")}`).toEqual([]);
     });
   }
@@ -163,7 +149,7 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
       await page.goto("/#/pos");
-      await esperarVistaLista(page);
+      await esperarVistaLista(page, "pos");
 
       const btnCobrar = page.getByRole("button", { name: /Confirmar venta|Cobrar/i }).first();
       await expect(btnCobrar).toBeVisible();
@@ -184,7 +170,7 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
     }
   });
 
-  test("matriz responsive 4 viewports (390x844, 1024x768, 1366x768, 1920x1080) sin overflow", async ({
+  test("matriz responsive 5 viewports (390x844, 960x640, 1024x768, 1366x768, 1920x1080) sin overflow", async ({
     page,
   }) => {
     for (const vp of VIEWPORTS) {
@@ -192,7 +178,7 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
       await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
       for (const vista of [VISTAS[0], VISTAS[1], VISTAS[7]]) {
         await page.goto(`/${vista.hash}`);
-        await esperarVistaLista(page);
+        await esperarVistaLista(page, vista.nombre);
         await expect(page.locator("body")).not.toContainText("Algo salió mal");
         const overflowVp = await medirOverflowX(page);
         expect(
@@ -201,7 +187,7 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
         ).toBeLessThanOrEqual(1);
       }
       await page.goto("/#/pos");
-      await esperarVistaLista(page);
+      await esperarVistaLista(page, "pos");
       await page.screenshot({
         path: path.join(DIR_CAPTURAS, `pos_demo_${vp.tag}.png`),
         fullPage: false,
@@ -219,7 +205,7 @@ test.describe("Estrés break-ui worst-case y RBAC Cajero", () => {
 
     // POS worst-case en 1366x768
     await page.goto("/#/pos");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "pos");
     expect(await medirOverflowX(page)).toBeLessThanOrEqual(1);
     await page.screenshot({
       path: path.join(DIR_CAPTURAS, "pos_worst_1366x768.png"),
@@ -229,19 +215,24 @@ test.describe("Estrés break-ui worst-case y RBAC Cajero", () => {
     // POS worst-case en móvil 390x844
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#/pos");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "pos");
     expect(await medirOverflowX(page)).toBeLessThanOrEqual(1);
     await page.screenshot({
       path: path.join(DIR_CAPTURAS, "pos_worst_390x844.png"),
       fullPage: false,
     });
 
-    // Productos con 1.005 filas como Cajero: sin fuga de columna Costo
+    // Productos con 1.005 filas como Cajero: esperar filas reales antes de validar ausencia de Costo
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.goto("/#/productos");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "productos");
+    const filasReales = page.locator('[role="row"][data-index]');
+    await expect(filasReales.first()).toBeVisible();
+    await expect(page.locator("#main-area")).toContainText("Producto con nombre extremadamente extenso");
+    await expect(page.locator("#main-area .skeleton")).toHaveCount(0);
     expect(await medirOverflowX(page)).toBeLessThanOrEqual(1);
     await expect(page.getByRole("columnheader", { name: /^Costo$/i })).toHaveCount(0);
+    await expect(page.getByText("$5.000.000,00")).toHaveCount(0);
     await page.screenshot({
       path: path.join(DIR_CAPTURAS, "productos_worst_cajero_1366x768.png"),
       fullPage: false,
@@ -249,7 +240,7 @@ test.describe("Estrés break-ui worst-case y RBAC Cajero", () => {
 
     // Cajero no tiene reports.view: el acceso directo a /#/reportes redirige a Vender.
     await page.goto("/#/reportes");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "pos");
     await expect(page).toHaveURL(/#\/pos$/);
     await expect(page.locator(".vista-header-titulo")).toHaveText("Vender");
     await expect(page.getByText("-$65.882.100,50")).toHaveCount(0);
@@ -266,7 +257,7 @@ test.describe("Estrés break-ui worst-case y RBAC Cajero", () => {
     await page.setViewportSize({ width: 1366, height: 768 });
     await instalarMockTauriEnPagina(page, { escenario: "worst", rol: "admin", tema: "obsidiana" });
     await page.goto("/#/reportes");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "reportes");
     await expect(page.locator("body")).not.toContainText("Algo salió mal");
     await expect(page.getByText("-$65.882.100,50").first()).toBeVisible();
     expect(await medirOverflowX(page)).toBeLessThanOrEqual(1);
@@ -289,7 +280,7 @@ test.describe("Gate @media print (Comprobante X 58/80/A4 y Ticket de cambio)", (
     await page.setViewportSize({ width: 1366, height: 768 });
     await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
     await page.goto("/#/configuracion");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "configuracion");
 
     await page.emulateMedia({ media: "print" });
     const reglasPrint = await page.evaluate(() => {
@@ -313,11 +304,11 @@ test.describe("Gate @media print (Comprobante X 58/80/A4 y Ticket de cambio)", (
 
     // Verifica que exista preview de comprobante o botón para abrirlo en ventas
     await page.goto("/#/ventas");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "ventas");
     const btnVer = page.getByRole("button", { name: /^Ver$/i }).first();
     if (await btnVer.isVisible()) {
       await btnVer.click();
-      await page.waitForTimeout(200);
+      await expect(page.locator("dialog[open], [role='dialog']").first()).toBeVisible();
       await page.screenshot({
         path: path.join(DIR_CAPTURAS, "ventas_detalle_1366x768.png"),
         fullPage: false,
@@ -337,7 +328,7 @@ test.describe("Fase 12 — Topbar compacta, presupuestos reales, drawers/modales
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await instalarMockTauriEnPagina(page, { escenario: "worst", rol: "admin", tema: "obsidiana" });
       await page.goto("/#/pos");
-      await esperarVistaLista(page);
+      await esperarVistaLista(page, "pos");
 
       // Sin franja horizontal ni banner invasivo que empuje el POS hacia abajo.
       await expect(page.locator(".franja-alerta")).toHaveCount(0);
@@ -355,13 +346,13 @@ test.describe("Fase 12 — Topbar compacta, presupuestos reales, drawers/modales
       const btnFiltros = page.getByRole("button", { name: /^Filtros/i }).first();
       if (await btnFiltros.isVisible()) {
         await btnFiltros.click();
-        await page.waitForTimeout(150);
+        await expect(btnFiltros).toHaveAttribute("aria-expanded", "true");
         const toggleStock = page.getByLabel(/ocultar sin stock|solo con stock/i).first();
         if (await toggleStock.isVisible()) {
           await toggleStock.click();
         }
         await btnFiltros.click();
-        await page.waitForTimeout(150);
+        await expect(btnFiltros).toHaveAttribute("aria-expanded", "false");
       }
 
       const btnCobrar = page.getByRole("button", { name: /Confirmar venta|Cobrar/i }).first();
@@ -387,7 +378,7 @@ test.describe("Fase 12 — Topbar compacta, presupuestos reales, drawers/modales
     await page.setViewportSize({ width: 1366, height: 768 });
     await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
     await page.goto("/#/presupuestos");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "presupuestos");
 
     await page.getByRole("button", { name: /Imprimir presupuesto #1/i }).click();
     const dlg = page.locator("dialog.modal-comprobante[open]");
@@ -396,8 +387,9 @@ test.describe("Fase 12 — Topbar compacta, presupuestos reales, drawers/modales
     await expect(dlg).toContainText("Queso Tybo por Kg");
     await expect(dlg).not.toContainText("PRES-1");
 
-    await dlg.getByRole("button", { name: /^A4$/i }).click();
-    await page.waitForTimeout(150);
+    const btnA4 = dlg.getByRole("button", { name: /^A4$/i });
+    await btnA4.click();
+    await expect(btnA4).toHaveAttribute("aria-pressed", "true");
     const btnImprimirA4 = dlg.getByRole("button", { name: /Imprimir \/ Guardar PDF \(A4\)/i });
     await expect(btnImprimirA4).toBeVisible();
     const box = await btnImprimirA4.boundingBox();
@@ -416,10 +408,9 @@ test.describe("Fase 12 — Topbar compacta, presupuestos reales, drawers/modales
     await page.setViewportSize({ width: 1366, height: 768 });
     await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
     await page.goto("/#/ventas");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "ventas");
 
     await page.getByRole("button", { name: /^Ver$/i }).first().click();
-    await page.waitForTimeout(200);
     const contenedorDetalle = page.locator("dialog[open], [role='dialog']").first();
     await expect(contenedorDetalle).toBeVisible();
 
@@ -443,7 +434,7 @@ test.describe("Fase 12 — Topbar compacta, presupuestos reales, drawers/modales
     await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
     for (const hash of ["#/caja", "#/presupuestos", "#/clientes", "#/ventas"]) {
       await page.goto(`/${hash}`);
-      await esperarVistaLista(page);
+      await esperarVistaLista(page, hash);
       const overflow = await medirOverflowX(page);
       expect(overflow, `Overflow X en ${hash} @ 390x844: ${overflow}px`).toBeLessThanOrEqual(1);
     }
@@ -457,7 +448,7 @@ test.describe("Fase 13 — Tarjetas POS uniformes, Vaciar ticket, Filtros en fol
     await page.setViewportSize({ width: 1366, height: 768 });
     await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
     await page.goto("/#/pos");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "pos");
 
     // 1. Todas las .pos-prod-card de la misma fila tienen altura uniforme (diff <= 4px).
     const tarjetas = page.locator(".pos-prod-card");
@@ -500,7 +491,7 @@ test.describe("Fase 13 — Tarjetas POS uniformes, Vaciar ticket, Filtros en fol
     const btnFiltros = page.getByRole("button", { name: /^Filtros/i }).first();
     await expect(btnFiltros).toBeVisible();
     await btnFiltros.click();
-    await page.waitForTimeout(150);
+    await expect(btnFiltros).toHaveAttribute("aria-expanded", "true");
     const btnCobrar = page.getByRole("button", { name: /Confirmar venta|Cobrar/i }).first();
     await expect(btnCobrar).toBeVisible();
     const boxCobrar = await btnCobrar.boundingBox();
@@ -512,7 +503,7 @@ test.describe("Fase 13 — Tarjetas POS uniformes, Vaciar ticket, Filtros en fol
       ).toBeLessThanOrEqual(768);
     }
     await btnFiltros.click();
-    await page.waitForTimeout(100);
+    await expect(btnFiltros).toHaveAttribute("aria-expanded", "false");
 
     // 2. Botón Vaciar visible en el ticket y abre DialogoConfirmacion.
     const btnVaciar = page.getByRole("button", { name: /^Vaciar/i }).first();
@@ -536,7 +527,7 @@ test.describe("Fase 14 — Drawers de Catálogo, etiquetas humanas en Reportes y
 
     // Catálogo: botón Nuevo producto abre <Drawer> lateral (role="dialog" / dialog[open]).
     await page.goto("/#/productos");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "productos");
     await page.getByRole("button", { name: /Nuevo producto/i }).first().click();
     const drawerProd = page.locator("dialog[open], [role='dialog']").first();
     await expect(drawerProd).toBeVisible();
@@ -546,7 +537,7 @@ test.describe("Fase 14 — Drawers de Catálogo, etiquetas humanas en Reportes y
 
     // Reportes: la tabla inferior de medios de pago muestra 'Efectivo' (no 'efectivo' crudo).
     await page.goto("/#/reportes");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "reportes");
     const tablaMedios = page.locator("table.data tbody").first();
     await expect(tablaMedios.locator("td").first()).toHaveText("Efectivo");
     await expect(tablaMedios).toContainText("QR / Billetera");
@@ -554,13 +545,15 @@ test.describe("Fase 14 — Drawers de Catálogo, etiquetas humanas en Reportes y
 
     // Configuración: un único <h1> incluso embebiendo Facturación y Usuarios y Permisos.
     await page.goto("/#/configuracion");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "configuracion");
     await expect(page.locator("h1")).toHaveCount(1);
-    await page.getByRole("tab", { name: /Cobros y Facturación/i }).click();
-    await page.waitForTimeout(150);
+    const tabCobros = page.getByRole("tab", { name: /Cobros y Facturación/i });
+    await tabCobros.click();
+    await expect(tabCobros).toHaveAttribute("aria-selected", "true");
     await expect(page.locator("h1")).toHaveCount(1);
-    await page.getByRole("tab", { name: /Usuarios y Permisos/i }).click();
-    await page.waitForTimeout(150);
+    const tabUsuarios = page.getByRole("tab", { name: /Usuarios y Permisos/i });
+    await tabUsuarios.click();
+    await expect(tabUsuarios).toHaveAttribute("aria-selected", "true");
     await expect(page.locator("h1")).toHaveCount(1);
   });
 });
@@ -572,7 +565,7 @@ test.describe("Fase 15 — Botón Escáner en topbar, ModalEscanerMovil (Vía A/
     await page.setViewportSize({ width: 1366, height: 768 });
     await instalarMockTauriEnPagina(page, { escenario: "demo", rol: "admin", tema: "papel" });
     await page.goto("/#/pos");
-    await esperarVistaLista(page);
+    await esperarVistaLista(page, "pos");
 
     const btnEscaner = page
       .locator(".topbar, header")

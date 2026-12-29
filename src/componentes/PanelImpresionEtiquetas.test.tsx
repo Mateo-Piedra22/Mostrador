@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PanelImpresionEtiquetas } from "./PanelImpresionEtiquetas";
+import * as ComprobanteImprimible from "./comprobantes/ComprobanteImprimible";
 import { ProveedorSesion } from "../lib/ContextoSesion";
 import {
+  errorMostrador,
   instalarMockTauri,
   instalarPolyfillDialog,
   invocarMock,
@@ -98,5 +100,164 @@ describe("PanelImpresionEtiquetas", () => {
       expect(svgs.length).toBeGreaterThanOrEqual(1);
       expect(svgs[0]).toHaveAttribute("preserveAspectRatio", "xMidYMid meet");
     });
+  });
+
+  it("permite carga manual, edición de copias, impresión A4, quitar/vaciar y cambio a tab impresora", async () => {
+    const spyPrint = vi
+      .spyOn(ComprobanteImprimible, "imprimirConModo")
+      .mockImplementation(() => {});
+
+    instalarMockTauri(
+      {
+        listar_productos_catalogo: () => ({
+          items: [
+            {
+              id: 2,
+              sku: "",
+              codigo_principal: "",
+              nombre: "Sin código",
+              precio_centavos: 100_000,
+              stock_milli: 1_000,
+              stock_min_milli: 0,
+              unidad: "u.",
+              categoria_id: null,
+              categoria_nombre: "",
+              activo: true,
+            },
+          ],
+          total: 1,
+          offset: 0,
+          limite: 50,
+        }),
+        generar_etiqueta_geometria: (args) => {
+          const fmt = String(args?.["formato"] ?? "code128");
+          const cod = String(args?.["codigo"] ?? "ABC-1");
+          return {
+            formato: fmt,
+            codigo_mostrado: cod,
+            width: 180,
+            height: 60,
+            bars: [{ x: 8, y: 4, width: 2, height: 40 }],
+            text: cod,
+            text_x: 90,
+            text_y: 55,
+            font_size: 11,
+            aria_label: `Etiqueta ${cod}`,
+          };
+        },
+        obtener_config_escaner_hid: () => ({
+          prefijo: "",
+          sufijo: "",
+          terminador: "ambos",
+          tolerancia_ms: 65,
+          usar_mapa_us: true,
+          sonido_habilitado: true,
+          calibrado: false,
+        }),
+        obtener_config_impresora: () => ({
+          tipo_conexion: "navegador",
+          nombre_spooler: "",
+          host_tcp: "",
+          puerto_tcp: 9100,
+          ancho_mm: 80,
+          codepage_escpos: 16,
+          cortar_papel: true,
+          abrir_cajon_en_efectivo: false,
+          pulso_cajon_pin: 0,
+        }),
+        listar_impresoras_sistema: () => [],
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+        <PanelImpresionEtiquetas />
+      </ProveedorSesion>,
+    );
+
+    // Producto sin SKU ni código informa error.
+    await screen.findByText("Sin código");
+    fireEvent.click(screen.getByRole("button", { name: /^Agregar$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no tiene código ni SKU/i);
+
+    // Validación de copias inválidas en alta manual.
+    fireEvent.change(screen.getByLabelText(/Formato/i), { target: { value: "code128" } });
+    fireEvent.change(screen.getByLabelText(/Código a codificar/i), { target: { value: "ART-99" } });
+    fireEvent.change(screen.getByLabelText(/Título de la etiqueta/i), { target: { value: "Fideos" } });
+    fireEvent.change(screen.getByLabelText(/Precio visible/i), { target: { value: "$1.200" } });
+    fireEvent.change(screen.getByLabelText(/Copias \(1–40\)/i), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/copias entre 1 y 40/i);
+
+    // Alta manual válida.
+    fireEvent.change(screen.getByLabelText(/Copias \(1–40\)/i), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
+    expect(await screen.findAllByRole("img", { name: /Etiqueta ART-99/i })).toHaveLength(3);
+
+    // Editar copias de la fila y confirmar con Enter.
+    const inputCopiasFila = screen.getByLabelText(/Copias para Fideos/i);
+    fireEvent.change(inputCopiasFila, { target: { value: "2" } });
+    fireEvent.keyDown(inputCopiasFila, { key: "Enter" });
+    expect(screen.getByText("2 copias")).toBeInTheDocument();
+
+    // Imprimir plancha A4.
+    fireEvent.click(screen.getByRole("button", { name: /Imprimir plancha A4/i }));
+    expect(spyPrint).toHaveBeenCalledWith("etiquetas-a4");
+
+    // Quitar etiqueta individual y comprobar estado vacío de vista previa.
+    fireEvent.click(screen.getByRole("button", { name: /Quitar Fideos/i }));
+    expect(screen.getByText(/Agregá productos del catálogo o etiquetas manuales/i)).toBeInTheDocument();
+
+    // Agregar y vaciar lote.
+    fireEvent.change(screen.getByLabelText(/Código a codificar/i), { target: { value: "ART-100" } });
+    fireEvent.change(screen.getByLabelText(/Copias \(1–40\)/i), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
+    await screen.findByRole("img", { name: /Etiqueta ART-100/i });
+    fireEvent.click(screen.getByRole("button", { name: /Vaciar lote/i }));
+    expect(screen.getByRole("button", { name: /Imprimir plancha A4/i })).toBeDisabled();
+
+    // Tab Impresora y cajón.
+    fireEvent.click(screen.getByRole("tab", { name: /Impresora y cajón/i }));
+    expect(
+      await screen.findByRole("form", { name: /Impresoras y cajón de dinero/i }),
+    ).toBeInTheDocument();
+
+    spyPrint.mockRestore();
+  });
+
+  it("reporta error si falla la búsqueda de productos o generación de código", async () => {
+    instalarMockTauri(
+      {
+        listar_productos_catalogo: () => {
+          throw errorMostrador("BASE_DATOS", "Falló la consulta de etiquetas.");
+        },
+        generar_etiqueta_geometria: () => {
+          throw errorMostrador("VALIDACION", "EAN-13 con dígito inválido.");
+        },
+        obtener_config_escaner_hid: () => ({
+          prefijo: "",
+          sufijo: "",
+          terminador: "ambos",
+          tolerancia_ms: 65,
+          usar_mapa_us: true,
+          sonido_habilitado: true,
+          calibrado: false,
+        }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+        <PanelImpresionEtiquetas />
+      </ProveedorSesion>,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Falló la consulta de etiquetas/i);
+
+    fireEvent.change(screen.getByLabelText(/Código a codificar/i), { target: { value: "123" } });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/EAN-13 con dígito inválido/i);
   });
 });
