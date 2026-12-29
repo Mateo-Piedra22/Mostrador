@@ -17,11 +17,37 @@ interface ItemAlerta {
   id: AlertaId;
   tono: "err" | "warn" | "info";
   texto: string;
+  detalle?: string | undefined;
   claveEntidad?: string | undefined;
   accionLabel?: string | undefined;
   onAccion?: (() => void) | undefined;
   accionSecundariaLabel?: string | undefined;
   onAccionSecundaria?: (() => void) | undefined;
+}
+
+function formatearFechaAlerta(fecha: string | null): string | null {
+  if (!fecha) return null;
+  const limpio = fecha.trim();
+  if (!limpio) return null;
+  const matchIso = /^(\d{4})-(\d{2})-(\d{2})/.exec(limpio);
+  if (matchIso) return `${matchIso[3]}/${matchIso[2]}/${matchIso[1]}`;
+  const d = new Date(limpio);
+  if (Number.isNaN(d.getTime())) return limpio;
+  return new Intl.DateTimeFormat("es-AR", { dateStyle: "medium" }).format(d);
+}
+
+function extraerResumenNotas(notas: string | null): string | null {
+  if (!notas) return null;
+  for (const lineaCruda of notas.replaceAll("\r\n", "\n").split("\n")) {
+    const linea = lineaCruda
+      .trim()
+      .replace(/^#{1,3}\s+/, "")
+      .replace(/^[-*>]\s+/, "")
+      .trim();
+    if (!linea) continue;
+    return linea.length > 140 ? `${linea.slice(0, 137)}…` : linea;
+  }
+  return null;
 }
 
 const ETIQUETAS_DESCARTADAS: Record<AlertaId, string> = {
@@ -91,9 +117,12 @@ export function PopoverAlertas({
   enVistaPrevia,
   alertas,
   actualizacion,
+  actualizacionPospuestaVersion = null,
+  puedeInstalarActualizacion = false,
   instalandoUpd,
   descartadas = [],
   onIrAVista,
+  onVerActualizacion,
   onInstalarActualizacion,
   onDescartarActualizacion,
   onRefrescar,
@@ -103,9 +132,12 @@ export function PopoverAlertas({
   enVistaPrevia: boolean;
   alertas: AlertasOperativas | null;
   actualizacion: EstadoActualizacion | null;
+  actualizacionPospuestaVersion?: string | null | undefined;
+  puedeInstalarActualizacion?: boolean | undefined;
   instalandoUpd: boolean;
   descartadas?: readonly EntradaAlertaDescartada[] | undefined;
   onIrAVista: (vista: VistaApp) => void;
+  onVerActualizacion?: (() => void) | undefined;
   onInstalarActualizacion: () => void;
   onDescartarActualizacion: () => void;
   onRefrescar?: (() => void) | undefined;
@@ -251,29 +283,60 @@ export function PopoverAlertas({
         },
       });
     }
-    if (actualizacion && actualizacion.disponible && actualizacion.version_nueva) {
-      lista.push({
-        id: "actualizacion",
-        tono: "info",
-        texto: `Nueva versión disponible: Mostrador v${actualizacion.version_nueva}.`,
-        claveEntidad: "",
-        accionLabel: instalandoUpd ? "Instalando…" : "Actualizar",
-        onAccion: () => {
-          if (!instalandoUpd) onInstalarActualizacion();
-        },
-        accionSecundariaLabel: "Más tarde",
-        onAccionSecundaria: onDescartarActualizacion,
-      });
+    if (
+      actualizacion &&
+      actualizacion.disponible &&
+      actualizacion.version_nueva &&
+      actualizacion.version_nueva !== actualizacionPospuestaVersion
+    ) {
+      const fechaFmt = formatearFechaAlerta(actualizacion.fecha);
+      const resumen = extraerResumenNotas(actualizacion.notas);
+      if (puedeInstalarActualizacion) {
+        const detalle = [fechaFmt, resumen].filter(Boolean).join(" · ") || undefined;
+        lista.push({
+          id: "actualizacion",
+          tono: "info",
+          texto: `Nueva versión disponible: Mostrador v${actualizacion.version_nueva}.`,
+          detalle,
+          claveEntidad: "",
+          accionLabel: instalandoUpd ? "Instalando…" : "Ver novedades e instalar",
+          onAccion: () => {
+            if (instalandoUpd) return;
+            setAbierto(false);
+            if (onVerActualizacion) onVerActualizacion();
+            else onInstalarActualizacion();
+          },
+          accionSecundariaLabel: "Más tarde",
+          onAccionSecundaria: onDescartarActualizacion,
+        });
+      } else {
+        const detalle =
+          [`Mostrador v${actualizacion.version_nueva}`, fechaFmt, resumen]
+            .filter(Boolean)
+            .join(" · ") || undefined;
+        lista.push({
+          id: "actualizacion",
+          tono: "info",
+          texto: "Hay una nueva versión disponible. Avisá a un administrador para instalarla.",
+          detalle,
+          claveEntidad: "",
+          accionSecundariaLabel: "Más tarde",
+          onAccionSecundaria: onDescartarActualizacion,
+        });
+      }
     }
     return lista;
   }, [
     actualizacion,
+    actualizacionPospuestaVersion,
     alertas,
     enVistaPrevia,
     instalandoUpd,
     onDescartarActualizacion,
     onInstalarActualizacion,
     onIrAVista,
+    onVerActualizacion,
+    puedeInstalarActualizacion,
   ]);
 
   const descartadasNorm = useMemo(
@@ -476,7 +539,12 @@ export function PopoverAlertas({
                           ) : (
                             <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
                           )}
-                          <span>{it.texto}</span>
+                          <div className="alerta-popover-copy">
+                            <span>{it.texto}</span>
+                            {it.detalle && (
+                              <span className="alerta-popover-detalle">{it.detalle}</span>
+                            )}
+                          </div>
                         </div>
                         <div className="acciones-fila" style={{ gap: 6 }}>
                           {it.accionLabel && it.onAccion && (
@@ -505,12 +573,16 @@ export function PopoverAlertas({
                               className="btn btn-ghost btn-icon"
                               aria-label={`Descartar aviso: ${ETIQUETAS_DESCARTADAS[it.id] ?? it.texto}`}
                               title={
-                                it.tono === "err"
-                                  ? "Descartar aviso crítico (requiere confirmación)"
-                                  : "Descartar aviso"
+                                it.id === "actualizacion"
+                                  ? "Posponer esta versión"
+                                  : it.tono === "err"
+                                    ? "Descartar aviso crítico (requiere confirmación)"
+                                    : "Descartar aviso"
                               }
                               onClick={() => {
-                                if (it.tono === "err") {
+                                if (it.id === "actualizacion") {
+                                  onDescartarActualizacion();
+                                } else if (it.tono === "err") {
                                   setItemAConfirmar(it);
                                 } else {
                                   onDescartar(it.id, it.claveEntidad, resolverHorasSnooze(snooze));

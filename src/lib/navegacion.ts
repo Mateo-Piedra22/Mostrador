@@ -169,6 +169,18 @@ export function emitirDatosActualizados(): void {
 
 export const EVENTO_SELECCIONAR_ENTIDAD = "mostrador:seleccionar-entidad";
 export const EVENTO_APLICAR_FILTRO = "mostrador:aplicar-filtro";
+export const EVENTO_ABRIR_TAB_CONFIG = "mostrador:abrir-tab-config";
+
+export type TabConfigDestino =
+  | "comercio"
+  | "modulos"
+  | "sku"
+  | "impresora"
+  | "cobros"
+  | "respaldos"
+  | "usuarios"
+  | "actualizaciones"
+  | "avanzado";
 
 export type TipoEntidadDeepLink = "producto" | "cliente" | "venta" | "presupuesto";
 
@@ -185,6 +197,7 @@ export interface FiltroPendiente {
 
 let seleccionPendiente: SeleccionEntidadPendiente | null = null;
 let filtroPendiente: FiltroPendiente | null = null;
+let tabConfigPendiente: TabConfigDestino | null = null;
 
 /** Guarda y difunde una solicitud de apertura de entidad (soporta vistas `React.lazy`). */
 export function solicitarSeleccionEntidad(entidad: SeleccionEntidadPendiente): void {
@@ -225,8 +238,26 @@ export function consumirFiltroPendiente(vista: VistaApp): FiltroPendiente | null
   return encontrado;
 }
 
+/** Guarda y difunde una solicitud para abrir una pestaña concreta de Configuración. */
+export function solicitarTabConfiguracion(tab: TabConfigDestino): void {
+  tabConfigPendiente = tab;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<TabConfigDestino>(EVENTO_ABRIR_TAB_CONFIG, { detail: tab }),
+    );
+  }
+}
+
+/** Consume la pestaña de Configuración pendiente si existe. */
+export function consumirTabConfiguracion(): TabConfigDestino | null {
+  const encontrada = tabConfigPendiente;
+  tabConfigPendiente = null;
+  return encontrada;
+}
+
 /** Limpia los deep-links pendientes (p. ej. al cerrar sesión o restaurar un respaldo). */
 export function limpiarDeepLinksPendientes(): void {
   seleccionPendiente = null;
   filtroPendiente = null;
+  tabConfigPendiente = null;
 }

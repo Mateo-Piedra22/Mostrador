@@ -233,7 +233,11 @@ describe("Componentes UI blindados (Fase R5)", () => {
     expect(onAtajos).toHaveBeenCalledTimes(1);
 
     fireEvent.click(disparador);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Actualización disponible" }));
+    const itemActualizaciones = screen.getByRole("menuitem", {
+      name: "Actualizaciones y novedades",
+    });
+    expect(itemActualizaciones.querySelector(".menu-item-punto")).not.toBeNull();
+    fireEvent.click(itemActualizaciones);
     expect(onActualizaciones).toHaveBeenCalledTimes(1);
 
     fireEvent.click(disparador);

@@ -193,4 +193,113 @@ describe("PopoverAlertas", () => {
       HTMLElement.prototype.getBoundingClientRect = getRectOrig;
     }
   });
+
+  it("respeta RBAC en actualizaciones: admin ve Ver novedades e instalar con fecha y resumen; cajero solo aviso informativo", () => {
+    const onVerActualizacion = vi.fn();
+    const onDescartarActualizacion = vi.fn();
+    const upd = {
+      version_actual: "0.7.0",
+      disponible: true,
+      version_nueva: "0.8.0",
+      fecha: "2026-12-28",
+      notas: "- Progreso en vivo al actualizar",
+      mensaje: "Nueva versión 0.8.0 disponible.",
+      error: null,
+    };
+
+    const { rerender } = render(
+      <PopoverAlertas
+        enVistaPrevia={false}
+        alertas={null}
+        actualizacion={upd}
+        puedeInstalarActualizacion
+        instalandoUpd={false}
+        onIrAVista={vi.fn()}
+        onVerActualizacion={onVerActualizacion}
+        onInstalarActualizacion={vi.fn()}
+        onDescartarActualizacion={onDescartarActualizacion}
+        onDescartar={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Alertas del sistema/i }));
+    expect(screen.getByText(/Mostrador v0\.8\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/28\/12\/2026 · Progreso en vivo al actualizar/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Más tarde/i }));
+    expect(onDescartarActualizacion).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Descartar aviso: Nueva versión disponible/i }));
+    expect(onDescartarActualizacion).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: /Ver novedades e instalar/i }));
+    expect(onVerActualizacion).toHaveBeenCalledTimes(1);
+
+    // Cajero: sin botón de descarga ni instalación.
+    rerender(
+      <PopoverAlertas
+        enVistaPrevia={false}
+        alertas={null}
+        actualizacion={upd}
+        puedeInstalarActualizacion={false}
+        instalandoUpd={false}
+        onIrAVista={vi.fn()}
+        onVerActualizacion={onVerActualizacion}
+        onInstalarActualizacion={vi.fn()}
+        onDescartarActualizacion={onDescartarActualizacion}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Alertas del sistema/i }));
+    expect(
+      screen.getByText("Hay una nueva versión disponible. Avisá a un administrador para instalarla."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Ver novedades e instalar|Actualizar/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("oculta solo la versión pospuesta exacta y vuelve a mostrar una versión más nueva", () => {
+    const updV08 = {
+      version_actual: "0.7.0",
+      disponible: true,
+      version_nueva: "0.8.0",
+      fecha: "2026-12-28",
+      notas: null,
+      mensaje: "Nueva versión 0.8.0",
+      error: null,
+    };
+
+    const { rerender } = render(
+      <PopoverAlertas
+        enVistaPrevia={false}
+        alertas={null}
+        actualizacion={updV08}
+        actualizacionPospuestaVersion="0.8.0"
+        puedeInstalarActualizacion
+        instalandoUpd={false}
+        onIrAVista={vi.fn()}
+        onInstalarActualizacion={vi.fn()}
+        onDescartarActualizacion={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Alertas del sistema/i }));
+    expect(screen.getByText(/No hay alertas operativas activas/i)).toBeInTheDocument();
+
+    rerender(
+      <PopoverAlertas
+        enVistaPrevia={false}
+        alertas={null}
+        actualizacion={{ ...updV08, version_nueva: "0.9.0", mensaje: "Nueva versión 0.9.0" }}
+        actualizacionPospuestaVersion="0.8.0"
+        puedeInstalarActualizacion
+        instalandoUpd={false}
+        onIrAVista={vi.fn()}
+        onInstalarActualizacion={vi.fn()}
+        onDescartarActualizacion={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Mostrador v0\.9\.0/)).toBeInTheDocument();
+  });
 });

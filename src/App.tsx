@@ -19,6 +19,10 @@ import {
 } from "lucide-react";
 import { LogoMostrador } from "./componentes/LogoMostrador";
 import { ModalEscanerMovil } from "./componentes/compartidos/ModalEscanerMovil";
+import {
+  TabActualizaciones,
+  type EstadoUiActualizaciones,
+} from "./componentes/configuracion/TabActualizaciones";
 import { PanelPos } from "./componentes/PanelPos";
 import { PantallaLogin } from "./componentes/PantallaLogin";
 import { AvisosToast } from "./componentes/ui/AvisosToast";
@@ -103,6 +107,7 @@ import {
   RUTAS_VALIDAS,
   solicitarFiltroVista,
   solicitarSeleccionEntidad,
+  solicitarTabConfiguracion,
   TITULOS_VISTA,
   type VistaApp,
 } from "./lib/navegacion";
@@ -123,11 +128,14 @@ import {
 import { limpiarIdempotenciaVenta } from "./lib/transacciones";
 import {
   instalarActualizacion,
+  suscribirProgresoActualizacion,
   verificarActualizacion,
   type EstadoActualizacion,
+  type ProgresoActualizacion,
 } from "./lib/tauri";
 
 const INTERVALO_ALERTAS_MS = 5 * 60 * 1000;
+const RETRASO_AUTOCHECK_UPD_MS = 5 * 1000;
 
 function esHashVacio(): boolean {
   if (typeof window === "undefined") return true;
@@ -185,11 +193,25 @@ function AppInterna() {
     null,
   );
   const [actualizacion, setActualizacion] = useState<EstadoActualizacion | null>(null);
+  const [actualizacionPospuestaVersion, setActualizacionPospuestaVersion] = useState<string | null>(
+    null,
+  );
+  const [verificandoUpd, setVerificandoUpd] = useState(false);
   const [instalandoUpd, setInstalandoUpd] = useState(false);
+  const [progresoActualizacion, setProgresoActualizacion] = useState<ProgresoActualizacion | null>(
+    null,
+  );
+  const [ultimoChequeoUpd, setUltimoChequeoUpd] = useState<string | null>(null);
+  const [drawerActualizacionesAbierto, setDrawerActualizacionesAbierto] = useState(false);
   const [alertas, setAlertas] = useState<AlertasOperativas | null>(null);
   const [onboardingOmitido, setOnboardingOmitido] = useState(false);
   const [avisoFoco, setAvisoFoco] = useState("");
   const temporizadorFocoRef = useRef<number | null>(null);
+  const autoCheckEjecutadoRef = useRef<number | null>(null);
+  const verificandoUpdRef = useRef(false);
+  const instalandoUpdRef = useRef(false);
+  const sesionActivaRef = useRef<number | null>(null);
+  sesionActivaRef.current = sesion ? sesion.usuario_id : null;
 
   const anunciarFoco = useCallback((mensaje: string) => {
     setAvisoFoco(mensaje);
@@ -210,6 +232,16 @@ function AppInterna() {
   const puedeEnSesion = useCallback(
     (permiso: string) => tienePermiso(sesion, permiso),
     [sesion],
+  );
+  const puedeInstalarActualizacion = puedeEnSesion("config.manage");
+  const puedeAbrirConfiguracion = Boolean(
+    sesion && esVistaPermitida("configuracion", moduloActivo, puedeEnSesion),
+  );
+  const autoCheckUpd = preferenciasUi.filtros.autoCheckActualizaciones !== false;
+  const hayActualizacionVisible = Boolean(
+    actualizacion?.disponible &&
+      actualizacion.version_nueva &&
+      actualizacion.version_nueva !== actualizacionPospuestaVersion,
   );
 
   const vistaFallback = useMemo(
@@ -600,6 +632,12 @@ function AppInterna() {
 
   const descartarAlerta = useCallback(
     async (id: string, claveEntidad?: string, horas?: number) => {
+      if (id === "actualizacion") {
+        if (actualizacion?.version_nueva) {
+          setActualizacionPospuestaVersion(actualizacion.version_nueva);
+        }
+        return;
+      }
       if (esAlertaIdSoloUi(id)) {
         if (descartadasLocales.includes(id)) return;
         await guardarPreferenciasUi({
@@ -647,6 +685,7 @@ function AppInterna() {
       notificar({ id: "alerta-descartada", tono: "exito", texto: "Aviso descartado." });
     },
     [
+      actualizacion?.version_nueva,
       cargarAlertas,
       descartadasLocales,
       guardarPreferenciasUi,
@@ -738,6 +777,14 @@ function AppInterna() {
     setDrawerMovil(false);
     setAlertas(null);
     setActualizacion(null);
+    setActualizacionPospuestaVersion(null);
+    setVerificandoUpd(false);
+    setProgresoActualizacion(null);
+    setUltimoChequeoUpd(null);
+    setDrawerActualizacionesAbierto(false);
+    autoCheckEjecutadoRef.current = null;
+    verificandoUpdRef.current = false;
+    instalandoUpdRef.current = false;
     liberarBloqueoModales();
     setInstalandoUpd(false);
     setRequiereLogin(true);
@@ -784,53 +831,198 @@ function AppInterna() {
     limpiarEstadoSesionLocal();
   }
 
-  async function manejarBuscarActualizacion() {
-    try {
-      const res = await verificarActualizacion();
-      setActualizacion(res);
-      const errorExplicito = res.error?.trim() ?? "";
-      const fallo = Boolean(errorExplicito) || /no se pudo|error|fall[oó]/i.test(res.mensaje);
-      if (fallo) {
-        notificar({
-          id: "actualizacion-error",
-          tono: "error",
-          texto: errorExplicito || res.mensaje || "No se pudo verificar actualizaciones.",
-        });
-      } else if (res.disponible) {
-        notificar({
-          id: "actualizacion-disponible",
-          tono: "info",
-          texto: res.mensaje || "Hay una actualización disponible.",
-        });
-      } else {
-        notificar({
-          id: "actualizacion-al-dia",
-          tono: "exito",
-          texto: res.mensaje || "Estás usando la versión más reciente.",
-        });
-      }
-    } catch (err) {
-      notificar({
-        id: "actualizacion-error",
-        tono: "error",
-        texto: extraerMensajeError(err, "No se pudo verificar actualizaciones."),
-      });
+  const manejarAbrirActualizaciones = useCallback(() => {
+    setDrawerMovil(false);
+    if (puedeAbrirConfiguracion) {
+      solicitarTabConfiguracion("actualizaciones");
+      irAVista("configuracion");
+      return;
     }
-  }
+    setDrawerActualizacionesAbierto(true);
+  }, [irAVista, puedeAbrirConfiguracion]);
 
-  async function manejarInstalarActualizacion() {
-    setInstalandoUpd(true);
-    try {
-      await instalarActualizacion();
-    } catch (err) {
-      notificar({
-        id: "actualizacion-instalar-error",
-        tono: "error",
-        texto: extraerMensajeError(err, "No se pudo instalar la actualización."),
+  const manejarToggleAutoCheckUpd = useCallback(
+    (activo: boolean) => {
+      void guardarPreferenciasUi({
+        filtros: {
+          ...preferenciasUi.filtros,
+          autoCheckActualizaciones: activo,
+        },
       });
-      setInstalandoUpd(false);
-    }
-  }
+    },
+    [guardarPreferenciasUi, preferenciasUi.filtros],
+  );
+
+  const manejarBuscarActualizacion = useCallback(
+    async (silencioso = false) => {
+      if (verificandoUpdRef.current || instalandoUpdRef.current) return;
+      const sesionIdInicio = sesionActivaRef.current;
+      verificandoUpdRef.current = true;
+      setVerificandoUpd(true);
+      try {
+        const res = await verificarActualizacion();
+        if (sesionActivaRef.current !== sesionIdInicio) return;
+        setActualizacion(res);
+        setUltimoChequeoUpd(new Date().toISOString());
+        const errorExplicito = res.error?.trim() ?? "";
+        const fallo = Boolean(errorExplicito) || /no se pudo|error|fall[oó]/i.test(res.mensaje);
+        if (silencioso) {
+          if (!fallo && res.disponible && res.version_nueva) {
+            if (res.version_nueva !== actualizacionPospuestaVersion) {
+              notificar({
+                id: "actualizacion-disponible",
+                tono: "info",
+                descartable: false,
+                texto: res.mensaje || `Nueva versión v${res.version_nueva} disponible.`,
+                accion: {
+                  etiqueta: puedeInstalarActualizacion
+                    ? "Ver novedades e instalar"
+                    : "Ver novedades",
+                  onClick: manejarAbrirActualizaciones,
+                },
+              });
+            }
+          }
+          return;
+        }
+        if (fallo) {
+          notificar({
+            id: "actualizacion-error",
+            tono: "error",
+            texto: errorExplicito || res.mensaje || "No se pudo verificar actualizaciones.",
+          });
+        } else if (res.disponible) {
+          if (res.version_nueva && res.version_nueva === actualizacionPospuestaVersion) {
+            setActualizacionPospuestaVersion(null);
+          }
+          notificar({
+            id: "actualizacion-disponible",
+            tono: "info",
+            descartable: false,
+            texto: res.mensaje || "Hay una actualización disponible.",
+            accion: {
+              etiqueta: puedeInstalarActualizacion
+                ? "Ver novedades e instalar"
+                : "Ver novedades",
+              onClick: manejarAbrirActualizaciones,
+            },
+          });
+        } else {
+          notificar({
+            id: "actualizacion-al-dia",
+            tono: "exito",
+            texto: res.mensaje || "Estás usando la versión más reciente.",
+          });
+        }
+      } catch (err) {
+        if (!silencioso && sesionActivaRef.current === sesionIdInicio) {
+          notificar({
+            id: "actualizacion-error",
+            tono: "error",
+            texto: extraerMensajeError(err, "No se pudo verificar actualizaciones."),
+          });
+        }
+      } finally {
+        verificandoUpdRef.current = false;
+        if (sesionActivaRef.current === sesionIdInicio) {
+          setVerificandoUpd(false);
+        }
+      }
+    },
+    [actualizacionPospuestaVersion, manejarAbrirActualizaciones, puedeInstalarActualizacion],
+  );
+
+  const manejarInstalarActualizacion = useCallback(
+    async (versionEsperada?: string | null) => {
+      if (!puedeInstalarActualizacion || instalandoUpdRef.current) return;
+      instalandoUpdRef.current = true;
+      setInstalandoUpd(true);
+      setProgresoActualizacion({
+        fase: "respaldo",
+        bytes_descargados: 0,
+        bytes_total: null,
+        porcentaje: null,
+      });
+      try {
+        const res = await instalarActualizacion(
+          versionEsperada ?? actualizacion?.version_nueva ?? null,
+        );
+        // Si no hubo reinicio (p. ej. ya estaba actualizada), restablecer estado visual.
+        instalandoUpdRef.current = false;
+        setInstalandoUpd(false);
+        setProgresoActualizacion(null);
+        if (res?.trim()) {
+          notificar({ id: "actualizacion-info", tono: "info", texto: res });
+        }
+      } catch (err) {
+        notificar({
+          id: "actualizacion-instalar-error",
+          tono: "error",
+          texto: extraerMensajeError(err, "No se pudo instalar la actualización."),
+        });
+        instalandoUpdRef.current = false;
+        setInstalandoUpd(false);
+        setProgresoActualizacion(null);
+      }
+    },
+    [actualizacion?.version_nueva, puedeInstalarActualizacion],
+  );
+
+  // Auto-check no bloqueante una sola vez por sesión iniciada (5 s tras login, solo Tauri).
+  useEffect(() => {
+    if (cargandoSesion || requiereLogin || !sesion || cargandoPerfil) return;
+    if (!enEntornoTauri() || !autoCheckUpd) return;
+    if (autoCheckEjecutadoRef.current === sesion.usuario_id) return;
+    const usuarioId = sesion.usuario_id;
+    const idTimer = window.setTimeout(() => {
+      autoCheckEjecutadoRef.current = usuarioId;
+      void manejarBuscarActualizacion(true);
+    }, RETRASO_AUTOCHECK_UPD_MS);
+    return () => window.clearTimeout(idTimer);
+  }, [
+    autoCheckUpd,
+    cargandoPerfil,
+    cargandoSesion,
+    manejarBuscarActualizacion,
+    requiereLogin,
+    sesion,
+  ]);
+
+  // Escucha progreso en vivo solo mientras se descarga/instala una actualización.
+  useEffect(() => {
+    if (!instalandoUpd) return;
+    return suscribirProgresoActualizacion((progreso) => {
+      setProgresoActualizacion(progreso);
+    });
+  }, [instalandoUpd]);
+
+  const estadoUiActualizaciones = useMemo<EstadoUiActualizaciones>(
+    () => ({
+      actualizacion,
+      verificando: verificandoUpd,
+      instalando: instalandoUpd,
+      progreso: progresoActualizacion,
+      ultimoChequeo: ultimoChequeoUpd,
+      autoCheck: autoCheckUpd,
+      puedeInstalar: puedeInstalarActualizacion,
+      onBuscarActualizaciones: () => void manejarBuscarActualizacion(false),
+      onInstalarActualizacion: (versionEsperada) =>
+        void manejarInstalarActualizacion(versionEsperada),
+      onToggleAutoCheck: manejarToggleAutoCheckUpd,
+    }),
+    [
+      actualizacion,
+      autoCheckUpd,
+      instalandoUpd,
+      manejarBuscarActualizacion,
+      manejarInstalarActualizacion,
+      manejarToggleAutoCheckUpd,
+      progresoActualizacion,
+      puedeInstalarActualizacion,
+      ultimoChequeoUpd,
+      verificandoUpd,
+    ],
+  );
 
   if (cargandoSesion) {
     return (
@@ -965,9 +1157,10 @@ function AppInterna() {
             <MenuUsuario
               nombre={sesion?.usuario_nombre ?? "Mostrador"}
               rol={sesion?.rol_nombre ?? "Operador"}
-              hayActualizacion={Boolean(actualizacion?.disponible)}
+              hayActualizacion={hayActualizacionVisible}
               seguridadActiva={Boolean(sesion?.seguridad_activa)}
-              onBuscarActualizaciones={() => void manejarBuscarActualizacion()}
+              onBuscarActualizaciones={() => void manejarBuscarActualizacion(false)}
+              onIrAActualizaciones={manejarAbrirActualizaciones}
               onAbrirAtajos={() => setAtajosAbierto(true)}
               onBloquear={() => setReauthMotivo("Pantalla bloqueada por el usuario.")}
               onSalir={() => void manejarSalir()}
@@ -995,11 +1188,18 @@ function AppInterna() {
                 enVistaPrevia={enVistaPrevia}
                 alertas={alertas}
                 actualizacion={actualizacion}
+                actualizacionPospuestaVersion={actualizacionPospuestaVersion}
+                puedeInstalarActualizacion={puedeInstalarActualizacion}
                 instalandoUpd={instalandoUpd}
                 descartadas={descartadas}
                 onIrAVista={irAVista}
+                onVerActualizacion={manejarAbrirActualizaciones}
                 onInstalarActualizacion={() => void manejarInstalarActualizacion()}
-                onDescartarActualizacion={() => setActualizacion(null)}
+                onDescartarActualizacion={() => {
+                  if (actualizacion?.version_nueva) {
+                    setActualizacionPospuestaVersion(actualizacion.version_nueva);
+                  }
+                }}
                 onRefrescar={() => void cargarAlertas()}
                 onDescartar={descartarAlerta}
                 onRestaurar={restaurarAlertas}
@@ -1100,7 +1300,7 @@ function AppInterna() {
                 ) : vistaEfectiva === "facturacion" ? (
                   <PanelArcaCobros />
                 ) : vistaEfectiva === "configuracion" ? (
-                  <PanelConfiguracionComercio />
+                  <PanelConfiguracionComercio actualizaciones={estadoUiActualizaciones} />
                 ) : null}
               </Suspense>
             )}
@@ -1121,12 +1321,13 @@ function AppInterna() {
               <MenuUsuario
                 nombre={sesion?.usuario_nombre ?? "Mostrador"}
                 rol={sesion?.rol_nombre ?? "Operador"}
-                hayActualizacion={Boolean(actualizacion?.disponible)}
+                hayActualizacion={hayActualizacionVisible}
                 seguridadActiva={Boolean(sesion?.seguridad_activa)}
                 onBuscarActualizaciones={() => {
                   setDrawerMovil(false);
-                  void manejarBuscarActualizacion();
+                  void manejarBuscarActualizacion(false);
                 }}
+                onIrAActualizaciones={manejarAbrirActualizaciones}
                 onAbrirAtajos={() => {
                   setDrawerMovil(false);
                   setAtajosAbierto(true);
@@ -1154,6 +1355,20 @@ function AppInterna() {
         />
 
         <ModalAtajos abierto={atajosAbierto} onCerrar={() => setAtajosAbierto(false)} />
+
+        {!puedeAbrirConfiguracion && (
+          <Drawer
+            abierto={drawerActualizacionesAbierto}
+            titulo="Actualizaciones y novedades"
+            lado="derecha"
+            ancho="amplio"
+            onCerrar={() => setDrawerActualizacionesAbierto(false)}
+          >
+            {drawerActualizacionesAbierto && (
+              <TabActualizaciones {...estadoUiActualizaciones} soloLectura />
+            )}
+          </Drawer>
+        )}
 
         <ModalEscanerMovil
           abierto={escanerAbierto}

@@ -42,7 +42,7 @@ use tauri::{Manager, RunEvent};
 use crate::db::BaseDatos;
 
 /// Señal compartida para detener los hilos de fondo de forma limpia al cerrar la app (N-P2-19).
-struct ControlHilosFondo {
+pub(crate) struct ControlHilosFondo {
     senal: Arc<(Mutex<bool>, Condvar)>,
     handles: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -61,7 +61,7 @@ impl ControlHilosFondo {
         }
     }
 
-    fn detener_y_esperar(&self) {
+    pub(crate) fn detener_y_esperar(&self) {
         let (lock, cvar) = &*self.senal;
         if let Ok(mut stop) = lock.lock() {
             *stop = true;
@@ -447,6 +447,7 @@ pub fn run() {
             comandos::escaner::obtener_comando_firewall_escaner,
             actualizador::verificar_actualizacion,
             actualizador::instalar_actualizacion,
+            actualizador::obtener_historial_cambios,
         ])
         .build(tauri::generate_context!());
 

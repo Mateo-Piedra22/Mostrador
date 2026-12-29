@@ -7,7 +7,7 @@
  * - Cobros y Facturación (acceso directo a vista de 1.º nivel `Facturación`, sin tabs anidados).
  * - Respaldos (`SeccionRespaldos` SSOT unificado).
  * - Usuarios y Permisos (`PanelSeguridad` embebido aquí porque aún no tiene ruta propia en `App.tsx`).
- * - *(F4: sumar sección `actualizaciones` — Actualizaciones y Novedades — en `SECCIONES_CONFIG`.)*
+ * - Actualizaciones y novedades (`TabActualizaciones` con progreso en vivo e historial local).
  * - Avanzado y diagnóstico local.
  */
 
@@ -20,6 +20,7 @@ import {
   Layers,
   Printer,
   QrCode,
+  RefreshCw,
   Shield,
   Store,
   Wrench,
@@ -28,6 +29,10 @@ import { FormularioImpresora } from "./compartidos/FormularioImpresora";
 import { ModalEscanerMovil } from "./compartidos/ModalEscanerMovil";
 import { SeccionRespaldos } from "./compartidos/SeccionRespaldos";
 import type { AnchoComprobante } from "./comprobantes/ComprobanteImprimible";
+import {
+  TabActualizaciones,
+  type EstadoUiActualizaciones,
+} from "./configuracion/TabActualizaciones";
 import { TabAvanzado } from "./configuracion/TabAvanzado";
 import { TabComercioTicket } from "./configuracion/TabComercioTicket";
 import {
@@ -50,7 +55,13 @@ import {
 } from "../lib/catalogo";
 import { formatearBpsEs, parsearBpsEs } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
-import { emitirDatosActualizados, escribirVistaEnHash } from "../lib/navegacion";
+import {
+  consumirTabConfiguracion,
+  emitirDatosActualizados,
+  escribirVistaEnHash,
+  EVENTO_ABRIR_TAB_CONFIG,
+  type TabConfigDestino,
+} from "../lib/navegacion";
 import { guardarPerfilComercio, type PerfilComercio } from "../lib/perfil";
 import {
   actualizarModulosRubro,
@@ -61,15 +72,7 @@ import {
 } from "../lib/tauri";
 import { validarCuitArgentino, validarEmail } from "../lib/validacion";
 
-export type TabConfig =
-  | "comercio"
-  | "modulos"
-  | "sku"
-  | "impresora"
-  | "cobros"
-  | "respaldos"
-  | "usuarios"
-  | "avanzado";
+export type TabConfig = TabConfigDestino;
 
 interface SeccionConfigItem {
   id: TabConfig;
@@ -84,7 +87,11 @@ function formatearBpsParaInput(bps: number): string {
     : sinPorcentaje;
 }
 
-export function PanelConfiguracionComercio() {
+export function PanelConfiguracionComercio({
+  actualizaciones,
+}: {
+  actualizaciones?: EstadoUiActualizaciones | undefined;
+} = {}) {
   const railId = useId();
   const {
     perfil: perfilCtx,
@@ -126,11 +133,23 @@ export function PanelConfiguracionComercio() {
       { id: "cobros", etiqueta: "Cobros y Facturación", icono: Landmark },
       { id: "respaldos", etiqueta: "Respaldos", icono: HardDriveDownload },
       { id: "usuarios", etiqueta: "Usuarios y Permisos", icono: Shield },
-      // F4: incorporar aquí `{ id: "actualizaciones", etiqueta: "Actualizaciones y Novedades", icono: RefreshCw }`.
+      { id: "actualizaciones", etiqueta: "Actualizaciones y novedades", icono: RefreshCw },
       ...(puedeConfig ? [{ id: "avanzado" as const, etiqueta: "Avanzado", icono: Wrench }] : []),
     ],
     [puedeConfig],
   );
+
+  useEffect(() => {
+    const aplicarPendiente = () => {
+      const pendiente = consumirTabConfiguracion();
+      if (!pendiente) return;
+      if (pendiente === "avanzado" && !puedeConfig) return;
+      setTab(pendiente);
+    };
+    aplicarPendiente();
+    window.addEventListener(EVENTO_ABRIR_TAB_CONFIG, aplicarPendiente);
+    return () => window.removeEventListener(EVENTO_ABRIR_TAB_CONFIG, aplicarPendiente);
+  }, [puedeConfig]);
 
   function manejarTeclaRail(ev: KeyboardEvent<HTMLButtonElement>, idx: number) {
     if (secciones.length === 0) return;
@@ -563,6 +582,25 @@ export function PanelConfiguracionComercio() {
           >
             {/* PanelSeguridad no tiene ruta de 1.º nivel en App.tsx; se conserva accesible aquí. */}
             <PanelSeguridad embebido />
+          </TabPanel>
+
+          <TabPanel
+            id={obtenerIdPanelTab(railId, "actualizaciones")}
+            labelledBy={obtenerIdTab(railId, "actualizaciones")}
+            oculto={tab !== "actualizaciones"}
+          >
+            <TabActualizaciones
+              actualizacion={actualizaciones?.actualizacion ?? null}
+              verificando={actualizaciones?.verificando ?? false}
+              instalando={actualizaciones?.instalando ?? false}
+              progreso={actualizaciones?.progreso ?? null}
+              ultimoChequeo={actualizaciones?.ultimoChequeo ?? null}
+              autoCheck={actualizaciones?.autoCheck ?? true}
+              puedeInstalar={actualizaciones?.puedeInstalar ?? puedeConfig}
+              onBuscarActualizaciones={actualizaciones?.onBuscarActualizaciones ?? (() => {})}
+              onInstalarActualizacion={actualizaciones?.onInstalarActualizacion ?? (() => {})}
+              onToggleAutoCheck={actualizaciones?.onToggleAutoCheck ?? (() => {})}
+            />
           </TabPanel>
 
           {puedeConfig && (

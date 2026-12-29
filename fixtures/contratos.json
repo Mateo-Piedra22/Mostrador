@@ -18,6 +18,9 @@
     "escaner-movil://por-vencer",
     "escaner-movil://expirado"
   ],
+  "eventos_actualizador": [
+    "actualizacion://progreso"
+  ],
   "modos_conteo_movil": [
     "fijar",
     "sumar"

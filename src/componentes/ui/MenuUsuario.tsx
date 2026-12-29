@@ -58,6 +58,7 @@ export function MenuUsuario({
   seguridadActiva,
   versionApp,
   onBuscarActualizaciones,
+  onIrAActualizaciones,
   onAbrirAtajos,
   onBloquear,
   onSalir,
@@ -68,6 +69,7 @@ export function MenuUsuario({
   seguridadActiva: boolean;
   versionApp?: string | undefined;
   onBuscarActualizaciones: () => void;
+  onIrAActualizaciones?: (() => void) | undefined;
   onAbrirAtajos: () => void;
   onBloquear: () => void;
   onSalir: () => void;
@@ -403,12 +405,16 @@ export function MenuUsuario({
                 className="menu-popover-item"
                 onClick={() => {
                   setAbierto(false);
+                  if (onIrAActualizaciones) {
+                    onIrAActualizaciones();
+                    return;
+                  }
                   onBuscarActualizaciones();
                 }}
               >
                 <RefreshCw size={15} aria-hidden="true" />
                 <span className="menu-popover-item-texto">
-                  {hayActualizacion ? "Actualización disponible" : "Buscar actualizaciones"}
+                  Actualizaciones y novedades
                 </span>
                 {hayActualizacion && <span className="menu-item-punto" aria-hidden="true" />}
               </button>

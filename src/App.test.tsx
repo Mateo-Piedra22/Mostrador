@@ -13,7 +13,13 @@ import {
   type EventoPorVencerEscaner,
 } from "./lib/escaner_movil";
 import { EVENTO_RESPALDO_RESTAURADO } from "./lib/reportes_impresion";
-import { verificarActualizacion } from "./lib/tauri";
+import {
+  instalarActualizacion,
+  obtenerHistorialCambios,
+  suscribirProgresoActualizacion,
+  verificarActualizacion,
+  type ProgresoActualizacion,
+} from "./lib/tauri";
 import {
   obtenerSesionActual,
   type ContextoSesion,
@@ -168,6 +174,9 @@ vi.mock("./lib/tauri", async (importOriginal) => {
       mensaje: "Estás usando la última versión.",
       error: null,
     })),
+    instalarActualizacion: vi.fn(async () => ""),
+    obtenerHistorialCambios: vi.fn(async () => []),
+    suscribirProgresoActualizacion: vi.fn(() => () => {}),
   };
 });
 
@@ -181,6 +190,22 @@ beforeEach(() => {
   vi.mocked(resetearAvisoErrorConfigHid).mockClear();
   vi.mocked(suscribirEventosEscanerMovil).mockReset();
   vi.mocked(suscribirEventosEscanerMovil).mockResolvedValue(() => {});
+  vi.mocked(verificarActualizacion).mockReset();
+  vi.mocked(verificarActualizacion).mockResolvedValue({
+    version_actual: "0.7.0",
+    disponible: false,
+    version_nueva: null,
+    fecha: null,
+    notas: null,
+    mensaje: "Estás usando la última versión.",
+    error: null,
+  });
+  vi.mocked(instalarActualizacion).mockReset();
+  vi.mocked(instalarActualizacion).mockResolvedValue("");
+  vi.mocked(obtenerHistorialCambios).mockReset();
+  vi.mocked(obtenerHistorialCambios).mockResolvedValue([]);
+  vi.mocked(suscribirProgresoActualizacion).mockReset();
+  vi.mocked(suscribirProgresoActualizacion).mockReturnValue(() => {});
   vi.mocked(obtenerSesionActual).mockReset();
   vi.mocked(obtenerSesionActual).mockResolvedValue({
     ...SESION_ADMIN_MOCK,
@@ -302,11 +327,13 @@ describe("App", () => {
     await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i });
 
     fireEvent.click(screen.getByRole("button", { name: /Opciones de Vista previa/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /Buscar actualizaciones/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Actualizaciones y novedades/i }));
+    const btnBuscar = await screen.findByRole("button", { name: /Buscar actualizaciones/i });
+    fireEvent.click(btnBuscar);
 
     expect(
-      await screen.findByText("Actualizador no disponible en este entorno."),
-    ).toBeInTheDocument();
+      await screen.findAllByText("Actualizador no disponible en este entorno."),
+    ).not.toHaveLength(0);
     expect(screen.queryByText("Sin novedades")).not.toBeInTheDocument();
   });
 
@@ -668,5 +695,167 @@ describe("App", () => {
     render(<App />);
     expect(await screen.findByText(/Sin secciones habilitadas/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Confirmar venta \(F12\)/i })).not.toBeInTheDocument();
+  });
+
+  it("ejecuta auto-check silencioso a los 5 s una sola vez en Tauri y muestra acción en toast", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      instalarPolyfillDialog();
+      instalarMockTauri(crearMockTauriBase(), { sesion: SESION_ADMIN_MOCK });
+      vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_ADMIN_MOCK);
+      vi.mocked(verificarActualizacion).mockResolvedValue({
+        version_actual: "0.7.0",
+        disponible: true,
+        version_nueva: "0.8.0",
+        fecha: "2026-12-28",
+        notas: "- Progreso en vivo",
+        mensaje: "Nueva versión 0.8.0 disponible.",
+        error: null,
+      });
+
+      render(<App />);
+      await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i });
+      expect(verificarActualizacion).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      await waitFor(() => expect(verificarActualizacion).toHaveBeenCalledTimes(1));
+
+      const btnToast = await screen.findByText("Ver novedades e instalar");
+      fireEvent.click(btnToast);
+      await waitFor(() => expect(window.location.hash).toBe("#/configuracion"));
+      expect(await screen.findByText(/Nueva versión disponible: v0\.8\.0/i)).toBeInTheDocument();
+
+      // No repite el auto-check más tarde en la misma sesión.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(verificarActualizacion).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("abre drawer de solo lectura para cajero desde Actualizaciones y novedades sin acceso a Configuración", async () => {
+    instalarPolyfillDialog();
+    instalarMockTauri(crearMockTauriBase(), { sesion: SESION_CAJERO_SEMILLA });
+    vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_CAJERO_SEMILLA);
+    vi.mocked(obtenerHistorialCambios).mockResolvedValue([
+      {
+        version: "0.7.0",
+        fecha: "2026-12-20",
+        resumen: "Resumen local",
+        secciones: [{ titulo: "Agregado", items: ["Mejora de lectura para cajero"] }],
+      },
+    ]);
+
+    render(<App />);
+    await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i });
+
+    fireEvent.click(screen.getByRole("button", { name: /Opciones de Cajero Semilla/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Actualizaciones y novedades/i }));
+
+    const drawer = await screen.findByRole("dialog", { name: /Actualizaciones y novedades/i });
+    expect(drawer).toHaveTextContent("Mejora de lectura para cajero");
+    expect(
+      screen.queryByRole("button", { name: /Descargar e instalar/i }),
+    ).not.toBeInTheDocument();
+    expect(window.location.hash).not.toBe("#/configuracion");
+  });
+
+  it("pospone por versión exacta sin borrar el estado y suscribe progreso en vivo al instalar", async () => {
+    instalarPolyfillDialog();
+    instalarMockTauri(crearMockTauriBase(), { sesion: SESION_ADMIN_MOCK });
+    vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_ADMIN_MOCK);
+    vi.mocked(verificarActualizacion).mockResolvedValueOnce({
+      version_actual: "0.7.0",
+      disponible: true,
+      version_nueva: "0.8.0",
+      fecha: "2026-12-28",
+      notas: "- Nota de 0.8.0",
+      mensaje: "Nueva versión 0.8.0 disponible.",
+      error: null,
+    });
+
+    let emitirProgreso: ((p: ProgresoActualizacion) => void) | undefined;
+    const limpiarProgreso = vi.fn();
+    vi.mocked(suscribirProgresoActualizacion).mockImplementation((cb) => {
+      emitirProgreso = cb;
+      return limpiarProgreso;
+    });
+    let resolverInstalar!: (msg: string) => void;
+    vi.mocked(instalarActualizacion).mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolverInstalar = resolve;
+        }),
+    );
+
+    render(<App />);
+    await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i });
+
+    fireEvent.click(screen.getByRole("button", { name: /Opciones de Admin Test/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Actualizaciones y novedades/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Buscar actualizaciones/i }));
+    expect(await screen.findByText(/Nueva versión disponible: v0\.8\.0/i)).toBeInTheDocument();
+
+    // Posponer desde la campana no borra el estado en TabActualizaciones.
+    fireEvent.click(screen.getByRole("button", { name: /Alertas del sistema/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Más tarde/i }));
+    expect(screen.getByText(/Nueva versión disponible: v0\.8\.0/i)).toBeInTheDocument();
+
+    // Iniciar instalación y recibir progreso en vivo.
+    fireEvent.click(screen.getByRole("button", { name: /Descargar e instalar v0\.8\.0/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Respaldar e instalar/i }));
+    await waitFor(() => expect(instalarActualizacion).toHaveBeenCalledWith("0.8.0"));
+    await waitFor(() => expect(emitirProgreso).toBeDefined());
+
+    act(() => {
+      emitirProgreso?.({
+        fase: "descargando",
+        bytes_descargados: 1024 * 1024,
+        bytes_total: 2 * 1024 * 1024,
+        porcentaje: 50,
+      });
+    });
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
+
+    await act(async () => {
+      resolverInstalar("");
+    });
+    await waitFor(() => expect(limpiarProgreso).toHaveBeenCalledTimes(1));
+  });
+
+  it("omite auto-check cuando el usuario desactivó autoCheckActualizaciones", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      instalarMockTauri(
+        {
+          ...crearMockTauriBase(),
+          obtener_perfil_comercio: () => ({
+            nombre_comercio: "Almacén Prueba",
+            onboarding_completado: true,
+            publico: false,
+            tema: "papel",
+            preferencias_json: JSON.stringify({
+              filtros: { autoCheckActualizaciones: false },
+            }),
+          }),
+        },
+        { sesion: SESION_ADMIN_MOCK },
+      );
+      vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_ADMIN_MOCK);
+
+      render(<App />);
+      await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7000);
+      });
+      expect(verificarActualizacion).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -2,8 +2,8 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Comandos declarados**: 147
-- **Comandos registrados en `src-tauri/src/lib.rs`**: 147
+- **Comandos declarados**: 148
+- **Comandos registrados en `src-tauri/src/lib.rs`**: 148
 
 | Comando | Tipo | Registrado | Permiso / Auth | Origen | Descripción |
 | --- | --- | :---: | --- | --- | --- |
@@ -152,5 +152,6 @@
 | `reabrir_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Reabre un presupuesto convertido (requiere `quotes.manage`). |
 | `eliminar_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Elimina un presupuesto (requiere `quotes.manage`). |
 | `preparar_conversion_presupuesto` | Sync | Sí | `quotes.manage` | `src-tauri/src/comandos/transacciones.rs` | Prepara un presupuesto para cargarse en el carrito del POS. |
+| `obtener_historial_cambios` | Sync | Sí | Sin `exigir_permiso` explícito | `src-tauri/src/actualizador/mod.rs` | Devuelve el historial local de versiones embebido desde `CHANGELOG.md`. Accesible tanto con sesión iniciada como antes del login. |
 | `verificar_actualizacion` | Async | Sí | Público (consulta de versión) | `src-tauri/src/actualizador/mod.rs` | Consulta el endpoint oficial de GitHub Releases (`latest.json`) sin interrumpir la operación. Permite invocarse antes del login para informar versiones disponibles. |
-| `instalar_actualizacion` | Async | Sí | `config.manage` | `src-tauri/src/actualizador/mod.rs` | Descarga, instala la actualización disponible, hace checkpoint WAL y reinicia Mostrador. Requiere permiso `config.manage` (`BE-06`). |
+| `instalar_actualizacion` | Async | Sí | `config.manage` | `src-tauri/src/actualizador/mod.rs` | Descarga, instala la actualización disponible emitiendo progreso en vivo, detiene hilos de fondo, hace checkpoint WAL y reinicia Mostrador. Requiere permiso `config.manage` (`BE-06`). |

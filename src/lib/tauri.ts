@@ -2,10 +2,35 @@
  * Capa tipada de comunicación IPC con el backend Rust (Tauri v2) para sistema, rubros y actualizaciones.
  */
 
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
+import { registrarErrorFront } from "./soporte";
 import { VERSION_APP } from "./version";
 
 export { enEntornoTauri };
+
+export const EVENTO_ACTUALIZACION_PROGRESO = "actualizacion://progreso";
+
+export type FaseActualizacion = "respaldo" | "descargando" | "instalando" | "reiniciando";
+
+export interface ProgresoActualizacion {
+  fase: FaseActualizacion;
+  bytes_descargados: number;
+  bytes_total: number | null;
+  porcentaje: number | null;
+}
+
+export interface SeccionChangelog {
+  titulo: string;
+  items: string[];
+}
+
+export interface EntradaChangelog {
+  version: string;
+  fecha: string;
+  resumen: string | null;
+  secciones: SeccionChangelog[];
+}
 
 export interface ModulosRubro {
   rubro_activo: string;
@@ -156,8 +181,55 @@ export async function verificarActualizacion(): Promise<EstadoActualizacion> {
   });
 }
 
-export async function instalarActualizacion(): Promise<string> {
+export async function instalarActualizacion(versionEsperada?: string | null): Promise<string> {
   return invocarSeguro<string>("instalar_actualizacion", {
     token: obtenerTokenSesion(),
+    versionEsperada: versionEsperada ?? null,
   });
+}
+
+/** Obtiene el historial local de cambios embebido desde `CHANGELOG.md`. */
+export async function obtenerHistorialCambios(): Promise<EntradaChangelog[]> {
+  if (!enEntornoTauri()) {
+    return [];
+  }
+  return invocarSeguro<EntradaChangelog[]>("obtener_historial_cambios");
+}
+
+/** Suscribe al evento de progreso en vivo de descarga e instalación de actualizaciones. */
+export function suscribirProgresoActualizacion(
+  callback: (progreso: ProgresoActualizacion) => void,
+): () => void {
+  if (!enEntornoTauri()) return () => {};
+  let cancelado = false;
+  let unlisten: UnlistenFn | null = null;
+
+  void listen<ProgresoActualizacion>(EVENTO_ACTUALIZACION_PROGRESO, (ev) => {
+    if (!cancelado && ev.payload) {
+      callback(ev.payload);
+    }
+  })
+    .then((fn) => {
+      if (cancelado) fn();
+      else unlisten = fn;
+    })
+    .catch((err) => {
+      void registrarErrorFront({
+        codigo: "ACTUALIZADOR_PROGRESO_ERROR",
+        mensaje:
+          err instanceof Error
+            ? err.message
+            : "No se pudo suscribir al progreso de actualización.",
+        stack: err instanceof Error ? err.stack : undefined,
+        modulo: "actualizador",
+      });
+    });
+
+  return () => {
+    cancelado = true;
+    if (unlisten) {
+      unlisten();
+      unlisten = null;
+    }
+  };
 }

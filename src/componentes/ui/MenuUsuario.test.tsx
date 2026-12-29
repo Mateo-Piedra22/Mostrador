@@ -212,4 +212,31 @@ describe("MenuUsuario (selector de tema y paleta accesible)", () => {
       paleta: "argenpos",
     });
   });
+
+  it("navega directo a Actualizaciones y novedades mediante onIrAActualizaciones", async () => {
+    const onIrAActualizaciones = vi.fn();
+    const onBuscarActualizaciones = vi.fn();
+    render(
+      <ProveedorPerfil>
+        <MenuUsuario
+          nombre="Ana Admin"
+          rol="Administrador"
+          hayActualizacion
+          seguridadActiva
+          onBuscarActualizaciones={onBuscarActualizaciones}
+          onIrAActualizaciones={onIrAActualizaciones}
+          onAbrirAtajos={vi.fn()}
+          onBloquear={vi.fn()}
+          onSalir={vi.fn()}
+        />
+      </ProveedorPerfil>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Opciones de Ana Admin/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Actualizaciones y novedades/i }));
+    expect(onIrAActualizaciones).toHaveBeenCalledTimes(1);
+    expect(onBuscarActualizaciones).not.toHaveBeenCalled();
+  });
 });
