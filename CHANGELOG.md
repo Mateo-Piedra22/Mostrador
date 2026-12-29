@@ -6,7 +6,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 ## [0.9.0] - 2026-12-29
 
 > Remediación integral de la auditoría sobre `v0.8.0` (`A1–A5`, `M1–M17`, Baja/Higiene), migración `018`, paleta **Emerald Ledger v2** en claro/oscuro, partición completa de monolitos (`0` archivos `> 1.000 LOC`) y render Markdown inline en el visor de novedades/changelog.
-> Verificado al cierre de `v0.9.0`: **`59` tablas / `70/70` FKs con índice líder (`0` sin índice) / esquema `001–018`**, **`149/149` comandos IPC (`4` eventos)**, **`171/171` tests Rust (`--locked`)**, **`333/333` tests Vitest (`49/49` archivos; `76,40% lines / 73,96% stmts / 69,15% branches / 70,10% funcs`)**, **`32/32` tests E2E Playwright**, **`128` archivos limpios en `verificar-ui.mjs`** y **`0` vulnerabilidades** en `pnpm audit --audit-level=high`.
+> Verificado al cierre de `v0.9.0`: **`59` tablas / `70/70` FKs con índice líder (`0` sin índice) / esquema `001–018`**, **`149/149` comandos IPC (`4` eventos)**, **`171/171` tests Rust (`--locked`)**, **`333/333` tests Vitest (`49/49` archivos; `76,40% lines / 73,95% stmts / 69,14% branches / 70,10% funcs`)**, **`32/32` tests E2E Playwright**, **`127` archivos limpios en `verificar-ui.mjs`** y **`0` vulnerabilidades** en `pnpm audit --audit-level=high`.
 
 ### ✨ Funcionalidades
 - **Emerald Ledger v2 (claro y oscuro):** paleta oficial con acento verde esmeralda (`#006948` con texto blanco en claro; `#68dba9` con tinta `#003824` en oscuro), bordes `--line`/`--line-strong` con contraste `>= 3,1:1`, tokens de categoría, sidebar, foco, peligro, backdrop y sombras en `src/estilos/tokens.css`; validación `axe-core` en las 6 combinaciones `tema × paleta`.
@@ -26,7 +26,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [
 
 ### ✅ Pruebas
 - **Rust:** `171/171` tests (`--locked`), `cargo fmt --check` y Clippy estricto sin warnings; `0` vulnerabilidades en `cargo audit` (`1` warning permitido de `chrono` sin upgrade disponible).
-- **Frontend:** `333/333` tests Vitest (`49/49` archivos) con cobertura **`76,40%` líneas / `73,96%` sentencias / `69,15%` ramas / `70,10%` funciones**; `32/32` E2E Playwright; `128` archivos limpios en `verificar-ui.mjs`; `149` comandos IPC verificados.
+- **Frontend:** `333/333` tests Vitest (`49/49` archivos) con cobertura **`76,40%` líneas / `73,95%` sentencias / `69,14%` ramas / `70,10%` funciones**; `32/32` E2E Playwright; `127` archivos limpios en `verificar-ui.mjs`; `149` comandos IPC verificados.
 - **Pendientes externos honestos:** homologación ARCA real, sandbox Mercado Pago, impresora USB `winspool.drv`, pistola HID física, celulares LAN reales y firma Authenticode opcional. §6 (tickets/licencias/Cloud) permanece **en espera**.
 
 ## [0.8.0] - 2026-12-29
