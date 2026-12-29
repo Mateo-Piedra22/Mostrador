@@ -80,8 +80,9 @@ pub fn obtener_carrito_y_esperas(
     bd: State<'_, BaseDatos>,
 ) -> Result<CarritoYEsperas, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
-        carritos::obtener_carrito_y_esperas(conn, &clave_sesion)
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let clave = carritos::clave_sesion_para_actor(&clave_sesion, actor.usuario_id);
+        carritos::obtener_carrito_y_esperas(conn, &clave)
     })
 }
 
@@ -94,8 +95,9 @@ pub fn guardar_carrito_activo(
     bd: State<'_, BaseDatos>,
 ) -> Result<(), ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
-        carritos::guardar_carrito_activo(conn, &clave_sesion, &estado)
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let clave = carritos::clave_sesion_para_actor(&clave_sesion, actor.usuario_id);
+        carritos::guardar_carrito_activo(conn, &clave, &estado)
     })
 }
 
@@ -109,8 +111,9 @@ pub fn aparcar_carrito(
     bd: State<'_, BaseDatos>,
 ) -> Result<CarritoYEsperas, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
-        carritos::aparcar_carrito(conn, &clave_sesion, &etiqueta, &estado)
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let clave = carritos::clave_sesion_para_actor(&clave_sesion, actor.usuario_id);
+        carritos::aparcar_carrito(conn, &clave, &etiqueta, &estado)
     })
 }
 
@@ -123,8 +126,24 @@ pub fn retomar_carrito(
     bd: State<'_, BaseDatos>,
 ) -> Result<CarritoYEsperas, ErrorMostrador> {
     bd.con_conexion(|conn| {
-        let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
-        carritos::retomar_carrito(conn, &clave_sesion, espera_id)
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let clave = carritos::clave_sesion_para_actor(&clave_sesion, actor.usuario_id);
+        carritos::retomar_carrito(conn, &clave, espera_id)
+    })
+}
+
+/// Descarta un ticket en espera de forma atómica sin tocar el carrito activo (A2).
+#[tauri::command]
+pub fn descartar_carrito_espera(
+    token: Option<String>,
+    clave_sesion: String,
+    espera_id: i64,
+    bd: State<'_, BaseDatos>,
+) -> Result<CarritoYEsperas, ErrorMostrador> {
+    bd.con_conexion(|conn| {
+        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "pos.sell")?;
+        let clave = carritos::clave_sesion_para_actor(&clave_sesion, actor.usuario_id);
+        carritos::descartar_espera(conn, &clave, espera_id)
     })
 }
 
@@ -490,11 +509,12 @@ pub fn anular_pago_cliente(
 pub fn listar_presupuestos(
     token: Option<String>,
     estado: Option<String>,
+    limite: Option<i64>,
     bd: State<'_, BaseDatos>,
 ) -> Result<Vec<PresupuestoResumen>, ErrorMostrador> {
     bd.con_conexion(|conn| {
         let _actor = seguridad::exigir_permiso(conn, token.as_deref(), "quotes.manage")?;
-        presupuestos::listar_presupuestos(conn, estado.as_deref())
+        presupuestos::listar_presupuestos(conn, estado.as_deref(), limite)
     })
 }
 

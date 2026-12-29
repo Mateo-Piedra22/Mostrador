@@ -10,6 +10,7 @@ import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { PageHeader } from "./ui/PageHeader";
 import { SeccionCard } from "./ui/SeccionCard";
 import { Select } from "./ui/Select";
+import { Skeleton } from "./ui/Skeleton";
 import { Switch } from "./ui/Switch";
 import { TablaDatos } from "./ui/TablaDatos";
 import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "./ui/Tabs";
@@ -44,6 +45,8 @@ export function PanelCompras() {
   const lotesActivos = moduloActivo("mod_lotes_vencimientos");
 
   const [tab, setTab] = useState<TabCompras>("compras");
+  const [cargando, setCargando] = useState(true);
+  const [limiteCompras, setLimiteCompras] = useState(50);
   const [proveedores, setProveedores] = useState<Proveedor[]>([]);
   const [compras, setCompras] = useState<CompraResumen[]>([]);
   const [provDetalle, setProvDetalle] = useState<Proveedor | null>(null);
@@ -99,7 +102,10 @@ export function PanelCompras() {
 
   const cargar = useCallback(async (): Promise<Proveedor[]> => {
     try {
-      const [provs, cmps] = await Promise.all([listarProveedores(), listarCompras(50)]);
+      const [provs, cmps] = await Promise.all([
+        listarProveedores(),
+        listarCompras(limiteCompras),
+      ]);
       setProveedores(provs);
       setCompras(cmps);
       setProvDetalle((prev) =>
@@ -112,8 +118,10 @@ export function PanelCompras() {
         texto: extraerMensajeError(err, "No se pudieron cargar compras y proveedores."),
       });
       return [];
+    } finally {
+      setCargando(false);
     }
-  }, []);
+  }, [limiteCompras]);
 
   useEffect(() => {
     void cargar();
@@ -358,9 +366,19 @@ export function PanelCompras() {
                 ]}
               />
             </FiltrosColapsables>
-            <TablaDatos
-              ariaLabel="Compras recientes"
-              filas={comprasFiltradas}
+            {cargando ? (
+              <Skeleton filas={5} />
+            ) : (
+              <>
+                {compras.length >= limiteCompras && (
+                  <AvisoEnLinea tono="info">
+                    Mostrando las últimas {compras.length} compras. Usá «Cargar más» para ver
+                    registros anteriores.
+                  </AvisoEnLinea>
+                )}
+                <TablaDatos
+                  ariaLabel="Compras recientes"
+                  filas={comprasFiltradas}
               obtenerClave={(c) => c.id}
               vacio="Sin compras para este filtro."
               columnas={[
@@ -401,7 +419,20 @@ export function PanelCompras() {
                   ),
                 },
               ]}
-            />
+                />
+                {compras.length >= limiteCompras && (
+                  <div className="acciones-fila">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setLimiteCompras((l) => l + 50)}
+                    >
+                      Cargar más compras
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </SeccionCard>
         </div>
       </TabPanel>

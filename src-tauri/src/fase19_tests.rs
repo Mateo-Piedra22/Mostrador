@@ -111,6 +111,8 @@ fn entrada_venta(
         .map(|&cantidad_milli| EntradaItemVenta {
             producto_id: Some(producto_id),
             variante_id: None,
+            serie_id: None,
+            series: Vec::new(),
             sku: sku.to_string(),
             nombre: nombre.to_string(),
             variante: String::new(),
@@ -414,7 +416,7 @@ fn sesion_renueva_ventana_solo_tras_un_minuto_y_login_sin_lock() -> Result<(), E
                 id: Some(admin_id),
                 nombre: "Mostrador".to_string(),
                 rol_id: admin_rol,
-                pin: Some("123456".to_string()),
+                pin: Some("4826".to_string()),
                 activo: true,
             },
         )?;
@@ -433,7 +435,7 @@ fn sesion_renueva_ventana_solo_tras_un_minuto_y_login_sin_lock() -> Result<(), E
 
     // PIN incorrecto falla con Argon2id fuera del lock; PIN correcto emite sesión.
     assert!(seguridad::iniciar_sesion_sin_lock(&bd, "Mostrador", "000000").is_err());
-    let login = seguridad::iniciar_sesion_sin_lock(&bd, "Mostrador", "123456")?;
+    let login = seguridad::iniciar_sesion_sin_lock(&bd, "Mostrador", "4826")?;
     let hash = seguridad::crypto::hashear_token_sesion(&login.token);
 
     let ahora_dt = Utc::now().with_timezone(&offset_argentina()).naive_local();
@@ -481,8 +483,10 @@ fn sesion_renueva_ventana_solo_tras_un_minuto_y_login_sin_lock() -> Result<(), E
 fn preparar_mp(dir: &Path) -> Result<BaseDatos, ErrorMostrador> {
     let bd = BaseDatos::en_memoria()?;
     bd.con_conexion(|conn| {
+        let actor_t = seguridad::resolver_sesion(conn, None)?;
         cobros_digitales::guardar_config_cobro_digital(
             conn,
+            &actor_t,
             &ConfigCobroDigital {
                 mp_habilitado: true,
                 mp_pos_external_id: "CAJA1".to_string(),
@@ -746,8 +750,10 @@ fn arca_bloquea_produccion_con_mp_sandbox_y_mp_conflicto_monto() -> Result<(), E
     std::fs::create_dir_all(&dir)?;
     let bd = BaseDatos::en_memoria()?;
     bd.con_conexion(|conn| {
+        let actor_t = seguridad::resolver_sesion(conn, None)?;
         cobros_digitales::guardar_config_cobro_digital(
             conn,
+            &actor_t,
             &ConfigCobroDigital {
                 mp_habilitado: true,
                 mp_sandbox: true,
@@ -770,8 +776,10 @@ fn arca_bloquea_produccion_con_mp_sandbox_y_mp_conflicto_monto() -> Result<(), E
                      'qr', '{}', 1, '', '2026-12-28T00:00:00-03:00', '2026-12-28T00:00:00-03:00')",
             [],
         )?;
+        let actor_t = seguridad::resolver_sesion(conn, None)?;
         cobros_digitales::guardar_config_cobro_digital(
             conn,
+            &actor_t,
             &ConfigCobroDigital {
                 mp_habilitado: true,
                 mp_sandbox: false,

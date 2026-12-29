@@ -511,6 +511,8 @@ fn bed011_012_013_caja_lotes_series_y_pnl() -> Result<(), ErrorMostrador> {
                 items: vec![EntradaItemVenta {
                     producto_id: Some(prod.producto.id),
                     variante_id: None,
+                    serie_id: None,
+                    series: Vec::new(),
                     sku: "SER-1".to_string(),
                     nombre: "Auricular Pro".to_string(),
                     variante: String::new(),
@@ -583,6 +585,8 @@ fn bed011_012_013_caja_lotes_series_y_pnl() -> Result<(), ErrorMostrador> {
                 items: vec![EntradaItemVenta {
                     producto_id: Some(prod.producto.id),
                     variante_id: None,
+                    serie_id: None,
+                    series: Vec::new(),
                     sku: "SER-1".to_string(),
                     nombre: "Auricular Pro".to_string(),
                     variante: String::new(),

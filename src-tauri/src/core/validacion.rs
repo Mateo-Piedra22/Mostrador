@@ -212,32 +212,52 @@ pub fn validar_telefono(raw: &str) -> Result<String, ErrorMostrador> {
     Ok(limpio.to_string())
 }
 
-/// Valida un correo electrónico opcional.
+/// Valida un correo electrónico opcional (reglas ASCII, sin puntos consecutivos y dominio válido).
 pub fn validar_email(raw: &str) -> Result<String, ErrorMostrador> {
     let limpio = raw.trim();
     if limpio.is_empty() {
         return Ok(String::new());
     }
-    if limpio.len() > 120 || limpio.chars().any(char::is_whitespace) {
-        return Err(ErrorMostrador::Validacion(
-            "Correo electrónico inválido.".to_string(),
-        ));
+    let invalido = || ErrorMostrador::Validacion("Correo electrónico inválido.".to_string());
+    if limpio.len() > 120 || !limpio.is_ascii() || limpio.chars().any(char::is_whitespace) {
+        return Err(invalido());
     }
     let Some((usuario, dominio)) = limpio.split_once('@') else {
-        return Err(ErrorMostrador::Validacion(
-            "Correo electrónico inválido.".to_string(),
-        ));
+        return Err(invalido());
     };
     if usuario.is_empty()
-        || dominio.is_empty()
-        || dominio.contains('@')
-        || !dominio.contains('.')
-        || dominio.starts_with('.')
-        || dominio.ends_with('.')
+        || usuario.len() > 64
+        || usuario.starts_with('.')
+        || usuario.ends_with('.')
+        || usuario.contains("..")
+        || !usuario
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-'))
     {
-        return Err(ErrorMostrador::Validacion(
-            "Correo electrónico inválido.".to_string(),
-        ));
+        return Err(invalido());
+    }
+    if dominio.is_empty() || dominio.contains('@') || dominio.contains("..") {
+        return Err(invalido());
+    }
+    let etiquetas: Vec<&str> = dominio.split('.').collect();
+    if etiquetas.len() < 2 {
+        return Err(invalido());
+    }
+    for etiqueta in &etiquetas {
+        if etiqueta.is_empty()
+            || etiqueta.len() > 63
+            || etiqueta.starts_with('-')
+            || etiqueta.ends_with('-')
+            || !etiqueta
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(invalido());
+        }
+    }
+    let tld = etiquetas.last().copied().unwrap_or("");
+    if tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(invalido());
     }
     Ok(limpio.to_string())
 }
@@ -251,6 +271,24 @@ pub fn validar_pin(raw: &str) -> Result<String, ErrorMostrador> {
         ));
     }
     Ok(limpio.to_string())
+}
+
+/// Valida un PIN nuevo al crear/editar usuarios: además del formato, rechaza PINs triviales
+/// (dígitos repetidos o secuencias consecutivas como `"1234"` o `"0000"`). No se usa al iniciar sesión
+/// para no romper usuarios existentes creados antes de este endurecimiento.
+pub fn validar_pin_nuevo(raw: &str) -> Result<String, ErrorMostrador> {
+    let limpio = validar_pin(raw)?;
+    let bytes = limpio.as_bytes();
+    let todos_iguales = bytes.windows(2).all(|w| w[0] == w[1]);
+    let secuencial_asc = bytes.windows(2).all(|w| w[1] == w[0].wrapping_add(1));
+    let secuencial_desc = bytes.windows(2).all(|w| w[1].wrapping_add(1) == w[0]);
+    if todos_iguales || secuencial_asc || secuencial_desc {
+        return Err(ErrorMostrador::Validacion(
+            "El PIN es demasiado fácil de adivinar (dígitos repetidos o consecutivos). Elegí otro."
+                .to_string(),
+        ));
+    }
+    Ok(limpio)
 }
 
 #[cfg(test)]

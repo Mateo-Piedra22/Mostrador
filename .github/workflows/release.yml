@@ -179,6 +179,7 @@ jobs:
         id: version
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $vPkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $vTauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $cargo = Get-Content src-tauri/Cargo.toml -Raw
@@ -249,6 +250,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $dirTmp = Join-Path $env:RUNNER_TEMP "validar-latest"
           New-Item -ItemType Directory -Force -Path $dirTmp | Out-Null
           gh release download "${{ steps.version.outputs.tag }}" --pattern "latest.json" --dir $dirTmp --clobber
@@ -274,6 +276,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $archivos = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -File |
             Where-Object { $_.Extension -in ".exe", ".sig" } |
             Sort-Object Name

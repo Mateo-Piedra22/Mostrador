@@ -30,6 +30,7 @@ export interface ModalAltaRapidaPosProps {
   codigo: string | null;
   categorias: Categoria[];
   alicuotasIva: AlicuotaIva[];
+  permitirStockNegativo?: boolean | undefined;
   onCerrar: () => void;
   onCreado: (producto: ProductoPos, stockInicialMilli: number) => void | Promise<void>;
 }
@@ -38,6 +39,7 @@ export function ModalAltaRapidaPos({
   codigo,
   categorias,
   alicuotasIva,
+  permitirStockNegativo = false,
   onCerrar,
   onCreado,
 }: ModalAltaRapidaPosProps) {
@@ -162,8 +164,8 @@ export function ModalAltaRapidaPos({
         nombre: prod.nombre,
         variante: prod.variante,
         unidad: prod.unidad_codigo || "u.",
-        permite_decimales: false,
-        paso_milli: 1000,
+        permite_decimales: prod.es_pesable,
+        paso_milli: prod.es_pesable ? 100 : 1000,
         precio_centavos: prod.precio_centavos,
         costo_centavos: prod.costo_centavos,
         stock_milli: prod.stock_milli,
@@ -176,7 +178,7 @@ export function ModalAltaRapidaPos({
         es_combo: prod.es_combo,
         es_pesable: prod.es_pesable,
         tiene_variantes: false,
-        permitir_stock_negativo: false,
+        permitir_stock_negativo: permitirStockNegativo,
       };
       await onCreado(nuevoPos, stockGuardar);
       onCerrar();

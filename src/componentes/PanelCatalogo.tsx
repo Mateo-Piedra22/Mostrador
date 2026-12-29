@@ -271,7 +271,18 @@ export function PanelCatalogo() {
         }
         let sers: SerieProducto[] = [];
         if (seriesActivas) {
-          sers = await listarSeriesProducto(p.id).catch(() => []);
+          try {
+            sers = await listarSeriesProducto(p.id);
+          } catch (err) {
+            sers = [];
+            setMensaje({
+              tipo: "err",
+              texto: extraerMensajeError(
+                err,
+                "No se pudieron cargar las series; el producto se abre sin series visibles.",
+              ),
+            });
+          }
           if (seq !== editReqSeqRef.current) return;
         }
         for (const v of det.variantes) {

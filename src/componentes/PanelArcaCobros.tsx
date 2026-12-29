@@ -13,10 +13,12 @@ import {
 import { TabCobrosHistorial } from "./arca/TabCobrosHistorial";
 import { TabMercadoPago, TabTransferenciasQr } from "./arca/TabTransferenciasMp";
 import type { PestanaArca } from "./arca/utilidadesArca";
+import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "./ui/CodigoQr";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { PageHeader } from "./ui/PageHeader";
+import { Skeleton } from "./ui/Skeleton";
 import { obtenerIdPanelTab, obtenerIdTab, TabPanel, Tabs } from "./ui/Tabs";
 import { useModalAccesible } from "./ui/useModalAccesible";
 import {
@@ -60,6 +62,9 @@ export function PanelArcaCobros({
   const puedeConfig = puede("config.manage");
 
   const [pestana, setPestana] = useState<PestanaArca>("cola");
+  const [cargando, setCargando] = useState(true);
+  const [limiteCola, setLimiteCola] = useState(100);
+  const [limiteCobros, setLimiteCobros] = useState(50);
   const [arca, setArca] = useState<ConfigArca>({
     habilitado: false,
     ambiente: "homologacion",
@@ -121,9 +126,9 @@ export function PanelArcaCobros({
   const cargar = useCallback(async () => {
     const [cfgARes, itemsRes, cfgCRes, cobrosRes] = await Promise.allSettled([
       obtenerConfigArca(),
-      listarColaArca(100),
+      listarColaArca(limiteCola),
       obtenerConfigCobroDigital(),
-      listarCobrosDigitales(50),
+      listarCobrosDigitales(limiteCobros),
     ]);
     if (cfgARes.status === "fulfilled") setArca(cfgARes.value);
     if (itemsRes.status === "fulfilled") setCola(itemsRes.value);
@@ -159,7 +164,8 @@ export function PanelArcaCobros({
           : `No se pudo cargar: ${nombres}.`,
       });
     }
-  }, []);
+    setCargando(false);
+  }, [limiteCola, limiteCobros]);
 
   useEffect(() => {
     void cargar();
@@ -433,6 +439,12 @@ export function PanelArcaCobros({
         </div>
       )}
 
+      {cargando && (
+        <div className="card">
+          <Skeleton filas={4} />
+        </div>
+      )}
+
       <Tabs<PestanaArca>
         ariaLabel="Secciones de facturación y cobros"
         baseId={tabsId}
@@ -472,6 +484,32 @@ export function PanelArcaCobros({
           },
         ]}
       />
+
+      {pestana === "cola" && cola.length >= limiteCola && (
+        <AvisoEnLinea tono="info">
+          Mostrando los últimos {cola.length} comprobantes de la cola.{" "}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setLimiteCola((l) => l + 100)}
+          >
+            Cargar más comprobantes
+          </button>
+        </AvisoEnLinea>
+      )}
+
+      {pestana === "cobros" && historialCobros.length >= limiteCobros && (
+        <AvisoEnLinea tono="info">
+          Mostrando los últimos {historialCobros.length} cobros digitales.{" "}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setLimiteCobros((l) => l + 50)}
+          >
+            Cargar más cobros
+          </button>
+        </AvisoEnLinea>
+      )}
 
       <TabPanel
         id={obtenerIdPanelTab(tabsId, "cola")}

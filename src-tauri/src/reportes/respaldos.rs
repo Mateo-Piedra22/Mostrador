@@ -1,7 +1,7 @@
 //! Respaldos SQLite en caliente comprimidos con gzip, imágenes `.imagenes.zip`, retención segura y restauración atómica (`BE-15`).
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -17,6 +17,14 @@ use zip::ZipWriter;
 
 use crate::core::fecha::{ahora_ar_iso8601, offset_argentina};
 use crate::error::ErrorMostrador;
+use crate::reportes::cifrado_respaldo;
+#[path = "respaldos_restauracion.rs"]
+mod respaldos_restauracion;
+use respaldos_restauracion::empaquetar_imagenes_zip;
+pub use respaldos_restauracion::*;
+
+trait LecturaSeek: Read + Seek {}
+impl<T: Read + Seek> LecturaSeek for T {}
 
 /// Tamaño máximo descomprimido admitido al restaurar un `.sqlite.gz` (512 MiB, anti gzip-bomb).
 pub const MAX_BYTES_RESTAURACION: u64 = 512 * 1024 * 1024;
@@ -232,152 +240,6 @@ fn error_io_respaldo(contexto: &str, err: &io::Error) -> ErrorMostrador {
 
 /// Restaura imágenes `.webp` desde el archivo `.imagenes.zip` asociado al respaldo con protección
 /// anti *zip-slip* y límites de tamaño descomprimido (`BED-023`).
-pub fn restaurar_imagenes_zip(
-    dir_datos: &Path,
-    nombre_respaldo: &str,
-) -> Result<usize, ErrorMostrador> {
-    const MAX_ARCHIVOS_ZIP: usize = 20_000;
-    const MAX_BYTES_POR_ARCHIVO: u64 = 10 * 1024 * 1024;
-    const MAX_BYTES_TOTALES: u64 = 256 * 1024 * 1024;
-
-    let seguro = sanitizar_nombre_respaldo(nombre_respaldo)?;
-    let base = seguro
-        .strip_suffix(".sqlite.gz")
-        .or_else(|| seguro.strip_suffix(".sqlite"))
-        .unwrap_or(&seguro);
-    let ruta_zip = dir_datos
-        .join("respaldos")
-        .join(format!("{base}.imagenes.zip"));
-    if !ruta_zip.exists() {
-        return Ok(0);
-    }
-
-    let file = File::open(&ruta_zip)
-        .map_err(|e| ErrorMostrador::Io(format!("No se pudo abrir zip de imágenes: {e}")))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| ErrorMostrador::Validacion(format!("Zip de imágenes inválido: {e}")))?;
-    if archive.len() > MAX_ARCHIVOS_ZIP {
-        return Err(ErrorMostrador::Validacion(
-            "El archivo de imágenes excede el límite máximo de entradas.".to_string(),
-        ));
-    }
-
-    let dir_img = dir_datos.join("imagenes");
-    fs::create_dir_all(&dir_img)
-        .map_err(|e| ErrorMostrador::Io(format!("No se pudo crear carpeta de imágenes: {e}")))?;
-    let dir_canon = fs::canonicalize(&dir_img)
-        .map_err(|e| ErrorMostrador::Io(format!("No se pudo resolver carpeta de imágenes: {e}")))?;
-
-    let mut total_escrito = 0_u64;
-    let mut restauradas = 0_usize;
-    for i in 0..archive.len() {
-        let entrada = archive
-            .by_index(i)
-            .map_err(|e| ErrorMostrador::Validacion(format!("Entrada zip inválida: {e}")))?;
-        if entrada.is_dir() {
-            continue;
-        }
-        let Some(rel_segura) = entrada.enclosed_name() else {
-            return Err(ErrorMostrador::Validacion(
-                "El respaldo de imágenes contiene rutas inseguras (zip-slip bloqueado)."
-                    .to_string(),
-            ));
-        };
-        if rel_segura.components().count() != 1 {
-            return Err(ErrorMostrador::Validacion(
-                "El respaldo de imágenes contiene subdirectorios no permitidos.".to_string(),
-            ));
-        }
-        let nombre = rel_segura.to_string_lossy().to_string();
-        if !nombre.ends_with(".webp") {
-            return Err(ErrorMostrador::Validacion(format!(
-                "Archivo no permitido en respaldo de imágenes: '{nombre}'."
-            )));
-        }
-        if entrada.size() > MAX_BYTES_POR_ARCHIVO {
-            return Err(ErrorMostrador::Validacion(format!(
-                "La imagen '{nombre}' supera el límite permitido (10 MB)."
-            )));
-        }
-        let destino = dir_canon.join(&nombre);
-        let mut lector = entrada.take(MAX_BYTES_POR_ARCHIVO + 1);
-        let mut buf = Vec::new();
-        lector
-            .read_to_end(&mut buf)
-            .map_err(|e| ErrorMostrador::Io(format!("Error extrayendo imagen '{nombre}': {e}")))?;
-        let tam = u64::try_from(buf.len()).unwrap_or(MAX_BYTES_POR_ARCHIVO + 1);
-        if tam > MAX_BYTES_POR_ARCHIVO {
-            return Err(ErrorMostrador::Validacion(format!(
-                "La imagen '{nombre}' excede el tamaño máximo al descomprimir."
-            )));
-        }
-        total_escrito = total_escrito.saturating_add(tam);
-        if total_escrito > MAX_BYTES_TOTALES {
-            return Err(ErrorMostrador::Validacion(
-                "El respaldo de imágenes excede el tamaño total máximo (256 MB).".to_string(),
-            ));
-        }
-        fs::write(&destino, &buf)
-            .map_err(|e| error_io_respaldo(&format!("Error guardando imagen '{nombre}'"), &e))?;
-        restauradas += 1;
-    }
-    Ok(restauradas)
-}
-
-fn empaquetar_imagenes_zip(dir_datos: &Path, ruta_zip: &Path) -> Result<bool, ErrorMostrador> {
-    let dir_img = dir_datos.join("imagenes");
-    if !dir_img.exists() {
-        return Ok(false);
-    }
-    let entries = fs::read_dir(&dir_img)
-        .map_err(|e| ErrorMostrador::Io(format!("No se pudo leer carpeta de imágenes: {e}")))?;
-    let mut archivos = Vec::new();
-    for entry_res in entries {
-        let entry = entry_res.map_err(|e| {
-            ErrorMostrador::Io(format!(
-                "No se pudo leer entrada de carpeta de imágenes: {e}"
-            ))
-        })?;
-        let p = entry.path();
-        if p.is_file() {
-            archivos.push(p);
-        }
-    }
-    if archivos.is_empty() {
-        return Ok(false);
-    }
-
-    let file = File::create(ruta_zip)
-        .map_err(|e| error_io_respaldo("No se pudo crear zip de imágenes", &e))?;
-    let mut zip = ZipWriter::new(file);
-    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    let mut buf = Vec::new();
-    for path in archivos {
-        let name = path
-            .file_name()
-            .ok_or_else(|| {
-                ErrorMostrador::Io(format!(
-                    "No se pudo obtener el nombre de archivo de '{}'.",
-                    path.display()
-                ))
-            })?
-            .to_string_lossy()
-            .to_string();
-        zip.start_file(&name, opts)
-            .map_err(|e| ErrorMostrador::Io(format!("Error agregando '{name}' al zip: {e}")))?;
-        buf.clear();
-        let mut f = File::open(&path)
-            .map_err(|e| ErrorMostrador::Io(format!("Error leyendo imagen '{name}': {e}")))?;
-        f.read_to_end(&mut buf)
-            .map_err(|e| ErrorMostrador::Io(format!("Error leyendo bytes de '{name}': {e}")))?;
-        zip.write_all(&buf)
-            .map_err(|e| error_io_respaldo(&format!("Error escribiendo '{name}' en zip"), &e))?;
-    }
-    zip.finish()
-        .map_err(|e| ErrorMostrador::Io(format!("Error finalizando zip de imágenes: {e}")))?;
-    Ok(true)
-}
-
 fn sello_unico() -> String {
     Utc::now()
         .with_timezone(&offset_argentina())
@@ -394,6 +256,31 @@ fn copiar_base_a_raw(conn: &Connection, ruta_raw: &Path) -> Result<(), ErrorMost
 }
 
 /// Verifica integridad, comprime (si corresponde) y empaqueta imágenes sobre un respaldo crudo.
+fn cifrar_archivo_en_sitio(ruta: &Path, passphrase: Option<&str>) -> Result<(), ErrorMostrador> {
+    let claro = fs::read(ruta)
+        .map_err(|e| ErrorMostrador::Io(format!("No se pudo leer respaldo a cifrar: {e}")))?;
+    let cifrado = cifrado_respaldo::cifrar_respaldo(&claro, passphrase)?;
+    let tmp = ruta.with_file_name(format!(
+        "{}.tmp_enc",
+        ruta.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    if let Err(e) = fs::write(&tmp, &cifrado) {
+        if tmp.exists() {
+            let _ = fs::remove_file(&tmp);
+        }
+        return Err(error_io_respaldo(
+            "No se pudo escribir respaldo cifrado",
+            &e,
+        ));
+    }
+    fs::rename(&tmp, ruta).map_err(|e| {
+        if tmp.exists() {
+            let _ = fs::remove_file(&tmp);
+        }
+        ErrorMostrador::Io(format!("No se pudo finalizar respaldo cifrado: {e}"))
+    })
+}
+
 fn finalizar_archivo_respaldo(
     dir_datos: &Path,
     dir_respaldos: &Path,
@@ -401,6 +288,7 @@ fn finalizar_archivo_respaldo(
     prefijo: &str,
     cfg: &ConfigRespaldo,
     ruta_raw: &Path,
+    passphrase: Option<&str>,
 ) -> Result<PathBuf, ErrorMostrador> {
     // Verificar integridad ANTES de comprimir o rotar respaldos previos
     if let Err(err) = verificar_integridad_sqlite(ruta_raw) {
@@ -445,9 +333,24 @@ fn finalizar_archivo_respaldo(
         ruta_raw.to_path_buf()
     };
 
+    if let Err(err) = cifrar_archivo_en_sitio(&ruta_final, passphrase) {
+        if ruta_final.exists() {
+            if let Err(rm_err) = fs::remove_file(&ruta_final) {
+                eprintln!("No se pudo limpiar respaldo no cifrado tras fallo: {rm_err}");
+            }
+        }
+        return Err(err);
+    }
+
     if cfg.incluir_imagenes && prefijo == "mostrador" {
         let ruta_zip = dir_respaldos.join(format!("{base}.imagenes.zip"));
-        if let Err(err) = empaquetar_imagenes_zip(dir_datos, &ruta_zip) {
+        let res_zip = empaquetar_imagenes_zip(dir_datos, &ruta_zip).and_then(|empaquetado| {
+            if empaquetado {
+                cifrar_archivo_en_sitio(&ruta_zip, passphrase)?;
+            }
+            Ok(())
+        });
+        if let Err(err) = res_zip {
             if ruta_zip.exists() {
                 if let Err(rm_err) = fs::remove_file(&ruta_zip) {
                     eprintln!("No se pudo limpiar zip de imágenes incompleto: {rm_err}");
@@ -516,6 +419,25 @@ pub fn crear_respaldo_con_prefijo(
     actualizar_ultimo: bool,
     rotar: bool,
 ) -> Result<ArchivoRespaldo, ErrorMostrador> {
+    crear_respaldo_con_prefijo_con_passphrase(
+        conn,
+        dir_datos,
+        prefijo,
+        actualizar_ultimo,
+        rotar,
+        None,
+    )
+}
+
+/// Igual que [`crear_respaldo_con_prefijo`], permitiendo cifrado portable con contraseña (M10).
+pub fn crear_respaldo_con_prefijo_con_passphrase(
+    conn: &mut Connection,
+    dir_datos: &Path,
+    prefijo: &str,
+    actualizar_ultimo: bool,
+    rotar: bool,
+    passphrase: Option<&str>,
+) -> Result<ArchivoRespaldo, ErrorMostrador> {
     let cfg = obtener_config_respaldo(conn)?;
     let dir_respaldos = dir_datos.join("respaldos");
     fs::create_dir_all(&dir_respaldos)
@@ -526,8 +448,15 @@ pub fn crear_respaldo_con_prefijo(
     let ruta_raw = dir_respaldos.join(format!("{base}.sqlite"));
     copiar_base_a_raw(conn, &ruta_raw)?;
 
-    let ruta_final =
-        finalizar_archivo_respaldo(dir_datos, &dir_respaldos, &base, prefijo, &cfg, &ruta_raw)?;
+    let ruta_final = finalizar_archivo_respaldo(
+        dir_datos,
+        &dir_respaldos,
+        &base,
+        prefijo,
+        &cfg,
+        &ruta_raw,
+        passphrase,
+    )?;
 
     let ahora = ahora_ar_iso8601();
     if actualizar_ultimo {
@@ -548,6 +477,32 @@ pub fn crear_respaldo_con_prefijo(
     construir_archivo_respaldo(&ruta_final, ahora)
 }
 
+/// Crea un respaldo automático `.sqlite` previo a aplicar migraciones pendientes (M11),
+/// verifica su integridad y aplica retención controlada `pre_migracion_*`.
+pub fn crear_respaldo_pre_migracion(
+    conn: &Connection,
+    dir_datos: &Path,
+) -> Result<PathBuf, ErrorMostrador> {
+    con_lock_respaldos(|| {
+        let dir_respaldos = dir_datos.join("respaldos");
+        fs::create_dir_all(&dir_respaldos).map_err(|e| {
+            ErrorMostrador::Io(format!(
+                "No se pudo crear carpeta de respaldos para copia pre-migración: {e}"
+            ))
+        })?;
+        let ruta = dir_respaldos.join(format!("pre_migracion_{}.sqlite", sello_unico()));
+        copiar_base_a_raw(conn, &ruta)?;
+        if let Err(err) = verificar_integridad_sqlite(&ruta) {
+            if let Err(rm_err) = fs::remove_file(&ruta) {
+                eprintln!("No se pudo borrar copia pre-migración inválida: {rm_err}");
+            }
+            return Err(err);
+        }
+        aplicar_retencion_prefijo(&dir_respaldos, "pre_migracion_", MAX_RETENCION_SEGURIDAD);
+        Ok(ruta)
+    })
+}
+
 /// Crea un respaldo con prefijo configurable **sin retener el `Mutex<Connection>`** durante
 /// la copia SQLite, la verificación `integrity_check`, gzip ni la rotación.
 pub fn crear_respaldo_con_prefijo_sin_lock(
@@ -556,6 +511,25 @@ pub fn crear_respaldo_con_prefijo_sin_lock(
     prefijo: &str,
     actualizar_ultimo: bool,
     rotar: bool,
+) -> Result<ArchivoRespaldo, ErrorMostrador> {
+    crear_respaldo_con_prefijo_sin_lock_con_passphrase(
+        bd,
+        dir,
+        prefijo,
+        actualizar_ultimo,
+        rotar,
+        None,
+    )
+}
+
+/// Igual que [`crear_respaldo_con_prefijo_sin_lock`], permitiendo cifrado portable con contraseña (M10).
+pub fn crear_respaldo_con_prefijo_sin_lock_con_passphrase(
+    bd: &crate::db::BaseDatos,
+    dir: &Path,
+    prefijo: &str,
+    actualizar_ultimo: bool,
+    rotar: bool,
+    passphrase: Option<&str>,
 ) -> Result<ArchivoRespaldo, ErrorMostrador> {
     con_lock_respaldos(|| {
         let cfg = bd.con_conexion(|conn| obtener_config_respaldo(conn))?;
@@ -596,8 +570,15 @@ pub fn crear_respaldo_con_prefijo_sin_lock(
             bd.con_conexion(|conn| copiar_base_a_raw(conn, &ruta_raw))?;
         }
 
-        let ruta_final =
-            finalizar_archivo_respaldo(dir, &dir_respaldos, &base, prefijo, &cfg, &ruta_raw)?;
+        let ruta_final = finalizar_archivo_respaldo(
+            dir,
+            &dir_respaldos,
+            &base,
+            prefijo,
+            &cfg,
+            &ruta_raw,
+            passphrase,
+        )?;
 
         let ahora = ahora_ar_iso8601();
         if actualizar_ultimo {
@@ -633,6 +614,15 @@ pub fn crear_respaldo_comprimido_sin_lock(
     dir: &Path,
 ) -> Result<ArchivoRespaldo, ErrorMostrador> {
     crear_respaldo_con_prefijo_sin_lock(bd, dir, "mostrador", true, true)
+}
+
+/// Igual que [`crear_respaldo_comprimido_sin_lock`] con contraseña portable opcional (M10).
+pub fn crear_respaldo_comprimido_sin_lock_con_passphrase(
+    bd: &crate::db::BaseDatos,
+    dir: &Path,
+    passphrase: Option<&str>,
+) -> Result<ArchivoRespaldo, ErrorMostrador> {
+    crear_respaldo_con_prefijo_sin_lock_con_passphrase(bd, dir, "mostrador", true, true, passphrase)
 }
 
 /// Evalúa si ya corresponde ejecutar un respaldo automático según `frecuencia_horas`.
@@ -773,88 +763,4 @@ pub fn listar_respaldos(dir_datos: &Path) -> Result<Vec<ArchivoRespaldo>, ErrorM
     }
     out.sort_by(|a, b| b.nombre.cmp(&a.nombre));
     Ok(out)
-}
-
-/// Valida el nombre de un archivo de respaldo evitando *path traversal* (`../`, `\`, `:`).
-pub fn sanitizar_nombre_respaldo(nombre: &str) -> Result<String, ErrorMostrador> {
-    let limpio = nombre.trim();
-    if limpio.is_empty()
-        || limpio.contains(['/', '\\', ':'])
-        || limpio.contains("..")
-        || Path::new(limpio).file_name().and_then(|s| s.to_str()) != Some(limpio)
-        || (!limpio.ends_with(".sqlite.gz") && !limpio.ends_with(".sqlite"))
-    {
-        return Err(ErrorMostrador::Validacion(
-            "Nombre de archivo de respaldo inválido.".to_string(),
-        ));
-    }
-    Ok(limpio.to_string())
-}
-
-/// Descomprime (si corresponde) con límite anti gzip-bomb y verifica integridad hacia una ruta temporal.
-pub fn preparar_archivo_restauracion_con_limite(
-    dir_datos: &Path,
-    nombre_archivo: &str,
-    max_bytes: u64,
-) -> Result<PathBuf, ErrorMostrador> {
-    let seguro = sanitizar_nombre_respaldo(nombre_archivo)?;
-    let ruta_origen = dir_datos.join("respaldos").join(&seguro);
-    if !ruta_origen.exists() {
-        return Err(ErrorMostrador::NoEncontrado(format!("Respaldo '{seguro}'")));
-    }
-
-    let ruta_temp = dir_datos
-        .join("respaldos")
-        .join(format!("restore_tmp_{}.sqlite", sello_unico()));
-
-    if seguro.ends_with(".sqlite.gz") {
-        let res = (|| -> Result<(), ErrorMostrador> {
-            let entrada = File::open(&ruta_origen)
-                .map_err(|e| ErrorMostrador::Io(format!("No se pudo abrir respaldo: {e}")))?;
-            let decoder = GzDecoder::new(entrada);
-            let mut lector = decoder.take(max_bytes.saturating_add(1));
-            let mut salida = File::create(&ruta_temp)
-                .map_err(|e| ErrorMostrador::Io(format!("No se pudo crear temporal: {e}")))?;
-            let bytes = io::copy(&mut lector, &mut salida)
-                .map_err(|e| ErrorMostrador::Io(format!("Error descomprimiendo respaldo: {e}")))?;
-            if bytes > max_bytes {
-                return Err(ErrorMostrador::Validacion(
-                    "El respaldo comprimido excede el tamaño máximo permitido (posible archivo corrupto o bomba gzip)."
-                        .to_string(),
-                ));
-            }
-            salida
-                .flush()
-                .map_err(|e| ErrorMostrador::Io(format!("Error vaciando archivo temporal: {e}")))?;
-            Ok(())
-        })();
-        if let Err(err) = res {
-            if ruta_temp.exists() {
-                if let Err(rm_err) = fs::remove_file(&ruta_temp) {
-                    eprintln!("No se pudo limpiar temporal de restauración: {rm_err}");
-                }
-            }
-            return Err(err);
-        }
-    } else {
-        fs::copy(&ruta_origen, &ruta_temp)
-            .map_err(|e| ErrorMostrador::Io(format!("No se pudo copiar respaldo: {e}")))?;
-    }
-
-    if let Err(err) = verificar_integridad_sqlite(&ruta_temp) {
-        if let Err(rm_err) = fs::remove_file(&ruta_temp) {
-            eprintln!("No se pudo limpiar respaldo corrupto temporal: {rm_err}");
-        }
-        return Err(err);
-    }
-
-    Ok(ruta_temp)
-}
-
-/// Descomprime (si corresponde) con tope de 512 MiB y verifica integridad de un respaldo.
-pub fn preparar_archivo_restauracion(
-    dir_datos: &Path,
-    nombre_archivo: &str,
-) -> Result<PathBuf, ErrorMostrador> {
-    preparar_archivo_restauracion_con_limite(dir_datos, nombre_archivo, MAX_BYTES_RESTAURACION)
 }

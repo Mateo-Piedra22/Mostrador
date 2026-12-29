@@ -16,6 +16,7 @@ import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
 import { presupuestoDetalleAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
+import { normalizarTextoBusqueda } from "../lib/soporte";
 import {
   consumirFiltroPendiente,
   consumirSeleccionEntidad,
@@ -121,12 +122,12 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
   }, [filtro]);
 
   const listaFiltrada = lista.filter((p) => {
-    const q = busqueda.trim().toLowerCase();
+    const q = normalizarTextoBusqueda(busqueda);
     if (!q) return true;
     return (
-      p.cliente_nombre.toLowerCase().includes(q) ||
+      normalizarTextoBusqueda(p.cliente_nombre).includes(q) ||
       String(p.id).includes(q) ||
-      p.vendedor_nombre.toLowerCase().includes(q)
+      normalizarTextoBusqueda(p.vendedor_nombre).includes(q)
     );
   });
 

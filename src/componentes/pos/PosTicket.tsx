@@ -147,7 +147,11 @@ export interface PosTicketLineasProps {
   seriesPorProducto: Record<number, SerieProducto[]>;
   onSolicitarVariantes: (productoId: number) => void;
   onSolicitarSeries: (productoId: number) => void;
-  stockRestanteDe: (p: ProductoPos, lineasActuales: LineaCarrito[]) => number | null;
+  stockRestanteDe: (
+    p: ProductoPos,
+    lineasActuales: LineaCarrito[],
+    varianteId?: number | null,
+  ) => number | null;
   onCambiarCantidad: (lineaId: string, deltaMilli: number) => void;
   onDraftCantidadChange: (lineaId: string, valor: string) => void;
   onFijarCantidad: (lineaId: string, valor: string) => void;
@@ -156,6 +160,7 @@ export interface PosTicketLineasProps {
   onEliminarLinea: (lineaId: string) => void;
   onCambiarNotaLinea: (lineaId: string, nota: string) => void;
   onSeleccionarVarianteLinea: (lineaId: string, variante: VarianteProducto | null) => void;
+  onSeleccionarSerieLinea: (lineaId: string, serie: SerieProducto | null) => void;
 }
 
 export function PosTicketLineas({
@@ -180,6 +185,7 @@ export function PosTicketLineas({
   onEliminarLinea,
   onCambiarNotaLinea,
   onSeleccionarVarianteLinea,
+  onSeleccionarSerieLinea,
 }: PosTicketLineasProps) {
   const [detalleAbiertoIds, setDetalleAbiertoIds] = useState<Record<string, boolean>>({});
 
@@ -189,7 +195,8 @@ export function PosTicketLineas({
     setDetalleAbiertoIds((prev) => ({ ...prev, [linea.linea_id]: siguiente }));
     if (siguiente && linea.producto_id !== null) {
       const prod = productosPorId.get(linea.producto_id);
-      if (variantesActivas && prod?.tiene_variantes) {
+      // M13: si el producto quedó oculto por el filtro/tope, igual pedir variantes y series.
+      if (variantesActivas && (prod ? prod.tiene_variantes || linea.variante_id != null : true)) {
         onSolicitarVariantes(linea.producto_id);
       }
       if (seriesActivas) {
@@ -209,10 +216,12 @@ export function PosTicketLineas({
         lineasConLista.map((l) => {
           const subtotalLinea = calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli);
           const prod = l.producto_id !== null ? productosPorId.get(l.producto_id) : undefined;
-          const restante = prod ? stockRestanteDe(prod, lineas) : null;
+          const restante = prod ? stockRestanteDe(prod, lineas, l.variante_id ?? null) : null;
           const maxExcedido = lineasConExcesoStock.get(l.linea_id);
           const sinMasStock = restante !== null && restante <= 0;
-          const paso = prod && prod.paso_milli > 0 ? prod.paso_milli : 1000;
+          const pasoBase = prod && prod.paso_milli > 0 ? prod.paso_milli : (l.paso_milli ?? 0);
+          const paso = pasoBase > 0 ? pasoBase : 1000;
+          const permiteDecimales = prod ? prod.permite_decimales : Boolean(l.permite_decimales);
           const labelRestar =
             paso === 1000
               ? `Restar uno de ${l.nombre}`
@@ -248,7 +257,12 @@ export function PosTicketLineas({
                 </div>
                 {l.nota.trim() && !detalleAbierto && (
                   <div className="pos-linea-nota-resumen" title={l.nota}>
-                    {seriesActivas ? `Nota/Serie: ${l.nota}` : `Nota: ${l.nota}`}
+                    {`Nota: ${l.nota}`}
+                  </div>
+                )}
+                {l.serie && !detalleAbierto && (
+                  <div className="pos-linea-nota-resumen" title={l.serie}>
+                    {`Serie: ${l.serie}`}
                   </div>
                 )}
                 {maxExcedido !== undefined && (
@@ -279,7 +293,7 @@ export function PosTicketLineas({
                   </button>
                   <input
                     type="text"
-                    inputMode={prod?.permite_decimales ? "decimal" : "numeric"}
+                    inputMode={permiteDecimales ? "decimal" : "numeric"}
                     className="pos-linea-cant mono"
                     aria-label={`Cantidad de ${l.nombre}`}
                     value={cantidadesDraft[l.linea_id] ?? formatearMilesimasEs(l.cantidad_milli)}
@@ -330,7 +344,7 @@ export function PosTicketLineas({
 
               {detalleAbierto && (
                 <div className="pos-linea-extras">
-                  {tieneVar && (
+                  {variantesActivas && (prod ? prod.tiene_variantes || l.variante_id != null : true) && (
                     <div className="pos-linea-extra-campo">
                       <label htmlFor={`pos-var-${l.linea_id}`}>Variante</label>
                       <select
@@ -362,42 +376,43 @@ export function PosTicketLineas({
                     </div>
                   )}
 
-                  {seriesActivas && seriesProd.length > 0 && (
+                  {seriesActivas && (prod ? seriesProd.length > 0 || l.serie_id != null : true) && (
                     <div className="pos-linea-extra-campo">
                       <label htmlFor={`pos-serie-${l.linea_id}`}>Serie disponible</label>
                       <select
                         id={`pos-serie-${l.linea_id}`}
                         className="pos-ctrl-compacto mono"
-                        value={seriesProd.some((s) => s.serie === l.nota.trim()) ? l.nota.trim() : ""}
+                        value={l.serie_id ?? ""}
                         onChange={(e) => {
-                          onCambiarNotaLinea(l.linea_id, e.target.value);
+                          const idSel = e.target.value ? Number(e.target.value) : null;
+                          const encontrada =
+                            idSel !== null
+                              ? (seriesProd.find((s) => s.id === idSel) ?? null)
+                              : null;
+                          onSeleccionarSerieLinea(l.linea_id, encontrada);
                         }}
                       >
                         <option value="">Asignar serie (opcional / FIFO)</option>
-                        {seriesProd.map((s) => (
-                          <option key={s.id} value={s.serie}>
-                            {s.serie}
-                            {s.garantia_dias > 0 ? ` (${s.garantia_dias}d gar.)` : ""}
-                          </option>
-                        ))}
+                        {seriesProd
+                          .filter((s) => s.estado === "disponible")
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.serie}
+                              {s.garantia_dias > 0 ? ` (${s.garantia_dias}d gar.)` : ""}
+                            </option>
+                          ))}
                       </select>
                     </div>
                   )}
 
                   <div className="pos-linea-extra-campo pos-linea-extra-full">
-                    <label htmlFor={`pos-nota-ln-${l.linea_id}`}>
-                      {seriesActivas ? "Nota / N.º de serie" : "Nota del renglón"}
-                    </label>
+                    <label htmlFor={`pos-nota-ln-${l.linea_id}`}>Nota del renglón</label>
                     <input
                       id={`pos-nota-ln-${l.linea_id}`}
                       type="text"
                       maxLength={160}
                       className="pos-ctrl-compacto"
-                      placeholder={
-                        seriesActivas
-                          ? "Ej.: número de serie exacto u observación…"
-                          : "Observación del renglón…"
-                      }
+                      placeholder="Observación del renglón…"
                       value={l.nota}
                       onChange={(e) => onCambiarNotaLinea(l.linea_id, e.target.value)}
                     />

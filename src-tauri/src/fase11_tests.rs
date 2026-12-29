@@ -58,7 +58,7 @@ fn preparar_entorno_seguridad() -> Result<EntornoSeguridad, ErrorMostrador> {
                     id: Some(admin_id),
                     nombre: "Mostrador".to_string(),
                     rol_id: admin_rol,
-                    pin: Some("123456".to_string()),
+                    pin: Some("4826".to_string()),
                     activo: true,
                 },
             )?;
@@ -69,7 +69,7 @@ fn preparar_entorno_seguridad() -> Result<EntornoSeguridad, ErrorMostrador> {
                     id: None,
                     nombre: "Ana".to_string(),
                     rol_id: sup_rol,
-                    pin: Some("2222".to_string()),
+                    pin: Some("2468".to_string()),
                     activo: true,
                 },
             )?;
@@ -80,7 +80,7 @@ fn preparar_entorno_seguridad() -> Result<EntornoSeguridad, ErrorMostrador> {
                     id: None,
                     nombre: "Lucia".to_string(),
                     rol_id: caj_rol,
-                    pin: Some("4321".to_string()),
+                    pin: Some("2580".to_string()),
                     activo: true,
                 },
             )?;
@@ -147,9 +147,9 @@ fn preparar_entorno_seguridad() -> Result<EntornoSeguridad, ErrorMostrador> {
                 },
             )?;
 
-            let login_admin = seguridad::iniciar_sesion(conn, "Mostrador", "123456")?;
-            let login_supervisor = seguridad::iniciar_sesion(conn, "Ana", "2222")?;
-            let login_cajero = seguridad::iniciar_sesion(conn, "Lucia", "4321")?;
+            let login_admin = seguridad::iniciar_sesion(conn, "Mostrador", "4826")?;
+            let login_supervisor = seguridad::iniciar_sesion(conn, "Ana", "2468")?;
+            let login_cajero = seguridad::iniciar_sesion(conn, "Lucia", "2580")?;
             Ok((
                 login_admin,
                 login_supervisor,
@@ -172,6 +172,8 @@ fn preparar_entorno_seguridad() -> Result<EntornoSeguridad, ErrorMostrador> {
 fn item_base(producto_id: i64, precio_unit_centavos: i64) -> PresupuestoItem {
     PresupuestoItem {
         producto_id: Some(producto_id),
+        variante_id: None,
+        serie_id: None,
         sku: "PAN-105".to_string(),
         nombre: "Pan Lactal".to_string(),
         variante: String::new(),
@@ -227,7 +229,7 @@ fn bed002_token_descuento_no_permite_price_override_en_presupuesto() -> Result<(
             conn,
             &ent.login_cajero.sesion,
             "Mostrador",
-            "123456",
+            "4826",
             "pos.discount",
             "Descuento 5%",
         )?;
@@ -269,7 +271,7 @@ fn bed002_token_descuento_no_permite_price_override_en_presupuesto() -> Result<(
             conn,
             &ent.login_cajero.sesion,
             "Mostrador",
-            "123456",
+            "4826",
             "pos.price_override",
             "Precio pactado",
         )?;
@@ -326,11 +328,11 @@ fn bed024_presupuesto_estado_cerrado_soportado() -> Result<(), ErrorMostrador> {
             [p_cerrado.resumen.id],
         )?;
 
-        let solo_cerrados = presupuestos::listar_presupuestos(conn, Some("cerrados"))?;
+        let solo_cerrados = presupuestos::listar_presupuestos(conn, Some("cerrados"), None)?;
         assert_eq!(solo_cerrados.len(), 1);
         assert_eq!(solo_cerrados[0].id, p_cerrado.resumen.id);
 
-        let solo_abiertos = presupuestos::listar_presupuestos(conn, Some("abiertos"))?;
+        let solo_abiertos = presupuestos::listar_presupuestos(conn, Some("abiertos"), None)?;
         assert_eq!(solo_abiertos.len(), 1);
         assert_eq!(solo_abiertos[0].id, p_abierto.resumen.id);
 
@@ -434,6 +436,8 @@ fn chw016_turno_reporte_z_expone_conteo_pagos_devoluciones_y_cajero() -> Result<
                     items: vec![EntradaItemVenta {
                         producto_id: Some(ent.producto_iva_105),
                         variante_id: None,
+                        serie_id: None,
+                        series: Vec::new(),
                         sku: "PAN-105".to_string(),
                         nombre: "Pan Lactal".to_string(),
                         variante: String::new(),

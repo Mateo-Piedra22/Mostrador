@@ -260,70 +260,93 @@
 }
 
 :root[data-theme="papel"][data-paleta="argenpos"] {
-  /* ArgenPOS Cobalto: identidad de marca */
-  --bg: #f2f6fc;
+  /* ArgenPOS Emerald Ledger v2 (claro): identidad esmeralda de gestión */
+  color-scheme: light;
+  --bg: #f8f9fa;
   --surface: #ffffff;
-  --surface-sub: #e8effa;
-  --surface-hover: #dbe5f4;
-  --line: #7787a1; /* ≥ 3,15:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
-  --line-strong: #54657e;
-  --ink: #0b1b33;
-  --ink-muted: #44546d;
-  --accent: #1244a5;
-  --accent-hover: #0d3584;
-  --accent-ink: #ffffff;
-  --accent-soft: #dbe8ff;
-  --accent-text: #12326e;
-  --focus-ring: #1244a5;
+  --surface-sub: #f3f4f5;
+  --surface-hover: #e9ebec;
+  --line: #7c8783; /* ≥ 3,37:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
+  --line-strong: #56625d; /* ≥ 4,8:1 para bordes de controles */
+  --ink: #191c1d;
+  --ink-muted: #555f70;
+  --sidebar-bg: #102a20;
+  --sidebar-ink: #e1f3ea;
+  --sidebar-ink-strong: #f8fafc;
+  --sidebar-muted: #9fb8ac;
+  --sidebar-hover: #17382a;
+  --sidebar-active: #006948;
+  --sidebar-active-ink: #ffffff;
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-badge-bg: rgba(104, 219, 169, 0.2);
+  --sidebar-badge-ink: #c9f2df;
+  --sidebar-focus-ring: #68dba9;
+  --accent: #006948;
+  --accent-hover: #005137;
+  --accent-ink: #ffffff; /* 6,74:1 sobre --accent y 9,41:1 sobre --accent-hover */
+  --accent-soft: #d9f3e7;
+  --accent-text: #005137;
+  --focus-ring: #006948;
   --danger-focus-ring: #020617;
-  --cat-default-bg: #dbe8ff;
-  --cat-default-ink: #12326e; /* 9,96:1 sobre --cat-default-bg */
-  --cat-1: #1244a5;
+  --backdrop: rgba(25, 28, 29, 0.6);
+  --shadow-sm: 0 1px 2px rgba(25, 28, 29, 0.06);
+  --shadow-md: 0 6px 18px rgba(25, 28, 29, 0.12);
+  --shadow-lg: 0 16px 40px rgba(25, 28, 29, 0.22);
+  --cat-default-bg: #d9f3e7;
+  --cat-default-ink: #005137; /* ≥ 8,6:1 sobre --cat-default-bg */
+  --cat-1: #006948;
   --cat-2: #0f6e49;
   --cat-3: #92400e;
   --cat-4: #b91c1c;
   --cat-5: #6d28d9;
   --cat-6: #0e7490;
   --cat-7: #be185d;
-  --cat-8: #44546d;
+  --cat-8: #555f70;
 }
 
 :root[data-theme="obsidiana"][data-paleta="argenpos"] {
-  /* ArgenPOS Noche: azul profundo de marca con contraste AA+ */
-  --bg: #081020;
-  --surface: #0f1b33;
-  --surface-sub: #162544;
-  --surface-hover: #1e3157;
-  --line: #58729e; /* ≥ 3,12:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
-  --line-strong: #7b93be;
-  --ink: #f2f6fc;
-  --ink-muted: #c6d4ec;
-  --sidebar-bg: #050b16;
-  --sidebar-hover: #14223d;
-  --sidebar-active: #1d4ed8;
+  /* ArgenPOS Emerald Ledger v2 (noche): grafito profundo con esmeralda luminoso */
+  color-scheme: dark;
+  --bg: #111415;
+  --surface: #191c1d;
+  --surface-sub: #1e2122;
+  --surface-hover: #222627;
+  --line: #67736e; /* ≥ 3,28:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
+  --line-strong: #9aa5a0; /* ≥ 6,4:1 sobre --surface */
+  --ink: #e1e3e4;
+  --ink-muted: #89938f; /* ≥ 5,12:1 sobre --surface-sub */
+  --sidebar-bg: #0b0e0f;
+  --sidebar-ink: #dfe3e1;
+  --sidebar-ink-strong: #f8fafc;
+  --sidebar-muted: #9aa5a0;
+  --sidebar-hover: #181d1c;
+  --sidebar-active: #006948;
   --sidebar-active-ink: #ffffff;
-  --sidebar-focus-ring: #7dd3fc;
-  --accent: #1d4ed8;
-  --accent-hover: #1e40af;
-  --accent-ink: #ffffff;
-  --accent-soft: #142857;
-  --accent-text: #bfdbfe;
-  --backdrop: rgba(3, 8, 20, 0.74);
-  --shadow-sm: 0 1px 3px rgba(2, 6, 23, 0.42);
-  --shadow-md: 0 8px 22px rgba(2, 6, 23, 0.56);
-  --shadow-lg: 0 18px 44px rgba(2, 6, 23, 0.7);
-  --cat-default-bg: #1a3366;
-  --cat-default-ink: #bfdbfe; /* 8,65:1 sobre --cat-default-bg */
-  --focus-ring: #7dd3fc;
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-badge-bg: rgba(104, 219, 169, 0.18);
+  --sidebar-badge-ink: #c9f2df;
+  --sidebar-focus-ring: #68dba9;
+  --accent: #68dba9;
+  --accent-hover: #85f8c4;
+  --accent-ink: #003824; /* 7,73:1 sobre --accent y 10,9:1 sobre --accent-hover (NO blanco) */
+  --accent-soft: #00281a;
+  --accent-text: #8ff0c0;
+  --focus-ring: #68dba9; /* ≥ 9,49:1 sobre --surface-sub */
   --danger-focus-ring: #fca5a5;
-  --cat-1: #93c5fd;
-  --cat-2: #6ee7b7;
+  --backdrop: rgba(0, 0, 0, 0.72);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 22px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.62);
+  --cat-default-bg: #003824;
+  --cat-default-ink: #8ff0c0; /* ≥ 8,9:1 sobre --cat-default-bg */
+  --cat-1: #68dba9;
+  --cat-2: #8ff0c0;
   --cat-3: #fcd34d;
   --cat-4: #fca5a5;
   --cat-5: #c4b5fd;
-  --cat-6: #67e8f9;
+  --cat-6: #7dd3fc;
   --cat-7: #f9a8d4;
-  --cat-8: #c6d4ec;
+  --cat-8: #cbd5e1;
 }
 
 :root[data-densidad="compacta"] {

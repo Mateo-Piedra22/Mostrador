@@ -5,6 +5,7 @@ import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { PageHeader } from "./ui/PageHeader";
 import { SeccionCard } from "./ui/SeccionCard";
+import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
 import { obtenerIdPanelTab, obtenerIdTab, TabPanel, Tabs } from "./ui/Tabs";
 import { useSesion } from "../lib/ContextoSesion";
@@ -32,6 +33,7 @@ type TabEtiquetas = "etiquetas" | "impresora";
 const LIMITE_PAGINA_ETIQUETAS = 50;
 const MAX_CATALOGO_ETIQUETAS = 500;
 const MAX_COPIAS_ETIQUETA = 40;
+const MAX_TOTAL_LOTE_ETIQUETAS = 400;
 
 interface EtiquetaEnLote {
   id: string;
@@ -51,6 +53,7 @@ export function PanelImpresionEtiquetas() {
   const cfgHid = useConfigEscanerHid();
 
   const [tab, setTab] = useState<TabEtiquetas>("etiquetas");
+  const [cargandoInicial, setCargandoInicial] = useState(true);
   const [catalogo, setCatalogo] = useState<ProductoCatalogo[]>([]);
   const [totalCatalogo, setTotalCatalogo] = useState(0);
   const [cargandoMas, setCargandoMas] = useState(false);
@@ -84,12 +87,14 @@ export function PanelImpresionEtiquetas() {
           if (activo && seqBusquedaRef.current === seq) {
             setCatalogo(pag.items);
             setTotalCatalogo(pag.total);
+            setCargandoInicial(false);
           }
         })
         .catch((err) => {
           if (activo && seqBusquedaRef.current === seq) {
             setCatalogo([]);
             setTotalCatalogo(0);
+            setCargandoInicial(false);
             setMensaje({
               tipo: "err",
               texto: extraerMensajeError(err, "No se pudo buscar productos para etiquetar."),
@@ -147,6 +152,15 @@ export function PanelImpresionEtiquetas() {
       const fmt: "ean13" | "code128" = /^\d{12,13}$/.test(codBuscar) ? "ean13" : "code128";
       const codGeo = fmt === "ean13" ? codBuscar : cod;
       const geo = await generarEtiquetaGeometria(fmt, codGeo);
+      const totalActual = lote.reduce((a, b) => a + b.copias, 0);
+      if (totalActual >= MAX_TOTAL_LOTE_ETIQUETAS) {
+        reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
+        setMensaje({
+          tipo: "err",
+          texto: `El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas. Imprimí o vaciá el lote antes de sumar más.`,
+        });
+        return;
+      }
       setLote((prev) => {
         const idx = prev.findIndex((it) => it.codigo === codGeo);
         if (idx >= 0) {
@@ -200,12 +214,44 @@ export function PanelImpresionEtiquetas() {
       return;
     }
     const fmt: "ean13" | "code128" = /^\d{12,13}$/.test(cod) ? "ean13" : "code128";
+    const existente = lote.find((it) => it.codigo === cod);
+    const totalActual = lote.reduce((a, b) => a + b.copias, 0);
+    if (existente) {
+      if (existente.copias >= MAX_COPIAS_ETIQUETA) {
+        setMensaje({
+          tipo: "err",
+          texto: `“${existente.titulo}” ya tiene el máximo de ${MAX_COPIAS_ETIQUETA} copias.`,
+        });
+        return;
+      }
+      if (totalActual >= MAX_TOTAL_LOTE_ETIQUETAS) {
+        setMensaje({
+          tipo: "err",
+          texto: `El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`,
+        });
+        return;
+      }
+      setLote((prev) =>
+        prev.map((it) =>
+          it.codigo === cod ? { ...it, copias: Math.min(MAX_COPIAS_ETIQUETA, it.copias + 1) } : it,
+        ),
+      );
+      setMensaje({ tipo: "ok", texto: `Se sumó 1 copia de “${existente.titulo}” (${existente.copias + 1}).` });
+      return;
+    }
+    if (totalActual + 2 > MAX_TOTAL_LOTE_ETIQUETAS) {
+      setMensaje({
+        tipo: "err",
+        texto: `El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`,
+      });
+      return;
+    }
     try {
       const geo = await generarEtiquetaGeometria(fmt, cod);
       setLote((prev) => [
         ...prev,
         {
-          id: `${p.id}-${Date.now()}`,
+          id: `${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           titulo: p.nombre,
           precioTexto: formatearCentavosEs(p.precio_centavos),
           codigo: cod,
@@ -233,12 +279,20 @@ export function PanelImpresionEtiquetas() {
       });
       return;
     }
+    const totalActual = lote.reduce((a, b) => a + b.copias, 0);
+    if (totalActual + copiasParsed > MAX_TOTAL_LOTE_ETIQUETAS) {
+      setMensaje({
+        tipo: "err",
+        texto: `El lote superaría el tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`,
+      });
+      return;
+    }
     try {
       const geo = await generarEtiquetaGeometria(formato, codigo);
       setLote((prev) => [
         ...prev,
         {
-          id: `manual-${Date.now()}`,
+          id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           titulo: tituloEtiq || codigo,
           precioTexto: precioEtiq,
           codigo,
@@ -263,7 +317,16 @@ export function PanelImpresionEtiquetas() {
     const crudo = copiasBorrador[itemId];
     if (crudo === undefined) return;
     const parsed = parsearEnteroNoNegativo(crudo, MAX_COPIAS_ETIQUETA);
-    const copiasValidas = parsed !== null && parsed >= 1 ? parsed : 1;
+    let copiasValidas = parsed !== null && parsed >= 1 ? parsed : 1;
+    const actual = lote.find((x) => x.id === itemId);
+    const totalSinEsta = lote.reduce((a, b) => a + (b.id === itemId ? 0 : b.copias), 0);
+    if (actual && totalSinEsta + copiasValidas > MAX_TOTAL_LOTE_ETIQUETAS) {
+      copiasValidas = Math.max(1, MAX_TOTAL_LOTE_ETIQUETAS - totalSinEsta);
+      setMensaje({
+        tipo: "err",
+        texto: `Se limitó a ${copiasValidas} copias para no superar el tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`,
+      });
+    }
     setLote((prev) =>
       prev.map((x) => (x.id === itemId ? { ...x, copias: copiasValidas } : x)),
     );
@@ -325,6 +388,9 @@ export function PanelImpresionEtiquetas() {
                 value={busquedaProd}
                 onChange={(e) => setBusquedaProd(e.target.value)}
               />
+              {cargandoInicial ? (
+                <Skeleton filas={4} />
+              ) : (
               <TablaDatos
                 ariaLabel="Productos para etiquetar"
                 filas={catalogo}
@@ -367,6 +433,7 @@ export function PanelImpresionEtiquetas() {
                   },
                 ]}
               />
+              )}
               {totalCatalogo > 0 && (
                 <div className="acciones-fila justify-between">
                   <small className="texto-suave">

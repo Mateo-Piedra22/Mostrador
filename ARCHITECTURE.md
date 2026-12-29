@@ -28,10 +28,10 @@ Mostrador/
         ├── actualizador/         # Verificación e instalación firmada con checkpoint WAL
         ├── arca/                 # DPAPI secretos, certificados X.509, qr_matriz, transporte, wsaa, wsfe, cobros_digitales, mercadopago
         ├── catalogo/             # Auxiliares, FTS5, productos, variantes/lotes/series, WebP, CSV, balanzas, compras
-        ├── comandos/             # 148 comandos #[tauri::command] con RBAC explícito (incl. comandos/escaner.rs)
+        ├── comandos/             # 149 comandos #[tauri::command] con RBAC explícito (incl. comandos/escaner.rs)
         ├── core/                 # Dinero exacto (i64/i128), fechas locales AR y validaciones SSOT
-        ├── db/                   # SQLite WAL, migraciones 001–017 (59 tablas), perfil_comercio y migrador legacy
-        ├── escaner/              # Servidor LAN opt-in (mod.rs, certificados.rs, servidor.rs, webapp_movil.rs)
+        ├── db/                   # SQLite WAL, migraciones 001–018 (59 tablas), perfil_comercio y migrador legacy
+        ├── escaner/              # Servidor LAN opt-in (mod.rs, certificados.rs, servidor.rs, servidor_http.rs, consultas.rs, webapp_movil.rs)
         ├── impresion/            # ESC/POS PC858, winspool.drv RAW Unicode, comprobante.rs y etiquetas.rs
         ├── logging.rs            # Registro de errores con scrubbing en `registro_errores` y archivo rotativo
         ├── reportes/             # P&L, ranking ABC, diagnóstico soporte (en_onedrive) y respaldos/restauración .sqlite.gz
@@ -120,9 +120,16 @@ flowchart LR
   14. `014_alertas_descartadas.sql` — Persistencia de alertas operativas descartadas/snooze por `(id, clave_entidad)`.
   15. `015_usuario_preferencias.sql` — Preferencias UI aisladas por usuario autenticado (máx. 64 KiB, deep-merge estricto).
   16. `016_snapshot_y_fks.sql` — `venta_items.componentes_snapshot_json` (receta de combos vendidos) y `ON DELETE RESTRICT` en `venta_item_lotes.{producto_id,lote_id}` y `cliente_movimientos.cliente_id`.
-17. `017_integridad_restricciones.sql` — `ON DELETE RESTRICT` en `proveedor_movimientos`, `movimientos_stock`, `historial_precios` y `producto_series`; FKs `medio_pago_codigo -> medios_pago(codigo)` con índice líder en `venta_pagos` y `devoluciones`; `CHECK`s de montos, cuotas, estados y `repone_stock` (**`59` tablas, `66/66` FKs indexadas, `0` sin índice líder**).
+17. `017_integridad_restricciones.sql` — `ON DELETE RESTRICT` en `proveedor_movimientos`, `movimientos_stock`, `historial_precios` y `producto_series`; FKs `medio_pago_codigo -> medios_pago(codigo)` con índice líder en `venta_pagos` y `devoluciones`; `CHECK`s de montos, cuotas, estados y `repone_stock`.
+18. `018_vinculos_items_series.sql` — `venta_items.serie_id`, `presupuesto_items.{variante_id,serie_id}`, `movimientos_stock.variante_id`, 4 índices líderes, `CHECK`s de `presupuestos.estado`/`cola_arca.estado` y tokenización de colores categóricos (**`59` tablas, `70/70` FKs indexadas, `0` sin índice líder**).
 
 *(Detalle exacto autogenerado en [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md); duplicaciones de configuración conocidas marcadas allí bajo estado SSOT.)*
+
+### SSOT de configuración duplicada (migración 018)
+
+- `perfil_comercio` es la **fuente de verdad** para `condicion_iva`, `ancho_ticket`, `copias_ticket`, `abrir_cajon_efectivo` y `redondeo_comercial_centavos`. Las copias históricas en `impresora_config` (`ancho_mm`, `abrir_cajon_en_efectivo`, `copias`) y `arca_config` (`condicion_iva`) se mantienen por compatibilidad de impresión/fiscal y deben escribirse en la misma operación de guardado; nunca son fuente para cálculos de venta.
+- `configuracion.redondeo_pesos` quedó como clave legada de solo lectura para migraciones/importación; el cálculo de ventas usa exclusivamente `perfil_comercio.redondeo_comercial_centavos`.
+- Las restricciones `CHECK` de dominio para `presupuestos.estado` (`abierto`/`cerrado`/`convertido`) y `cola_arca.estado` (`pendiente`/`en_proceso`/`emitido`/`error`/`anulado`) se aplican en la migración `018` reconstruyendo ambas tablas con verificación `PRAGMA foreign_key_check`.
 
 ---
 
@@ -131,8 +138,8 @@ flowchart LR
 - **100% opt-in y pure-Rust** (apagado por defecto al abrir Mostrador; apagado limpio con `tokio::sync::watch` al salir o vencer TTL).
 - **Crates de Fase 15**: `axum 0.8`, `hyper 1`, `hyper-util 0.1`, `tokio 1`, `tokio-rustls 0.26` (`ring`, `tls12`), `rustls-pki-types 1`, `rcgen 0.14`, `local-ip-address 0.6`, `rxing 0.9` (`qrcode`, `oned`, `datamatrix`).
 - **Doble vía**:
-  - **Vía A — HTTPS (`48731`)**: CA local ECDSA P-256 + certificado hoja con SAN de IPs privadas RFC1918 + `127.0.0.1` + `localhost` + `mostrador.local`. Sirve `/s` (cámara en vivo con `BarcodeDetector` + fallback automático a `/api/decodificar-imagen` para iOS Safari / Firefox), `/cert.crt` (Android) y `/mostrador-ca.mobileconfig` (iOS, XML escapado).
-  - **Vía B — HTTP fallback (`48732`)**: sirve `/f` con captura nativa `<input type="file" accept="image/*" capture="environment">` sin instalar certificados, decodificando QR/EAN-13/Code128/DataMatrix en Rust con `rxing` + `image::Limits`.
+  - **Vía A — HTTPS (`48731`)**: CA local ECDSA P-256 + certificado hoja con SAN de IPs privadas RFC1918 + `127.0.0.1` + `localhost` + `mostrador.local`. Sirve `/s` (cámara en vivo con `BarcodeDetector` + fallback automático de imagen en la misma vía), `/cert.crt` (Android) y `/mostrador-ca.mobileconfig` (iOS, XML escapado).
+  - **Vía B — HTTP (`48732`)**: solo bootstrap/redirección con huella SHA-256 visible; sin API autenticada ni descarga de CA sin token. La captura nativa `<input type="file" accept="image/*" capture="environment">` y la decodificación QR/EAN-13/Code128/DataMatrix con `rxing` + `image::Limits` corren bajo la vía HTTPS y el bootstrap explícito.
 - **4 modos operativos con RBAC mínimo**: `pos_venta` (emite evento Tauri `escaner-movil://lectura`), `consulta_precio` (solo nombre/SKU/precio/stock, cero costos ni PII), `conteo_rapido` (tabla `conteos_moviles` idempotente; aplicar stock exige `catalog.edit`) y `alta_catalogo` (código + foto WebP validada `<= 3 MB`).
 - **Integración con UI**: `src/lib/escaner_movil.ts` (12 comandos IPC) y `ModalEscanerMovil.tsx` (QR Vía A/B, dispositivos con código SAS 4 dígitos, borradores de conteo, guía de firewall `Private` y calibrador HID v2).
 
@@ -140,7 +147,7 @@ flowchart LR
 
 ## Integración ARCA y Cobros Digitales (Rust puro, cero OpenSSL C)
 
-- **Crates**: `reqwest 0.13` (`rustls-no-provider`, `blocking`, `json`), `rustls 0.23` (`ring`, `tls12`), `quick-xml 0.42`, `qrcode 0.15`, `cms 0.3.0-rc.2` *(pre-release a vigilar)*, `rsa 0.10`, `x509-cert 0.3`, `der 0.8`, `pkcs8 0.11`, `spki 0.8`, `const-oid 0.10`, `signature 3`, `sha2 0.11` (`sha2_11`).
+- **Crates**: `reqwest 0.13` (`rustls-no-provider`, `blocking`, `json`), `rustls 0.23` (`ring`, `tls12`), `quick-xml 0.42`, `qrcode 0.15`, `cms 0.3.0-rc.2` *(firmado encapsulado en `firmar_tra_cms_der`)*, `rsa 0.10`, `x509-cert 0.3`, `der 0.8`, `pkcs8 0.11`, `spki 0.8`, `const-oid 0.10`, `signature 3`, `sha2 0.11` (`sha2_11`).
 - **Secretos (`arca/secretos.rs`)**: cifrado **DPAPI `CurrentUser`** en Windows para `arca_privada.key`, `arca_ta_token_*`, `arca_ta_sign_*` y `mp_access_token`. En SQLite solo figura `'dpapi'`.
 - **Transporte inyectable (`arca/transporte.rs`)**: `TransporteReqwest` (solo `https://`, timeouts `15s`/`30s`) y `TransporteMock` en `#[cfg(test)]`.
 - **WSAA / WSFEv1 (`arca/wsaa.rs`, `arca/wsfe.rs`)**: firma CMS/PKCS#7 SHA-256 + RSA, cache TA, `FECompUltimoAutorizado`, `FEParamGetCondicionIvaReceptor`, `FECAESolicitar`, backoff (`1m/5m/15m/1h/6h`), QR fiscal v1 (`arca.gob.ar/fe/qr/`). Fase 16 corrige doble `OCTET STRING` DER (`BED-003`), agrega `FECompConsultar` idempotente (`BED-005`), NC con `AlicIva` real (`BED-006`/`BED-014`), cuadratura exacta `ImpTotal` (`BED-015`), rechazo explícito de condición IVA inválida (`BED-016`) y tope RG 5700/2025 `$10.000.000` (`BED-017`).
@@ -150,7 +157,7 @@ flowchart LR
 
 ## Frontend modular y code-splitting
 
-- **Descomposición (Fase 14)**: los 5 monolitos principales quedaron debajo de `490 LOC` (`PanelCatalogo`: `487`, `PanelCompras`: `480`, `PanelArcaCobros`: `462`, `PanelSeguridad`: `390`, `PanelConfiguracionComercio`: `345`), extrayendo `SeccionRespaldos` y `FormularioImpresora` a `src/componentes/compartidos/` y helpers de etiquetas humanas a `src/lib/etiquetas.ts`.
+- **Descomposición (Fase 14 + v0.9.0)**: los 5 monolitos principales quedaron debajo de `490 LOC` (`PanelCatalogo`: `487`, `PanelCompras`: `480`, `PanelArcaCobros`: `462`, `PanelSeguridad`: `390`, `PanelConfiguracionComercio`: `345`), y en `v0.9.0` se particionaron `PanelPos`, `DrawerProducto`, `App`, `ModalEscanerMovil`, `PanelVentas` y los módulos Rust/CSS extensos. **Ningún archivo de `src/` ni `src-tauri/src/` supera `1.000 LOC`.**
 - **Carga diferida y chunks**: `React.lazy` + `<Suspense fallback={<Skeleton />}>` para paneles secundarios y `manualChunks` (`vendor-react`, `vendor-ui`, `vendor-tauri`, `vendor`); `vite build` compila sin warnings `> 500 kB` (`index-*.js` ~`226 kB`, `vendor-react` ~`219 kB`).
 
 Referencia autogenerada: [docs/ESQUEMA_BD.md](docs/ESQUEMA_BD.md) y [docs/COMANDOS_IPC.md](docs/COMANDOS_IPC.md).

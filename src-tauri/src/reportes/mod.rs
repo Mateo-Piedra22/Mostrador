@@ -1,11 +1,13 @@
 //! Módulo de reportes financieros P&L, ranking ABC y respaldos comprimidos (Fase 4).
 
+pub mod cifrado_respaldo;
 pub mod operacion;
 pub mod pnl;
 pub mod respaldos;
 
 #[cfg(test)]
 mod tests {
+    use super::cifrado_respaldo::{cifrar_respaldo, descifrar_respaldo, es_respaldo_cifrado};
     use super::pnl::generar_reporte_pnl;
     use super::respaldos::{crear_respaldo_comprimido, listar_respaldos};
     use crate::db::BaseDatos;
@@ -106,6 +108,25 @@ mod tests {
         let lista = listar_respaldos(&dir)?;
         assert_eq!(lista.len(), 1);
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cifrado_respaldo_dpapi_local_y_passphrase_portable() -> TestRes {
+        let claro = b"respaldo sqlite de prueba".to_vec();
+        let local = cifrar_respaldo(&claro, None)?;
+        assert!(es_respaldo_cifrado(&local));
+        assert_ne!(local, claro);
+        assert_eq!(descifrar_respaldo(&local, None)?, claro);
+
+        let portable = cifrar_respaldo(&claro, Some("clave-segura-123"))?;
+        assert!(es_respaldo_cifrado(&portable));
+        assert!(descifrar_respaldo(&portable, None).is_err());
+        assert!(descifrar_respaldo(&portable, Some("otra-clave")).is_err());
+        assert_eq!(
+            descifrar_respaldo(&portable, Some("clave-segura-123"))?,
+            claro
+        );
         Ok(())
     }
 }

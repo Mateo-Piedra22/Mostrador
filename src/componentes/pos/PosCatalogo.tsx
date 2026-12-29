@@ -3,7 +3,8 @@
  * grilla de tarjetas uniformes y barra horizontal de tickets `En espera` con borrado accesible.
  */
 
-import type { FormEvent, RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ShoppingCart, Trash2 } from "lucide-react";
 import { MiniaturaProducto } from "../catalogo/SelectorImagenProducto";
 import { AvisoEnLinea } from "../ui/AvisoEnLinea";
@@ -103,6 +104,38 @@ export function PosCatalogo({
   onSolicitarBorrarEspera,
 }: PosCatalogoProps) {
   const hayTopeCatalogo = totalCatalogoCargado >= LIMITE_CATALOGO_POS;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [columnas, setColumnas] = useState(3);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const calcular = () => {
+      const ancho = el.clientWidth > 0 ? el.clientWidth : 640;
+      setColumnas(Math.max(1, Math.min(6, Math.floor((ancho + 8) / 184))));
+    };
+    calcular();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(calcular);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const filas = useMemo(() => {
+    const salida: ProductoPos[][] = [];
+    for (let i = 0; i < productosVisibles.length; i += columnas) {
+      salida.push(productosVisibles.slice(i, i + columnas));
+    }
+    return salida;
+  }, [productosVisibles, columnas]);
+
+  const virtualizer = useVirtualizer({
+    count: filas.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 112,
+    overscan: 3,
+    getItemKey: (idx) => filas[idx]?.[0]?.id ?? idx,
+  });
 
   return (
     <section className="pos-izq" aria-label="Catálogo de productos">
@@ -193,7 +226,7 @@ export function PosCatalogo({
         )}
       </FiltrosColapsables>
 
-      <div className="pos-productos-scroll">
+      <div className="pos-productos-scroll" ref={scrollRef}>
         {hayTopeCatalogo && (
           <AvisoEnLinea tono="info" className="pos-tope-catalogo-aviso">
             Mostrando los primeros {LIMITE_CATALOGO_POS} productos. Buscá por nombre, SKU o código
@@ -215,77 +248,116 @@ export function PosCatalogo({
             }
           />
         ) : (
-          <div className="pos-productos-grid">
-            {productosVisibles.map((p) => {
-              const restante = stockRestanteDe(p, lineas);
-              const sinStockInicial =
-                !p.permitir_stock_negativo &&
-                p.controla_stock &&
-                !p.es_combo &&
-                p.stock_milli <= 0;
-              const agotadoEnTicket = !sinStockInicial && restante !== null && restante <= 0;
-              const bloqueado = sinStockInicial || agotadoEnTicket;
-              const umbralBajo = p.stock_min_milli ?? 0;
-              const stockBajo =
-                !sinStockInicial &&
-                !agotadoEnTicket &&
-                p.controla_stock &&
-                !p.es_combo &&
-                umbralBajo > 0 &&
-                (restante ?? p.stock_milli) <= umbralBajo;
-              const enTicket = cantidadEnTicketPorId.get(p.id) ?? 0;
+          (() => {
+            const vItems = virtualizer.getVirtualItems();
+            const visibles =
+              vItems.length > 0
+                ? vItems
+                : filas.slice(0, 8).map((_f, index) => ({
+                    index,
+                    start: index * 112,
+                    size: 112,
+                    key: filas[index]?.[0]?.id ?? index,
+                  }));
+            const totalSize = vItems.length > 0 ? virtualizer.getTotalSize() : filas.length * 112;
+            return (
+              <div
+                className="pos-virtual-lienzo"
+                style={{ height: `${totalSize}px` }}
+              >
+                {visibles.map((vr) => {
+                  const fila = filas[vr.index];
+                  if (!fila) return null;
+                  return (
+                    <div
+                      key={String(vr.key)}
+                      data-index={vr.index}
+                      className="pos-virtual-fila"
+                      style={{
+                        height: `${vr.size}px`,
+                        transform: `translateY(${vr.start}px)`,
+                      }}
+                    >
+                      <div className="pos-productos-grid" data-columnas={columnas}>
+                        {fila.map((p) => {
+                          const restante = stockRestanteDe(p, lineas);
+                          const sinStockInicial =
+                            !p.permitir_stock_negativo &&
+                            p.controla_stock &&
+                            !p.es_combo &&
+                            p.stock_milli <= 0;
+                          const agotadoEnTicket =
+                            !sinStockInicial && restante !== null && restante <= 0;
+                          const bloqueado = sinStockInicial || agotadoEnTicket;
+                          const umbralBajo = p.stock_min_milli ?? 0;
+                          const stockBajo =
+                            !sinStockInicial &&
+                            !agotadoEnTicket &&
+                            p.controla_stock &&
+                            !p.es_combo &&
+                            umbralBajo > 0 &&
+                            (restante ?? p.stock_milli) <= umbralBajo;
+                          const enTicket = cantidadEnTicketPorId.get(p.id) ?? 0;
 
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="pos-prod-card"
-                  disabled={bloqueado}
-                  aria-disabled={bloqueado}
-                  title={
-                    sinStockInicial
-                      ? `${p.nombre}: sin stock disponible.`
-                      : agotadoEnTicket
-                        ? `${p.nombre}: ya agregaste todo el stock disponible (${formatearMilesimasEs(p.stock_milli)} ${p.unidad}).`
-                        : p.nombre
-                  }
-                  onClick={() => onAgregarProducto(p)}
-                >
-                  <MiniaturaProducto
-                    src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
-                    alt={p.imagen_alt || p.nombre}
-                    nombre={p.nombre}
-                    tamano={36}
-                  />
-                  <div className="pos-prod-body">
-                    <div className="pos-prod-nombre" dir="auto" title={p.nombre}>
-                      {p.nombre}
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              className="pos-prod-card"
+                              disabled={bloqueado}
+                              aria-disabled={bloqueado}
+                              title={
+                                sinStockInicial
+                                  ? `${p.nombre}: sin stock disponible.`
+                                  : agotadoEnTicket
+                                    ? `${p.nombre}: ya agregaste todo el stock disponible (${formatearMilesimasEs(p.stock_milli)} ${p.unidad}).`
+                                    : p.nombre
+                              }
+                              onClick={() => onAgregarProducto(p)}
+                            >
+                              <MiniaturaProducto
+                                src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
+                                alt={p.imagen_alt || p.nombre}
+                                nombre={p.nombre}
+                                tamano={36}
+                              />
+                              <div className="pos-prod-body">
+                                <div className="pos-prod-nombre" dir="auto" title={p.nombre}>
+                                  {p.nombre}
+                                </div>
+                                <div className="pos-prod-meta mono" title={p.sku}>
+                                  {truncarMedio(p.sku, 10)}
+                                  {p.controla_stock && !p.es_combo && !sinStockInicial
+                                    ? ` · ${formatearMilesimasEs(Math.max(0, restante ?? p.stock_milli))} ${p.unidad}`
+                                    : ""}
+                                </div>
+                                <div className="pos-prod-pie">
+                                  <strong className="mono pos-prod-precio">
+                                    {formatearCentavosEs(
+                                      aplicarListaPrecio(p.precio_centavos, listaActiva),
+                                    )}
+                                  </strong>
+                                  {sinStockInicial ? (
+                                    <span className="pos-stk-pill err">Sin stock</span>
+                                  ) : agotadoEnTicket ? (
+                                    <span className="pos-stk-pill warn">
+                                      Tope {formatearMilesimasEs(enTicket)}
+                                    </span>
+                                  ) : stockBajo ? (
+                                    <span className="pos-stk-pill warn">Bajo</span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="pos-prod-meta mono" title={p.sku}>
-                      {truncarMedio(p.sku, 10)}
-                      {p.controla_stock && !p.es_combo && !sinStockInicial
-                        ? ` · ${formatearMilesimasEs(Math.max(0, restante ?? p.stock_milli))} ${p.unidad}`
-                        : ""}
-                    </div>
-                    <div className="pos-prod-pie">
-                      <strong className="mono pos-prod-precio">
-                        {formatearCentavosEs(aplicarListaPrecio(p.precio_centavos, listaActiva))}
-                      </strong>
-                      {sinStockInicial ? (
-                        <span className="pos-stk-pill err">Sin stock</span>
-                      ) : agotadoEnTicket ? (
-                        <span className="pos-stk-pill warn">
-                          Tope {formatearMilesimasEs(enTicket)}
-                        </span>
-                      ) : stockBajo ? (
-                        <span className="pos-stk-pill warn">Bajo</span>
-                      ) : null}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                  );
+                })}
+              </div>
+            );
+          })()
         )}
       </div>
 

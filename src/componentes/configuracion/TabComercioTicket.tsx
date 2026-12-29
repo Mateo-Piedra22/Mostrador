@@ -17,6 +17,7 @@ import {
 } from "../../lib/constantes";
 import { useSesion } from "../../lib/ContextoSesion";
 import {
+  calcularIvaIncluido,
   formatearEnteroEs,
   hoyArgentinaYmd,
   parsearEnteroNoNegativo,
@@ -93,6 +94,17 @@ export function TabComercioTicket({
   const { sesion } = useSesion();
   const temaActual = tema ?? form.tema;
   const condicionIvaPreview = etiquetaCondicionIvaLarga(form.condicion_iva) ?? form.condicion_iva;
+  const subtotalDemo = 1_320_000;
+  const totalDemo = 1_254_000;
+  const ivaLineaDemo = (totalLinea: number, bps: number): number => {
+    const base = Number(
+      (2n * BigInt(totalDemo) * BigInt(totalLinea) + BigInt(subtotalDemo)) /
+        (2n * BigInt(subtotalDemo)),
+    );
+    return calcularIvaIncluido(base, bps);
+  };
+  const ivaContenidoDemo =
+    ivaLineaDemo(900_000, 2100) + ivaLineaDemo(420_000, 1050);
   const comprobanteDemo: DatosComprobante = {
     id: 1042,
     modo: "venta",
@@ -100,6 +112,7 @@ export function TabComercioTicket({
     vendedor: sesion?.usuario_nombre || "Operador",
     emisor: {
       nombre_comercial: form.nombre_comercio || "Mi Comercio",
+      encabezado_ticket: form.encabezado_ticket,
       razon_social: form.razon_social,
       cuit: form.cuit,
       condicion_iva: condicionIvaPreview,
@@ -137,8 +150,9 @@ export function TabComercioTicket({
     descuento_bps: 0,
     descuento_centavos: 0,
     ajuste_pago_centavos: -66000,
-    total_centavos: 1254000,
-    iva_contenido_centavos: 196115,
+    total_centavos: totalDemo,
+    iva_contenido_centavos: ivaContenidoDemo,
+    mostrar_transparencia_fiscal: true,
     desglose_iva: [],
     pagos: [{ medio_nombre: "Efectivo", monto_centavos: 1500000 }],
     vuelto_centavos: 246000,
@@ -282,7 +296,7 @@ export function TabComercioTicket({
               >
                 <option value="ninguna">Cobalto predeterminada</option>
                 <option value="lino">Lino</option>
-                <option value="argenpos">ArgenPOS</option>
+                <option value="argenpos">ArgenPOS Esmeralda</option>
               </select>
             </div>
             <div className="campo">
@@ -366,6 +380,16 @@ export function TabComercioTicket({
             </div>
           </div>
 
+          <div className="campo">
+            <label htmlFor="cfg-encabezado">Encabezado del ticket</label>
+            <input
+              id="cfg-encabezado"
+              type="text"
+              value={form.encabezado_ticket}
+              disabled={!puedeConfig}
+              onChange={(e) => setForm((p) => ({ ...p, encabezado_ticket: e.target.value }))}
+            />
+          </div>
           <div className="form-grid-2">
             <div className="campo">
               <label htmlFor="cfg-pie">Pie de ticket</label>

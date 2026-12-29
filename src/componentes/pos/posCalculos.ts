@@ -9,8 +9,9 @@ import {
   calcularIvaIncluido,
   calcularTotalLinea,
   parsearCentavosEs,
+  redondearComercial,
 } from "../../lib/dinero";
-import type { ListaPrecio } from "../../lib/catalogo";
+import type { ListaPrecio, Promocion } from "../../lib/catalogo";
 import type {
   DenominacionEfectivo,
   EstadoCarrito,
@@ -102,6 +103,72 @@ export function aplicarListaPrecio(precioBase: number, lista: ListaPrecio | null
   return Math.max(0, precioBase + aplicarBpsHalfUp(precioBase, lista.ajuste_bps));
 }
 
+/** Aplica la promoción vigente más favorable al producto (paridad con `ventas.rs`, incluye N×M y combo). */
+export function aplicarPromocionesPos(
+  precioBaseCentavos: number,
+  productoId: number,
+  cantidadMilli: number,
+  promos: Promocion[],
+  hoyYmd: string,
+): number {
+  let mejor = precioBaseCentavos;
+  for (const promo of promos) {
+    if (!promo.activa) continue;
+    if (promo.desde.trim() && promo.desde > hoyYmd) continue;
+    if (promo.hasta.trim() && promo.hasta < hoyYmd) continue;
+    let reglas: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(promo.reglas_json) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      reglas = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const pid = reglas["producto_id"];
+    if (typeof pid !== "number" || Math.trunc(pid) !== productoId) continue;
+    let candidato = precioBaseCentavos;
+    if (promo.tipo === "precio_fijo" || promo.tipo === "combo") {
+      const pf = reglas["precio_centavos"];
+      if (typeof pf === "number" && Number.isFinite(pf) && pf >= 0) {
+        candidato = Math.trunc(pf);
+      } else {
+        continue;
+      }
+    } else if (promo.tipo === "descuento_pct") {
+      const bps = reglas["bps"];
+      if (typeof bps !== "number" || !Number.isFinite(bps)) continue;
+      const bpsSeguro = Math.min(10_000, Math.max(0, Math.trunc(bps)));
+      candidato = Math.max(0, precioBaseCentavos - aplicarBpsHalfUp(precioBaseCentavos, bpsSeguro));
+    } else if (promo.tipo === "nxm") {
+      const lleva = reglas["lleva"];
+      const paga = reglas["paga"];
+      if (
+        typeof lleva !== "number" ||
+        typeof paga !== "number" ||
+        !Number.isInteger(lleva) ||
+        !Number.isInteger(paga) ||
+        lleva < 2 ||
+        paga < 1 ||
+        paga >= lleva ||
+        cantidadMilli < lleva * 1000
+      ) {
+        continue;
+      }
+      const bpsDescuento = Math.floor(
+        (10_000 * (lleva - paga) + Math.floor(lleva / 2)) / lleva,
+      );
+      candidato = Math.max(
+        0,
+        precioBaseCentavos - aplicarBpsHalfUp(precioBaseCentavos, Math.min(10_000, bpsDescuento)),
+      );
+    } else {
+      continue;
+    }
+    if (candidato < mejor) mejor = candidato;
+  }
+  return mejor;
+}
+
 export function leerPosLocal(clave: string): string | null {
   try {
     return window.localStorage.getItem(clave);
@@ -175,11 +242,13 @@ export function calcularCobroPos({
   descuentoBps,
   tramos,
   medios,
+  redondeoPesos = 0,
 }: {
   lineas: LineaCarrito[];
   descuentoBps: number;
   tramos: TramoPagoUi[];
   medios: MedioPago[];
+  redondeoPesos?: number | undefined;
 }): CalculoCobroPos {
   const mapaMedios = new Map<string, MedioPago>();
   for (const m of medios) mapaMedios.set(m.codigo, m);
@@ -206,7 +275,10 @@ export function calcularCobroPos({
     const medio = t0 ? mapaMedios.get(t0.codigo) : undefined;
     const ajusteBps = medio?.ajuste_bps ?? 0;
     ajustePagoCentavos = ajusteBps === 0 ? 0 : aplicarBpsHalfUp(baseNeta, ajusteBps);
-    const totalSimple = Math.max(0, baseNeta + ajustePagoCentavos);
+    const totalSimple = redondearComercial(
+      Math.max(0, baseNeta + ajustePagoCentavos),
+      redondeoPesos,
+    );
     sumaPagos = totalSimple;
     sumaBaseNeta = baseNeta;
     if (medio?.impacta_caja_fisica) {
@@ -281,9 +353,12 @@ export function calcularCobroPos({
 
   const totalNeto = esSimple
     ? sumaPagos
-    : !pagoMixtoDescuadrado && sumaPagos > 0
-      ? sumaPagos
-      : Math.max(0, baseNeta + ajustePagoCentavos);
+    : redondearComercial(
+        !pagoMixtoDescuadrado && sumaPagos > 0
+          ? sumaPagos
+          : Math.max(0, baseNeta + ajustePagoCentavos),
+        redondeoPesos,
+      );
 
   // Calcula el monto exacto necesario en el último tramo considerando su `ajuste_bps`.
   let faltanteParaUltimoTramo = 0;

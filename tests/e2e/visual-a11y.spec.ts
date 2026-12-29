@@ -111,10 +111,8 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
           hallazgos.push(`[OVERFLOW ${vista.nombre} (${tema})] ${overflow11}px`);
         }
 
-        // En Configuración solo se omite la revisión si el usuario abrió la sección Avanzado.
-        if (vista.nombre !== "configuracion") {
-          await verificarSinCopyTecnico(page, `${vista.nombre} (${tema})`, hallazgos);
-        }
+        // La pestaña Avanzado es la única que puede mostrar jerga técnica; no se abre en este recorrido.
+        await verificarSinCopyTecnico(page, `${vista.nombre} (${tema})`, hallazgos);
 
         await recolectarAxe(page, `${vista.nombre} (${tema})`, hallazgos);
 
@@ -153,8 +151,9 @@ test.describe("Recorrido visual, responsive, copy humano y WCAG 2.2 AA+ (demo)",
 
       const btnCobrar = page.getByRole("button", { name: /Confirmar venta|Cobrar/i }).first();
       await expect(btnCobrar).toBeVisible();
-      // Verifica exactitud del descuento -5% sobre $4.500,00 -> -$225,00 = $4.275,00
-      await expect(page.getByText("$4.275,00").first()).toBeVisible();
+      // Verifica exactitud del descuento -5% sobre $4.500,00 -> -$225,00 = $4.275,00,
+      // con redondeo comercial por defecto de $10 (half-up) -> $4.280,00.
+      await expect(page.getByText("$4.280,00").first()).toBeVisible();
       const box = await btnCobrar.boundingBox();
       expect(box, `BoundingBox de Cobrar ausente en ${vp.tag}`).not.toBeNull();
       if (box) {

@@ -8,23 +8,58 @@ import {
   guardarTokenMercadopago,
 } from "./arca";
 import {
+  ajustarStock,
   eliminarImagenProducto,
   eliminarImagenVariante,
   guardarImagenProducto,
   guardarImagenVariante,
+  guardarProducto,
+  guardarProveedor,
   importarProductosCsv,
+  listarCompras,
+  listarProductosCatalogo,
+  listarProveedores,
   listarSeriesProducto,
+  obtenerProductoDetalle,
   obtenerUltimoCostoProducto,
   previsualizarImportacionCsv,
   previsualizarProximoSku,
 } from "./catalogo";
+import { invocarGuardarPreferenciasUi, guardarPerfilComercio, PERFIL_PREVIEW_DEFAULT } from "./perfil";
 import {
+  crearRespaldoComprimido,
+  listarRespaldos,
   obtenerComprobanteVenta,
   imprimirReporteZ,
   imprimirVentaTicket,
   restaurarRespaldo,
 } from "./reportes_impresion";
-import { confirmarVenta, limpiarIdempotenciaVenta } from "./transacciones";
+import {
+  actualizarConfigSeguridad,
+  guardarUsuario,
+  listarAuditoria,
+  listarRoles,
+  listarUsuarios,
+  obtenerConfigSeguridad,
+  obtenerSesionActual,
+} from "./seguridad";
+import {
+  abrirTurno,
+  anonimizarCliente,
+  anularVenta,
+  confirmarVenta,
+  descartarCarritoEspera,
+  limpiarIdempotenciaVenta,
+  listarClientes,
+  listarDevoluciones,
+  listarPresupuestos,
+  listarProductosPos,
+  listarTurnos,
+  listarVentas,
+  obtenerCarritoYEsperas,
+  obtenerLibroCliente,
+  prepararConversionPresupuesto,
+} from "./transacciones";
 import {
   SESION_ADMIN_MOCK,
   instalarMockTauri,
@@ -157,7 +192,7 @@ const CASOS: CasoContrato[] = [
   },
   {
     comando: "restaurar_respaldo",
-    clavesEsperadas: ["token", "nombreArchivo"],
+    clavesEsperadas: ["token", "nombreArchivo", "passphrase"],
     invocar: () => restaurarRespaldo("mostrador_20261228.sqlite.gz"),
   },
   {
@@ -175,6 +210,219 @@ const CASOS: CasoContrato[] = [
     clavesEsperadas: ["token", "turnoId"],
     invocar: () => imprimirReporteZ(9),
   },
+  {
+    comando: "listar_productos_pos",
+    clavesEsperadas: ["token", "busqueda", "limite", "categoriaId", "ocultarSinStock"],
+    invocar: () => listarProductosPos("yerba", 120, 2, true),
+  },
+  {
+    comando: "obtener_carrito_y_esperas",
+    clavesEsperadas: ["token", "claveSesion"],
+    invocar: () => obtenerCarritoYEsperas("caja-1"),
+  },
+  {
+    comando: "descartar_carrito_espera",
+    clavesEsperadas: ["token", "claveSesion", "esperaId"],
+    invocar: () => descartarCarritoEspera(4, "caja-1"),
+  },
+  {
+    comando: "listar_ventas",
+    clavesEsperadas: ["token", "filtro"],
+    invocar: () => listarVentas({ estado: "todas" }),
+  },
+  {
+    comando: "anular_venta",
+    clavesEsperadas: ["token", "ventaId", "motivo"],
+    invocar: () => anularVenta(7, "Error de carga"),
+  },
+  {
+    comando: "listar_devoluciones",
+    clavesEsperadas: ["token", "limite"],
+    invocar: () => listarDevoluciones(50),
+  },
+  {
+    comando: "abrir_turno",
+    clavesEsperadas: ["token", "entrada"],
+    invocar: () => abrirTurno(100000, "Turno mañana"),
+  },
+  {
+    comando: "listar_turnos",
+    clavesEsperadas: ["token", "limite"],
+    invocar: () => listarTurnos(),
+  },
+  {
+    comando: "listar_clientes",
+    clavesEsperadas: ["token", "busqueda", "soloConDeuda"],
+    invocar: () => listarClientes("ana", true),
+  },
+  {
+    comando: "obtener_libro_cliente",
+    clavesEsperadas: ["token", "clienteId"],
+    invocar: () => obtenerLibroCliente(5),
+  },
+  {
+    comando: "anonimizar_cliente",
+    clavesEsperadas: ["token", "clienteId", "motivo"],
+    invocar: () => anonimizarCliente(5, "Solicitud Ley 25.326"),
+  },
+  {
+    comando: "listar_presupuestos",
+    clavesEsperadas: ["token", "estado", "limite"],
+    invocar: () => listarPresupuestos("abierto", 100),
+  },
+  {
+    comando: "preparar_conversion_presupuesto",
+    clavesEsperadas: ["token", "presupuestoId", "refrescarPrecios", "forzarVencido"],
+    invocar: () => prepararConversionPresupuesto(3, true, false),
+  },
+  {
+    comando: "listar_productos_catalogo",
+    clavesEsperadas: [
+      "token",
+      "busqueda",
+      "categoriaId",
+      "soloActivos",
+      "soloBajoStock",
+      "limite",
+      "offset",
+    ],
+    invocar: () => listarProductosCatalogo("yerba", null, true, false, 250, 0),
+  },
+  {
+    comando: "obtener_producto_detalle",
+    clavesEsperadas: ["token", "id"],
+    invocar: () => obtenerProductoDetalle(10),
+  },
+  {
+    comando: "guardar_producto",
+    clavesEsperadas: ["token", "entrada"],
+    invocar: () =>
+      guardarProducto({
+        id: null,
+        sku: "TMP-1",
+        nombre: "Producto temporal",
+        variante: "",
+        marca: "",
+        ubicacion: "",
+        categoria_id: null,
+        proveedor_id: null,
+        unidad_id: null,
+        alicuota_iva_id: null,
+        costo_centavos: 1000,
+        precio_centavos: 2000,
+        stock_milli: 0,
+        stock_min_milli: 0,
+        stock_obj_milli: 0,
+        controla_stock: true,
+        es_pesable: false,
+        es_combo: false,
+        favorito: false,
+        activo: true,
+        codigos: [],
+        variantes: [],
+        lotes: [],
+        combo_componentes: [],
+      }),
+  },
+  {
+    comando: "ajustar_stock",
+    clavesEsperadas: ["token", "productoId", "deltaMilli", "motivo"],
+    invocar: () => ajustarStock(10, 1000, "Recuento"),
+  },
+  {
+    comando: "listar_compras",
+    clavesEsperadas: ["token", "limite"],
+    invocar: () => listarCompras(50),
+  },
+  {
+    comando: "guardar_proveedor",
+    clavesEsperadas: ["token", "entrada"],
+    invocar: () =>
+      guardarProveedor({
+        id: 0,
+        nombre: "Proveedor Test",
+        cuit: "",
+        telefono: "",
+        email: "",
+        direccion: "",
+        nota: "",
+        activo: true,
+        saldo_centavos: 0,
+      }),
+  },
+  {
+    comando: "listar_proveedores",
+    clavesEsperadas: ["token"],
+    invocar: () => listarProveedores(),
+  },
+  {
+    comando: "obtener_sesion_actual",
+    clavesEsperadas: ["token"],
+    invocar: () => obtenerSesionActual(),
+  },
+  {
+    comando: "obtener_config_seguridad",
+    clavesEsperadas: ["token"],
+    invocar: () => obtenerConfigSeguridad(),
+  },
+  {
+    comando: "actualizar_config_seguridad",
+    clavesEsperadas: ["token", "config"],
+    invocar: () =>
+      actualizarConfigSeguridad({
+        seguridad_activa: true,
+        sesion_ttl_min: 480,
+        max_intentos_login: 5,
+        bloqueo_login_min: 5,
+      }),
+  },
+  {
+    comando: "listar_roles",
+    clavesEsperadas: ["token"],
+    invocar: () => listarRoles(),
+  },
+  {
+    comando: "listar_usuarios",
+    clavesEsperadas: ["token"],
+    invocar: () => listarUsuarios(),
+  },
+  {
+    comando: "guardar_usuario",
+    clavesEsperadas: ["token", "entrada"],
+    invocar: () =>
+      guardarUsuario({
+        id: 0,
+        nombre: "Cajero Test",
+        rol_id: 2,
+        pin: "4826",
+        activo: true,
+      }),
+  },
+  {
+    comando: "listar_auditoria",
+    clavesEsperadas: ["token", "filtro"],
+    invocar: () => listarAuditoria({ limite: 50 }),
+  },
+  {
+    comando: "guardar_perfil_comercio",
+    clavesEsperadas: ["token", "perfil"],
+    invocar: () => guardarPerfilComercio(PERFIL_PREVIEW_DEFAULT),
+  },
+  {
+    comando: "guardar_preferencias_ui",
+    clavesEsperadas: ["token", "tema", "paleta", "preferencias"],
+    invocar: () => invocarGuardarPreferenciasUi({ tema: "sistema", paleta: "argenpos" }),
+  },
+  {
+    comando: "crear_respaldo_comprimido",
+    clavesEsperadas: ["token", "passphrase"],
+    invocar: () => crearRespaldoComprimido("clave-portable"),
+  },
+  {
+    comando: "listar_respaldos",
+    clavesEsperadas: ["token"],
+    invocar: () => listarRespaldos(),
+  },
 ];
 
 let ctrl: ControlMockTauri;
@@ -191,9 +439,13 @@ afterEach(() => {
 });
 
 describe("lib/ipc.contrato (claves top-level camelCase para tauri-macros 2.8.1)", () => {
-  it("registra los 19 comandos corregidos en la tabla de contrato", () => {
+  it("cubre ampliamente el contrato IPC incluyendo los 19 comandos reparados", () => {
     expect(COMANDOS_REPARADOS).toHaveLength(19);
-    expect(new Set(CASOS.map((c) => c.comando))).toEqual(new Set(COMANDOS_REPARADOS));
+    const cubiertos = new Set(CASOS.map((c) => c.comando));
+    for (const comando of COMANDOS_REPARADOS) {
+      expect(cubiertos.has(comando)).toBe(true);
+    }
+    expect(cubiertos.size).toBeGreaterThanOrEqual(50);
   });
 
   it.each(CASOS)("$comando envía exactamente las claves camelCase esperadas por Rust", async (caso) => {

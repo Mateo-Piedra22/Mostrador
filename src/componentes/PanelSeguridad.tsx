@@ -8,6 +8,7 @@ import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { PageHeader } from "./ui/PageHeader";
 import { SeccionCard } from "./ui/SeccionCard";
+import { Skeleton } from "./ui/Skeleton";
 import { obtenerIdPanelTab, obtenerIdTab, TabPanel, Tabs } from "./ui/Tabs";
 import { parsearEnteroNoNegativo } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
@@ -42,6 +43,8 @@ export function PanelSeguridad({
   const sinEncabezado = embebido || ocultarEncabezado;
   const tabsId = useId();
   const [tab, setTab] = useState<TabSeguridad>("politicas");
+  const [cargando, setCargando] = useState(true);
+  const [limiteAuditoria, setLimiteAuditoria] = useState(50);
   const [config, setConfig] = useState<ConfigSeguridad>({
     seguridad_activa: false,
     sesion_ttl_min: 480,
@@ -100,7 +103,7 @@ export function PanelSeguridad({
       listarCatalogoPermisos(),
       listarRoles(),
       listarUsuarios(),
-      listarAuditoria({ limite: 50 }),
+      listarAuditoria({ limite: limiteAuditoria }),
     ]);
 
     if (cfgRes.status === "fulfilled") setConfig(cfgRes.value);
@@ -144,7 +147,8 @@ export function PanelSeguridad({
           : `No se pudieron cargar: ${nombres}.`,
       });
     }
-  }, [seleccionarRolDirecto]);
+    setCargando(false);
+  }, [seleccionarRolDirecto, limiteAuditoria]);
 
   useEffect(() => {
     void cargarTodo();
@@ -254,7 +258,7 @@ export function PanelSeguridad({
       const filas = await listarAuditoria({
         accion: filtroAccion.trim() || undefined,
         usuario: filtroUsuario.trim() || undefined,
-        limite: 100,
+        limite: limiteAuditoria,
       });
       setAuditoria(filas);
     } catch (err) {
@@ -273,7 +277,7 @@ export function PanelSeguridad({
     setFiltroUsuario("");
     setFiltrandoAuditoria(true);
     try {
-      const filas = await listarAuditoria({ limite: 50 });
+      const filas = await listarAuditoria({ limite: limiteAuditoria });
       setAuditoria(filas);
     } catch (err) {
       setAviso({
@@ -298,6 +302,12 @@ export function PanelSeguridad({
         <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
           {aviso.texto}
         </AvisoEnLinea>
+      )}
+
+      {cargando && (
+        <div className="card">
+          <Skeleton filas={4} />
+        </div>
       )}
 
       <Tabs<TabSeguridad>
@@ -334,6 +344,12 @@ export function PanelSeguridad({
         labelledBy={obtenerIdTab(tabsId, "politicas")}
         oculto={tab !== "politicas"}
       >
+        {!config.seguridad_activa && (
+          <AvisoEnLinea tono="warn" titulo="Acceso sin PIN activo">
+            Mientras la seguridad esté desactivada, cualquier persona puede operar sin usuario ni
+            PIN. Cargá un PIN de Administrador en la pestaña Usuarios y activá esta política.
+          </AvisoEnLinea>
+        )}
         <SeccionCard titulo="Políticas de acceso">
           <form onSubmit={(e) => void manejarGuardarPoliticas(e)} className="form-stack">
             <label className="modulo-check">
@@ -471,6 +487,18 @@ export function PanelSeguridad({
           onFiltrar={(e) => void manejarFiltrarAuditoria(e)}
           onLimpiar={() => void manejarLimpiarAuditoria()}
         />
+        {auditoria.length >= limiteAuditoria && (
+          <AvisoEnLinea tono="info">
+            Mostrando las últimas {auditoria.length} entradas de auditoría.{" "}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setLimiteAuditoria((l) => l + 50)}
+            >
+              Cargar más auditoría
+            </button>
+          </AvisoEnLinea>
+        )}
       </TabPanel>
 
       <ModalSupervisor

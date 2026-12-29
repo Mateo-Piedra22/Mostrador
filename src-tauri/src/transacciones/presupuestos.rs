@@ -42,6 +42,12 @@ pub struct PresupuestoResumen {
 pub struct PresupuestoItem {
     /// ID de producto (si corresponde).
     pub producto_id: Option<i64>,
+    /// ID de variante seleccionada (A4).
+    #[serde(default)]
+    pub variante_id: Option<i64>,
+    /// ID de serie seleccionada (A4).
+    #[serde(default)]
+    pub serie_id: Option<i64>,
     /// SKU.
     pub sku: String,
     /// Nombre.
@@ -178,16 +184,19 @@ pub fn buscar_presupuestos(
 pub fn listar_presupuestos(
     conn: &Connection,
     estado: Option<&str>,
+    limite: Option<i64>,
 ) -> Result<Vec<PresupuestoResumen>, ErrorMostrador> {
     let hoy = hoy_ar_naive();
     let est_filtro = estado.map(str::trim).unwrap_or("");
+    let limite_sql = limite.unwrap_or(200).clamp(1, 500);
     let mut stmt = conn.prepare(
         "SELECT id, fecha, valido_dias, vendedor_nombre, cliente_nombre, total_centavos,
                 estado, venta_id_convertida, nota
          FROM presupuestos
-         ORDER BY id DESC",
+         ORDER BY id DESC
+         LIMIT ?1",
     )?;
-    let filas = stmt.query_map([], |r| {
+    let filas = stmt.query_map([limite_sql], |r| {
         let fecha: String = r.get(1)?;
         let valido_dias: i64 = r.get(2)?;
         let estado_db: String = r.get(6)?;
@@ -314,8 +323,8 @@ pub fn obtener_presupuesto(
         };
 
     let mut stmt_it = conn.prepare(
-        "SELECT pi.producto_id, pi.sku, pi.nombre, pi.variante, pi.unidad, pi.cantidad_milli,
-                pi.precio_unit_centavos, pi.costo_unit_centavos,
+        "SELECT pi.producto_id, pi.variante_id, pi.serie_id, pi.sku, pi.nombre, pi.variante,
+                pi.unidad, pi.cantidad_milli, pi.precio_unit_centavos, pi.costo_unit_centavos,
                 COALESCE(a.tasa_bps, 2100), pi.total_linea_centavos
          FROM presupuesto_items pi
          LEFT JOIN productos p ON p.id = pi.producto_id
@@ -326,15 +335,17 @@ pub fn obtener_presupuesto(
     let filas_it = stmt_it.query_map([id], |r| {
         Ok(PresupuestoItem {
             producto_id: r.get(0)?,
-            sku: r.get(1)?,
-            nombre: r.get(2)?,
-            variante: r.get(3)?,
-            unidad: r.get(4)?,
-            cantidad_milli: r.get(5)?,
-            precio_unit_centavos: r.get(6)?,
-            costo_unit_centavos: if ver_costos { Some(r.get(7)?) } else { None },
-            alicuota_iva_bps: u32::try_from(r.get::<_, i64>(8)?).unwrap_or(2100),
-            total_linea_centavos: r.get(9)?,
+            variante_id: r.get(1)?,
+            serie_id: r.get(2)?,
+            sku: r.get(3)?,
+            nombre: r.get(4)?,
+            variante: r.get(5)?,
+            unidad: r.get(6)?,
+            cantidad_milli: r.get(7)?,
+            precio_unit_centavos: r.get(8)?,
+            costo_unit_centavos: if ver_costos { Some(r.get(9)?) } else { None },
+            alicuota_iva_bps: u32::try_from(r.get::<_, i64>(10)?).unwrap_or(2100),
+            total_linea_centavos: r.get(11)?,
         })
     })?;
     let mut items = Vec::new();
@@ -475,6 +486,39 @@ pub fn guardar_presupuesto(
                 )
                 .optional()?;
             if let Some((p_cat, c_cat)) = row_prod {
+                if let Some(vid) = it.variante_id {
+                    let pertenece: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM producto_variantes WHERE id = ?1 AND producto_id = ?2",
+                        params![vid, pid],
+                        |r| r.get(0),
+                    )?;
+                    if pertenece == 0 {
+                        return Err(ErrorMostrador::Validacion(format!(
+                            "La variante #{vid} no pertenece a '{}'.",
+                            it.nombre
+                        )));
+                    }
+                }
+                if let Some(sid) = it.serie_id {
+                    let serie: Option<(i64, String)> = tx
+                        .query_row(
+                            "SELECT producto_id, estado FROM producto_series WHERE id = ?1",
+                            [sid],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    let Some((prod_serie, estado_serie)) = serie else {
+                        return Err(ErrorMostrador::Validacion(format!(
+                            "La serie #{sid} no existe."
+                        )));
+                    };
+                    if prod_serie != pid || estado_serie != "disponible" {
+                        return Err(ErrorMostrador::Validacion(format!(
+                            "La serie #{sid} no está disponible para '{}'.",
+                            it.nombre
+                        )));
+                    }
+                }
                 if it.precio_unit_centavos != p_cat {
                     requiere_price_override = true;
                 }
@@ -483,6 +527,11 @@ pub fn guardar_presupuesto(
                 it.costo_unit_centavos.unwrap_or(0).max(0)
             }
         } else {
+            if it.variante_id.is_some() || it.serie_id.is_some() {
+                return Err(ErrorMostrador::Validacion(
+                    "Un ítem libre no puede tener variante ni serie.".to_string(),
+                ));
+            }
             it.costo_unit_centavos.unwrap_or(0).max(0)
         };
         let linea = calcular_total_linea(
@@ -579,12 +628,14 @@ pub fn guardar_presupuesto(
     for (it, linea, costo_real) in items_calc {
         tx.execute(
             "INSERT INTO presupuesto_items
-                (presupuesto_id, producto_id, sku, nombre, variante, unidad,
+                (presupuesto_id, producto_id, variante_id, serie_id, sku, nombre, variante, unidad,
                  cantidad_milli, precio_unit_centavos, costo_unit_centavos, total_linea_centavos)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 qid,
                 it.producto_id,
+                it.variante_id,
+                it.serie_id,
                 it.sku.trim(),
                 it.nombre.trim(),
                 it.variante.trim(),
@@ -748,9 +799,23 @@ pub fn preparar_conversion_presupuesto(
             ),
         };
 
+        let serie_txt = if let Some(sid) = it.serie_id {
+            conn.query_row(
+                "SELECT serie FROM producto_series WHERE id = ?1",
+                [sid],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
         lineas.push(LineaCarrito {
             linea_id: format!("pres-{id}-{idx}"),
             producto_id: it.producto_id,
+            variante_id: it.variante_id,
+            serie_id: it.serie_id,
+            serie: serie_txt,
             sku: it.sku.clone(),
             nombre: it.nombre.clone(),
             variante: it.variante.clone(),

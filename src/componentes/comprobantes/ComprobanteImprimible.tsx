@@ -101,6 +101,7 @@ export interface DatosComprobante {
   vendedor?: string | undefined;
   emisor: {
     nombre_comercial: string;
+    encabezado_ticket?: string | undefined;
   } & Pick<
     PerfilComercio,
     | "razon_social"
@@ -129,6 +130,7 @@ export interface DatosComprobante {
   valido_hasta?: string | undefined;
   nota?: string | undefined;
   fiscal?: DatosFiscalComprobante | undefined;
+  mostrar_transparencia_fiscal?: boolean | undefined;
   reporte_z?: DatosReporteZ | undefined;
 }
 
@@ -229,6 +231,10 @@ export function ComprobanteImprimible({
       {/* Leyenda obligatoria RG 1415 para todo comprobante no fiscal */}
       {!fiscal && (
         <div className="comp-leyenda-nofiscal">DOCUMENTO NO VÁLIDO COMO FACTURA</div>
+      )}
+
+      {datos.emisor.encabezado_ticket?.trim() && (
+        <div className="comp-encabezado-ticket">{datos.emisor.encabezado_ticket}</div>
       )}
 
       {/* Cabecera: tripartita en A4 o centrada en 58/80mm */}
@@ -558,8 +564,8 @@ export function ComprobanteImprimible({
         </section>
       )}
 
-      {/* Bloque RG 5614 (Ley 27.743) obligatorio en Factura B / Consumidor Final */}
-      {fiscal && esB && (
+      {/* Bloque RG 5614 (Ley 27.743): obligatorio en Factura B y visible en la vista previa de configuración */}
+      {esB && (fiscal || datos.mostrar_transparencia_fiscal) && (
         <section
           className="comp-transparencia"
           aria-label="Régimen de Transparencia Fiscal al Consumidor"
@@ -572,7 +578,7 @@ export function ComprobanteImprimible({
           <div className="comp-total-fila">
             <span>Otros Impuestos Nacionales Indirectos</span>
             <span className="mono">
-              {fmt(fiscal.otros_impuestos_indirectos_centavos ?? 0)}
+              {fmt(fiscal?.otros_impuestos_indirectos_centavos ?? 0)}
             </span>
           </div>
         </section>

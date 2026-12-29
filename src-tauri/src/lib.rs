@@ -15,6 +15,11 @@ pub mod seguridad;
 pub mod transacciones;
 
 #[cfg(test)]
+mod auditoria_p0_tests;
+
+#[cfg(test)]
+mod auditoria_p1_tests;
+#[cfg(test)]
 mod fase11_tests;
 #[cfg(test)]
 mod fase16_tests;
@@ -30,6 +35,8 @@ mod fase21_tests;
 mod fase8_tests;
 #[cfg(test)]
 mod fase9_tests;
+#[cfg(test)]
+mod smoke_real_tests;
 
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
@@ -331,6 +338,7 @@ pub fn run() {
             comandos::transacciones::guardar_carrito_activo,
             comandos::transacciones::aparcar_carrito,
             comandos::transacciones::retomar_carrito,
+            comandos::transacciones::descartar_carrito_espera,
             comandos::transacciones::confirmar_venta,
             comandos::transacciones::listar_ventas,
             comandos::transacciones::obtener_venta_detalle,

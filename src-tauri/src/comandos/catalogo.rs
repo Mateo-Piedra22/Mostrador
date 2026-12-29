@@ -227,8 +227,8 @@ pub fn guardar_promocion(
     token: Option<String>,
     entrada: Promocion,
 ) -> Result<Promocion, ErrorMostrador> {
-    let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
-    bd.con_conexion(|conn| precios::guardar_promocion(conn, &entrada))
+    let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    bd.con_conexion(|conn| precios::guardar_promocion(conn, &actor, &entrada))
 }
 
 /// Obtiene la configuración de balanzas EAN-13.
@@ -302,9 +302,9 @@ pub fn guardar_proveedor(
     token: Option<String>,
     entrada: Proveedor,
 ) -> Result<Proveedor, ErrorMostrador> {
-    let _actor =
+    let actor =
         bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "suppliers.manage"))?;
-    bd.con_conexion(|conn| compras::guardar_proveedor(conn, &entrada))
+    bd.con_conexion(|conn| compras::guardar_proveedor(conn, &actor, &entrada))
 }
 
 /// Registra una compra multi-ítem a proveedor.

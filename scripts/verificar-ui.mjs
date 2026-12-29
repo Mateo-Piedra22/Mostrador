@@ -40,6 +40,7 @@ const ARCHIVOS_PERMITIDOS_STYLE_INLINE = new Set([
   "src/componentes/ui/PopoverAlertas.tsx",
   "src/componentes/ui/TablaDatos.tsx",
   "src/componentes/catalogo/TabProductos.tsx",
+  "src/componentes/pos/PosCatalogo.tsx",
 ]);
 
 const EXTENSIONES_REVISADAS = new Set([".ts", ".tsx", ".css"]);

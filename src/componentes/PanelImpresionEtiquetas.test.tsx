@@ -100,6 +100,99 @@ describe("PanelImpresionEtiquetas", () => {
       expect(svgs.length).toBeGreaterThanOrEqual(1);
       expect(svgs[0]).toHaveAttribute("preserveAspectRatio", "xMidYMid meet");
     });
+
+    // Volver a agregar el mismo producto suma una copia en lugar de duplicar la fila.
+    fireEvent.click(btnAgregar);
+    expect(await screen.findByText(/Se sumó 1 copia/i)).toBeInTheDocument();
+  });
+
+  it("respeta el tope total de lote y el de copias por fila", async () => {
+    instalarMockTauri(
+      {
+        listar_productos_catalogo: () => ({
+          items: [
+            {
+              id: 3,
+              sku: "TOPE-1",
+              codigo_principal: "7790001000035",
+              nombre: "Producto tope",
+              precio_centavos: 100_000,
+              stock_milli: 1_000,
+              stock_min_milli: 0,
+              unidad: "u.",
+              categoria_id: null,
+              categoria_nombre: "",
+              activo: true,
+            },
+          ],
+          total: 1,
+          offset: 0,
+          limite: 50,
+        }),
+        generar_etiqueta_geometria: (args) => ({
+          formato: String(args?.["formato"] ?? "ean13"),
+          codigo_mostrado: String(args?.["codigo"] ?? ""),
+          width: 200,
+          height: 60,
+          bars: [],
+          text: String(args?.["codigo"] ?? ""),
+          text_x: 100,
+          text_y: 55,
+          font_size: 11,
+          aria_label: `Etiqueta ${String(args?.["codigo"] ?? "")}`,
+        }),
+        obtener_config_escaner_hid: () => ({
+          prefijo: "",
+          sufijo: "",
+          terminador: "ambos",
+          tolerancia_ms: 65,
+          usar_mapa_us: true,
+          sonido_habilitado: true,
+          calibrado: false,
+        }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+        <PanelImpresionEtiquetas />
+      </ProveedorSesion>,
+    );
+
+    await screen.findByText("Producto tope");
+    for (let i = 0; i < 9; i += 1) {
+      fireEvent.change(screen.getByLabelText(/Código a codificar/i), { target: { value: "ART-TOPE" } });
+      fireEvent.change(screen.getByLabelText(/Título de la etiqueta/i), { target: { value: "Tope" } });
+      fireEvent.change(screen.getByLabelText(/Copias \(1–40\)/i), { target: { value: "40" } });
+      fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
+      await waitFor(() =>
+        expect(screen.getAllByRole("img", { name: /Etiqueta ART-TOPE/i }).length).toBe((i + 1) * 40),
+      );
+    }
+    fireEvent.change(screen.getByLabelText(/Código a codificar/i), { target: { value: "ART-TOPE" } });
+    fireEvent.change(screen.getByLabelText(/Título de la etiqueta/i), { target: { value: "Tope" } });
+    fireEvent.change(screen.getByLabelText(/Copias \(1–40\)/i), { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("img", { name: /Etiqueta ART-TOPE/i }).length).toBe(380),
+    );
+    fireEvent.change(screen.getByLabelText(/Código a codificar/i), { target: { value: "ART-TOPE" } });
+    fireEvent.change(screen.getByLabelText(/Copias \(1–40\)/i), { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("img", { name: /Etiqueta ART-TOPE/i }).length).toBe(390),
+    );
+    const fila = screen
+      .getAllByLabelText(/Copias para Tope/i)
+      .find((el) => (el as HTMLInputElement).value === "20");
+    if (!fila) throw new Error("Falta fila de 20 copias.");
+    fireEvent.change(fila, { target: { value: "40" } });
+    fireEvent.keyDown(fila, { key: "Enter" });
+    expect(await screen.findByText(/Se limitó a 30 copias para no superar el tope/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Agregar$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/tope de 400 etiquetas/i);
   });
 
   it("permite carga manual, edición de copias, impresión A4, quitar/vaciar y cambio a tab impresora", async () => {

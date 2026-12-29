@@ -181,6 +181,7 @@ pub fn listar_proveedores(conn: &Connection) -> Result<Vec<Proveedor>, ErrorMost
 /// Crea o actualiza un proveedor validando CUIT argentino si fue cargado.
 pub fn guardar_proveedor(
     conn: &Connection,
+    actor: &ContextoSesion,
     entrada: &Proveedor,
 ) -> Result<Proveedor, ErrorMostrador> {
     let nombre = entrada.nombre.trim();
@@ -235,6 +236,22 @@ pub fn guardar_proveedor(
         "SELECT saldo_centavos FROM proveedores WHERE id = ?1",
         [id],
         |r| r.get(0),
+    )?;
+    crate::seguridad::registrar_auditoria(
+        conn,
+        Some(actor),
+        "proveedor_guardar",
+        "proveedor",
+        Some(id),
+        &format!(
+            "Proveedor '{}' {}",
+            nombre,
+            if entrada.id > 0 {
+                "actualizado"
+            } else {
+                "creado"
+            }
+        ),
     )?;
     Ok(Proveedor {
         id,
@@ -355,9 +372,30 @@ pub fn registrar_compra(
                 )
                 .optional()?;
             if let Some((sku, nombre, stock_ant, costo_ant, precio_ant)) = fila {
-                let stock_nuevo = stock_ant + it.cantidad_milli;
+                let stock_nuevo = stock_ant.checked_add(it.cantidad_milli).ok_or_else(|| {
+                    ErrorMostrador::Validacion(format!(
+                        "Desbordamiento al sumar stock de '{nombre}' en la compra."
+                    ))
+                })?;
+                // CPP explícito: costo promedio ponderado por stock previo y cantidad comprada.
                 let nuevo_costo = if entrada.actualizar_costo {
-                    it.costo_unit_centavos
+                    if stock_ant > 0 {
+                        let costo_prev = i128::from(stock_ant) * i128::from(costo_ant);
+                        let costo_ingreso =
+                            i128::from(it.cantidad_milli) * i128::from(it.costo_unit_centavos);
+                        let unidades = i128::from(stock_ant) + i128::from(it.cantidad_milli);
+                        let cpp = crate::core::dinero::div_redondear_half_up_i128(
+                            costo_prev + costo_ingreso,
+                            unidades,
+                        )?;
+                        i64::try_from(cpp).map_err(|_| {
+                            ErrorMostrador::Validacion(format!(
+                                "Desbordamiento al calcular el CPP de '{nombre}'."
+                            ))
+                        })?
+                    } else {
+                        it.costo_unit_centavos
+                    }
                 } else {
                     costo_ant
                 };
@@ -390,9 +428,20 @@ pub fn registrar_compra(
                         )
                         .optional()?;
                     if let Some(lid) = lote_ex {
+                        let cant_lote: i64 = tx.query_row(
+                            "SELECT cantidad_milli FROM producto_lotes WHERE id = ?1",
+                            [lid],
+                            |r| r.get(0),
+                        )?;
+                        let nueva_cant_lote =
+                            cant_lote.checked_add(it.cantidad_milli).ok_or_else(|| {
+                                ErrorMostrador::Validacion(
+                                    "Desbordamiento al sumar cantidad de lote.".to_string(),
+                                )
+                            })?;
                         tx.execute(
-                            "UPDATE producto_lotes SET cantidad_milli = cantidad_milli + ?1 WHERE id = ?2",
-                            params![it.cantidad_milli, lid],
+                            "UPDATE producto_lotes SET cantidad_milli = ?1 WHERE id = ?2",
+                            params![nueva_cant_lote, lid],
                         )?;
                     } else {
                         tx.execute(

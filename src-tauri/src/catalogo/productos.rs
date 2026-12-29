@@ -28,229 +28,9 @@ pub(crate) fn construir_query_fts(raw: &str) -> String {
         .join(" ")
 }
 
-/// Código de barras adicional (o de bulto) vinculado a un producto.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodigoBarras {
-    /// Identificador (0 al crear).
-    pub id: i64,
-    /// Código EAN/UPC/interno.
-    pub codigo: String,
-    /// Marca el código principal del producto.
-    pub es_principal: bool,
-    /// Unidades/kg equivalentes al escanear este bulto (`1000 = 1`).
-    pub cantidad_bulto_milli: i64,
-}
-
-/// Variante de producto (talle/color/etc.).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VarianteProducto {
-    /// Identificador (0 al crear).
-    pub id: i64,
-    /// Atributos en JSON (ej. `{"talle":"M","color":"Azul"}`).
-    pub atributos_json: String,
-    /// SKU propio de la variante.
-    pub sku_variante: String,
-    /// Stock de la variante en milésimas.
-    pub stock_milli: i64,
-    /// Recargo/descuento sobre el precio base en centavos.
-    pub precio_extra_centavos: i64,
-    /// Activa.
-    pub activa: bool,
-    /// Hash SHA-256 de imagen WebP asociada a la variante.
-    #[serde(default)]
-    pub imagen_hash: String,
-    /// Texto alternativo de accesibilidad.
-    #[serde(default)]
-    pub imagen_alt: String,
-}
-
-/// Lote con fecha de vencimiento (dietética/farmacia/alimentos).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LoteProducto {
-    /// Identificador (0 al crear).
-    pub id: i64,
-    /// Número o código de lote.
-    pub lote: String,
-    /// Fecha de vencimiento `YYYY-MM-DD`.
-    pub vence_el: String,
-    /// Cantidad disponible en milésimas.
-    pub cantidad_milli: i64,
-}
-
-/// Componente de un combo o kit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComponenteCombo {
-    /// ID del producto componente.
-    pub componente_producto_id: i64,
-    /// Cantidad consumida por unidad de combo en milésimas.
-    pub cantidad_milli: i64,
-}
-
-/// Resumen de producto para listado y búsqueda en catálogo.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProductoCatalogo {
-    /// Identificador.
-    pub id: i64,
-    /// SKU interno.
-    pub sku: String,
-    /// Nombre del producto.
-    pub nombre: String,
-    /// Variante o presentación corta.
-    pub variante: String,
-    /// Marca.
-    pub marca: String,
-    /// Ubicación en depósito/góndola.
-    pub ubicacion: String,
-    /// Categoría.
-    pub categoria_id: Option<i64>,
-    /// Nombre de categoría.
-    pub categoria_nombre: String,
-    /// Proveedor principal.
-    pub proveedor_id: Option<i64>,
-    /// Nombre de proveedor.
-    pub proveedor_nombre: String,
-    /// Unidad de medida.
-    pub unidad_id: Option<i64>,
-    /// Código corto de unidad.
-    pub unidad_codigo: String,
-    /// Alícuota de IVA.
-    pub alicuota_iva_id: Option<i64>,
-    /// Tasa IVA en basis points.
-    pub alicuota_iva_bps: i64,
-    /// Costo en centavos (`None` si el actor no tiene `catalog.see_cost`).
-    pub costo_centavos: Option<i64>,
-    /// Precio base de venta en centavos.
-    pub precio_centavos: i64,
-    /// Stock en milésimas.
-    pub stock_milli: i64,
-    /// Stock mínimo en milésimas.
-    pub stock_min_milli: i64,
-    /// Stock objetivo en milésimas.
-    pub stock_obj_milli: i64,
-    /// Controla stock.
-    pub controla_stock: bool,
-    /// Es pesable / balanza.
-    pub es_pesable: bool,
-    /// Es combo/kit.
-    pub es_combo: bool,
-    /// Destacado en POS.
-    pub favorito: bool,
-    /// Activo.
-    pub activo: bool,
-    /// Código de barras principal.
-    pub codigo_principal: String,
-    /// Hash SHA-256 de imagen WebP asociada (vacío si no tiene).
-    #[serde(default)]
-    pub imagen_hash: String,
-    /// Texto alternativo de accesibilidad.
-    #[serde(default)]
-    pub imagen_alt: String,
-}
-
-/// Entrada para crear o actualizar un producto junto con sus satélites.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GuardarProductoEntrada {
-    /// Identificador (`None` para alta).
-    pub id: Option<i64>,
-    /// SKU único.
-    pub sku: String,
-    /// Nombre visible.
-    pub nombre: String,
-    /// Variante corta.
-    pub variante: String,
-    /// Marca.
-    pub marca: String,
-    /// Ubicación.
-    pub ubicacion: String,
-    /// Categoría.
-    pub categoria_id: Option<i64>,
-    /// Proveedor.
-    pub proveedor_id: Option<i64>,
-    /// Unidad de medida.
-    pub unidad_id: Option<i64>,
-    /// Alícuota IVA.
-    pub alicuota_iva_id: Option<i64>,
-    /// Costo unitario en centavos (`None` conserva el valor previo al editar sin `catalog.see_cost`).
-    #[serde(default)]
-    pub costo_centavos: Option<i64>,
-    /// Precio de venta en centavos.
-    pub precio_centavos: i64,
-    /// Stock inicial (solo en alta; en edición se ajusta vía kardex o compra).
-    pub stock_milli: i64,
-    /// Stock mínimo.
-    pub stock_min_milli: i64,
-    /// Stock objetivo.
-    pub stock_obj_milli: i64,
-    /// Controla stock.
-    pub controla_stock: bool,
-    /// Es pesable.
-    pub es_pesable: bool,
-    /// Es combo.
-    pub es_combo: bool,
-    /// Favorito.
-    pub favorito: bool,
-    /// Activo.
-    pub activo: bool,
-    /// Códigos de barras asociados.
-    pub codigos: Vec<CodigoBarras>,
-    /// Variantes asociadas.
-    pub variantes: Vec<VarianteProducto>,
-    /// Lotes y vencimientos asociados.
-    pub lotes: Vec<LoteProducto>,
-    /// Componentes cuando `es_combo == true`.
-    pub combo_componentes: Vec<ComponenteCombo>,
-}
-
-/// Detalle completo de un producto para edición.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProductoDetalle {
-    /// Datos base.
-    pub producto: ProductoCatalogo,
-    /// Códigos de barras.
-    pub codigos: Vec<CodigoBarras>,
-    /// Variantes.
-    pub variantes: Vec<VarianteProducto>,
-    /// Lotes y vencimientos.
-    pub lotes: Vec<LoteProducto>,
-    /// Componentes si es combo.
-    pub combo_componentes: Vec<ComponenteCombo>,
-}
-
-/// Movimiento de kardex de stock.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MovimientoStockItem {
-    /// Identificador.
-    pub id: i64,
-    /// Fecha ISO.
-    pub fecha: String,
-    /// Producto ID.
-    pub producto_id: i64,
-    /// SKU.
-    pub sku: String,
-    /// Nombre del producto.
-    pub producto_nombre: String,
-    /// Tipo de movimiento (`venta`, `compra`, `devolucion`, `ajuste`, `alta`).
-    pub tipo: String,
-    /// Variación en milésimas.
-    pub delta_milli: i64,
-    /// Stock resultante en milésimas.
-    pub stock_resultante_milli: i64,
-    /// Motivo o referencia.
-    pub motivo: String,
-}
-
-/// Página de resultados del catálogo con conteo total real (`BE-22`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PaginaProductosCatalogo {
-    /// Productos de la página solicitada.
-    pub items: Vec<ProductoCatalogo>,
-    /// Cantidad total que coincide con los filtros.
-    pub total: i64,
-    /// Desplazamiento aplicado.
-    pub offset: i64,
-    /// Límite aplicado.
-    pub limite: i64,
-}
+#[path = "productos_tipos.rs"]
+mod productos_tipos;
+pub use productos_tipos::*;
 
 /// Lista productos del catálogo usando FTS5 sanitizado + paginación real (`BE-22`).
 #[allow(clippy::too_many_arguments)]
@@ -566,6 +346,12 @@ pub fn guardar_producto(
         if v.sku_variante.trim().is_empty() {
             continue;
         }
+        if v.stock_milli < 0 {
+            return Err(ErrorMostrador::Validacion(format!(
+                "El stock de la variante '{}' no puede ser negativo.",
+                v.sku_variante.trim()
+            )));
+        }
         serde_json::from_str::<serde_json::Value>(&v.atributos_json).map_err(|e| {
             ErrorMostrador::Validacion(format!(
                 "Atributos JSON inválidos en variante '{}': {e}",
@@ -574,6 +360,12 @@ pub fn guardar_producto(
         })?;
     }
     for l in &entrada.lotes {
+        if l.cantidad_milli < 0 {
+            return Err(ErrorMostrador::Validacion(format!(
+                "La cantidad del lote '{}' no puede ser negativa.",
+                l.lote.trim()
+            )));
+        }
         let vto = l.vence_el.trim();
         if !l.lote.trim().is_empty() && !vto.is_empty() && parsear_fecha_prefijo(vto).is_none() {
             return Err(ErrorMostrador::Validacion(format!(
@@ -785,15 +577,16 @@ pub fn guardar_producto(
             continue;
         }
         if v.id > 0 {
+            // M5: el stock de una variante existente no se sobrescribe desde la ficha;
+            // solo cambia mediante movimientos de stock/Kardex trazables.
             let upd = tx.execute(
                 "UPDATE producto_variantes
-                 SET atributos_json = ?1, sku_variante = ?2, stock_milli = ?3,
-                     precio_extra_centavos = ?4, activa = ?5
-                 WHERE id = ?6 AND producto_id = ?7",
+                 SET atributos_json = ?1, sku_variante = ?2,
+                     precio_extra_centavos = ?3, activa = ?4
+                 WHERE id = ?5 AND producto_id = ?6",
                 params![
                     v.atributos_json,
                     sku_v,
-                    v.stock_milli,
                     v.precio_extra_centavos,
                     i64::from(v.activa),
                     v.id,
@@ -818,7 +611,26 @@ pub fn guardar_producto(
                 i64::from(v.activa),
             ],
         )?;
-        ids_var_keep.insert(tx.last_insert_rowid());
+        let nueva_var_id = tx.last_insert_rowid();
+        ids_var_keep.insert(nueva_var_id);
+        if v.stock_milli != 0 {
+            tx.execute(
+                "INSERT INTO movimientos_stock
+                    (fecha, producto_id, variante_id, sku, producto_nombre, tipo, delta_milli,
+                     stock_resultante_milli, motivo, referencia_id, usuario_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'alta', ?6, ?6, ?7, ?3, ?8)",
+                params![
+                    ahora,
+                    prod_id,
+                    nueva_var_id,
+                    sku_v,
+                    format!("{nombre} ({sku_v})"),
+                    v.stock_milli,
+                    "Stock inicial de variante",
+                    actor.usuario_id,
+                ],
+            )?;
+        }
     }
     let existentes_var: Vec<i64> = tx
         .prepare("SELECT id FROM producto_variantes WHERE producto_id = ?1")?
@@ -838,15 +650,29 @@ pub fn guardar_producto(
             continue;
         }
         if l.id > 0 {
-            let upd = tx.execute(
-                "UPDATE producto_lotes
-                 SET lote = ?1, vence_el = ?2, cantidad_milli = ?3
-                 WHERE id = ?4 AND producto_id = ?5",
-                params![lote, l.vence_el.trim(), l.cantidad_milli, l.id, prod_id],
-            )?;
-            if upd > 0 {
-                ids_lote_keep.insert(l.id);
-                continue;
+            let cantidad_actual: Option<i64> = tx
+                .query_row(
+                    "SELECT cantidad_milli FROM producto_lotes WHERE id = ?1 AND producto_id = ?2",
+                    params![l.id, prod_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(actual) = cantidad_actual {
+                if l.cantidad_milli != actual {
+                    return Err(ErrorMostrador::Validacion(format!(
+                        "La cantidad del lote '{lote}' no se edita directamente desde la ficha; usá un ajuste de stock o una compra."
+                    )));
+                }
+                let upd = tx.execute(
+                    "UPDATE producto_lotes
+                     SET lote = ?1, vence_el = ?2
+                     WHERE id = ?3 AND producto_id = ?4",
+                    params![lote, l.vence_el.trim(), l.id, prod_id],
+                )?;
+                if upd > 0 {
+                    ids_lote_keep.insert(l.id);
+                    continue;
+                }
             }
         }
         tx.execute(
@@ -952,310 +778,6 @@ pub fn guardar_producto(
     obtener_producto_detalle(conn, actor, prod_id)
 }
 
-/// Ajusta manualmente el stock de un producto dejando registro inmutable en kardex.
-pub fn ajustar_stock(
-    conn: &mut Connection,
-    actor: &ContextoSesion,
-    producto_id: i64,
-    delta_milli: i64,
-    motivo: &str,
-) -> Result<i64, ErrorMostrador> {
-    if delta_milli == 0 {
-        return Err(ErrorMostrador::Validacion(
-            "El ajuste de stock debe ser distinto de cero.".to_string(),
-        ));
-    }
-    let motivo_l = motivo.trim();
-    if motivo_l.is_empty() {
-        return Err(ErrorMostrador::Validacion(
-            "El motivo del ajuste de stock es obligatorio.".to_string(),
-        ));
-    }
-    let tx = conn.transaction()?;
-    let fila: Option<(String, String, i64)> = tx
-        .query_row(
-            "SELECT sku, nombre, stock_milli FROM productos WHERE id = ?1",
-            [producto_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let Some((sku, nombre, actual)) = fila else {
-        return Err(ErrorMostrador::NoEncontrado(format!(
-            "Producto #{producto_id}"
-        )));
-    };
-    let permitir_negativo = tx
-        .query_row(
-            "SELECT valor FROM configuracion WHERE clave = 'permitir_stock_negativo'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-        .is_some_and(|v| v == "1");
-    let nuevo = actual.checked_add(delta_milli).ok_or_else(|| {
-        ErrorMostrador::Validacion("Desbordamiento al ajustar stock.".to_string())
-    })?;
-    if !permitir_negativo && nuevo < 0 {
-        return Err(ErrorMostrador::Validacion(format!(
-            "El ajuste dejaría stock negativo para '{nombre}'. Habilitá stock negativo en configuración si corresponde."
-        )));
-    }
-    tx.execute(
-        "UPDATE productos SET stock_milli = ?1, actualizado_en = ?2 WHERE id = ?3",
-        params![nuevo, ahora_local_iso(), producto_id],
-    )?;
-    tx.execute(
-        "INSERT INTO movimientos_stock
-            (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
-             stock_resultante_milli, motivo, referencia_id, usuario_id)
-         VALUES (?1, ?2, ?3, ?4, 'ajuste', ?5, ?6, ?7, NULL, ?8)",
-        params![
-            ahora_local_iso(),
-            producto_id,
-            sku,
-            nombre,
-            delta_milli,
-            nuevo,
-            motivo_l,
-            actor.usuario_id,
-        ],
-    )?;
-    registrar_auditoria(
-        &tx,
-        Some(actor),
-        "catalogo.stock_ajustado",
-        "producto",
-        Some(producto_id),
-        &format!("{sku}: delta={delta_milli}, nuevo={nuevo}, motivo={motivo_l}"),
-    )?;
-    tx.commit()?;
-    Ok(nuevo)
-}
-
-/// Lista los movimientos de kardex de un producto (o los últimos globales).
-pub fn listar_kardex(
-    conn: &Connection,
-    producto_id: Option<i64>,
-    limite: i64,
-) -> Result<Vec<MovimientoStockItem>, ErrorMostrador> {
-    let lim = limite.clamp(1, 500);
-    let mut stmt = conn.prepare(
-        "SELECT id, fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
-                stock_resultante_milli, motivo
-         FROM movimientos_stock
-         WHERE (?1 IS NULL OR producto_id = ?1)
-         ORDER BY id DESC LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![producto_id, lim], |r| {
-        Ok(MovimientoStockItem {
-            id: r.get(0)?,
-            fecha: r.get(1)?,
-            producto_id: r.get(2)?,
-            sku: r.get(3)?,
-            producto_nombre: r.get(4)?,
-            tipo: r.get(5)?,
-            delta_milli: r.get(6)?,
-            stock_resultante_milli: r.get(7)?,
-            motivo: r.get(8)?,
-        })
-    })?;
-    let mut out = Vec::new();
-    for r in rows {
-        out.push(r?);
-    }
-    Ok(out)
-}
-
-/// Resultado de resolver un código de barras escaneado (normal, bulto o balanza EAN-13) en el POS.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ResolucionCodigoPos {
-    /// Producto ID encontrado.
-    pub producto_id: i64,
-    /// SKU del producto.
-    pub sku: String,
-    /// Nombre del producto.
-    pub nombre: String,
-    /// Variante corta.
-    pub variante: String,
-    /// Unidad de medida (`u.`, `kg`, etc.).
-    pub unidad: String,
-    /// Precio unitario vigente en centavos.
-    pub precio_centavos: i64,
-    /// Costo unitario en centavos (`None` sin permiso `catalog.see_cost`).
-    pub costo_centavos: Option<i64>,
-    /// Alícuota de IVA en basis points.
-    pub alicuota_iva_bps: i64,
-    /// Cantidad resuelta en milésimas (peso de balanza, bulto o paso de unidad).
-    pub cantidad_milli: i64,
-    /// Stock disponible actual en milésimas.
-    pub stock_milli: i64,
-    /// `true` si el producto controla stock.
-    pub controla_stock: bool,
-    /// `true` si es un combo compuesto.
-    pub es_combo: bool,
-    /// `true` si el comercio permite vender con stock negativo.
-    pub permitir_stock_negativo: bool,
-    /// Origen de la resolución (`balanza_peso`, `balanza_precio`, `codigo_barras`, `sku`).
-    pub origen: String,
-}
-
-/// Resuelve un código escaneado por lector USB HID: primero balanza EAN-13 (valida DV), luego bulto/barra y finalmente SKU.
-pub fn resolver_codigo_barras_pos(
-    conn: &Connection,
-    actor: &ContextoSesion,
-    codigo: &str,
-) -> Result<Option<ResolucionCodigoPos>, ErrorMostrador> {
-    let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
-    let permitir_neg = conn
-        .query_row(
-            "SELECT valor FROM configuracion WHERE clave = 'permitir_stock_negativo'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-        .is_some_and(|v| v.trim() == "1");
-    let limpio = codigo.trim();
-    if limpio.is_empty() {
-        return Ok(None);
-    }
-
-    let cfg_bal = crate::catalogo::balanza::obtener_config_balanza(conn)?;
-    if let Some(lec) = crate::catalogo::balanza::parsear_ean13_balanza(limpio, &cfg_bal) {
-        if !lec.digito_verificador_valido {
-            return Err(ErrorMostrador::Validacion(format!(
-                "Etiqueta de balanza inválida: dígito verificador EAN-13 incorrecto ('{limpio}')."
-            )));
-        }
-        let fila: Option<ResolucionCodigoPos> = conn
-            .query_row(
-                "SELECT p.id, p.sku, p.nombre, p.variante, COALESCE(u.codigo, 'kg'),
-                        p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100),
-                        p.stock_milli, p.controla_stock, p.es_combo
-                 FROM productos p
-                 LEFT JOIN unidades_medida u ON u.id = p.unidad_id
-                 LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-                 WHERE p.activo = 1
-                   AND (p.sku = ?1 OR p.sku = ?2
-                        OR EXISTS (
-                            SELECT 1 FROM producto_codigos_barras cb
-                            WHERE cb.producto_id = p.id AND (cb.codigo = ?1 OR cb.codigo = ?2)
-                        ))
-                 LIMIT 1",
-                params![lec.codigo_plu, lec.codigo_plu_raw],
-                |r| {
-                    let precio: i64 = r.get(5)?;
-                    let costo: i64 = r.get(6)?;
-                    Ok(ResolucionCodigoPos {
-                        producto_id: r.get(0)?,
-                        sku: r.get(1)?,
-                        nombre: r.get(2)?,
-                        variante: r.get(3)?,
-                        unidad: r.get(4)?,
-                        precio_centavos: precio,
-                        costo_centavos: if ver_costos { Some(costo) } else { None },
-                        alicuota_iva_bps: r.get(7)?,
-                        cantidad_milli: 1000,
-                        stock_milli: r.get(8)?,
-                        controla_stock: r.get::<_, i64>(9)? != 0,
-                        es_combo: r.get::<_, i64>(10)? != 0,
-                        permitir_stock_negativo: permitir_neg,
-                        origen: String::new(),
-                    })
-                },
-            )
-            .optional()?;
-        if let Some(mut res) = fila {
-            let (cantidad_milli, origen) = if lec.modo == "peso" {
-                (lec.cantidad_milli.unwrap_or(1000).max(1), "balanza_peso")
-            } else {
-                let imp = lec.importe_centavos.unwrap_or(0).max(0);
-                let cant = if res.precio_centavos > 0 {
-                    let c = crate::core::dinero::div_redondear_half_up_i128(
-                        i128::from(imp) * 1000,
-                        i128::from(res.precio_centavos),
-                    )?;
-                    i64::try_from(c).unwrap_or(1000).max(1)
-                } else {
-                    1000
-                };
-                (cant, "balanza_precio")
-            };
-            res.cantidad_milli = cantidad_milli;
-            res.origen = origen.to_string();
-            return Ok(Some(res));
-        }
-    }
-
-    let por_barra: Option<ResolucionCodigoPos> = conn
-        .query_row(
-            "SELECT p.id, p.sku, p.nombre, p.variante, COALESCE(u.codigo, 'u.'),
-                    p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100),
-                    cb.cantidad_bulto_milli, p.stock_milli, p.controla_stock, p.es_combo
-             FROM producto_codigos_barras cb
-             JOIN productos p ON p.id = cb.producto_id
-             LEFT JOIN unidades_medida u ON u.id = p.unidad_id
-             LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-             WHERE p.activo = 1 AND cb.codigo = ?1
-             LIMIT 1",
-            [limpio],
-            |r| {
-                let costo: i64 = r.get(6)?;
-                let bulto: i64 = r.get(8)?;
-                Ok(ResolucionCodigoPos {
-                    producto_id: r.get(0)?,
-                    sku: r.get(1)?,
-                    nombre: r.get(2)?,
-                    variante: r.get(3)?,
-                    unidad: r.get(4)?,
-                    precio_centavos: r.get(5)?,
-                    costo_centavos: if ver_costos { Some(costo) } else { None },
-                    alicuota_iva_bps: r.get(7)?,
-                    cantidad_milli: bulto.max(1),
-                    stock_milli: r.get(9)?,
-                    controla_stock: r.get::<_, i64>(10)? != 0,
-                    es_combo: r.get::<_, i64>(11)? != 0,
-                    permitir_stock_negativo: permitir_neg,
-                    origen: "codigo_barras".to_string(),
-                })
-            },
-        )
-        .optional()?;
-    if por_barra.is_some() {
-        return Ok(por_barra);
-    }
-
-    let por_sku: Option<ResolucionCodigoPos> = conn
-        .query_row(
-            "SELECT p.id, p.sku, p.nombre, p.variante, COALESCE(u.codigo, 'u.'),
-                    p.precio_centavos, p.costo_centavos, COALESCE(a.tasa_bps, 2100),
-                    COALESCE(u.paso_milli, 1000), p.stock_milli, p.controla_stock, p.es_combo
-             FROM productos p
-             LEFT JOIN unidades_medida u ON u.id = p.unidad_id
-             LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-             WHERE p.activo = 1 AND p.sku = ?1
-             LIMIT 1",
-            [limpio],
-            |r| {
-                let costo: i64 = r.get(6)?;
-                let paso: i64 = r.get(8)?;
-                Ok(ResolucionCodigoPos {
-                    producto_id: r.get(0)?,
-                    sku: r.get(1)?,
-                    nombre: r.get(2)?,
-                    variante: r.get(3)?,
-                    unidad: r.get(4)?,
-                    precio_centavos: r.get(5)?,
-                    costo_centavos: if ver_costos { Some(costo) } else { None },
-                    alicuota_iva_bps: r.get(7)?,
-                    cantidad_milli: paso.max(1),
-                    stock_milli: r.get(9)?,
-                    controla_stock: r.get::<_, i64>(10)? != 0,
-                    es_combo: r.get::<_, i64>(11)? != 0,
-                    permitir_stock_negativo: permitir_neg,
-                    origen: "sku".to_string(),
-                })
-            },
-        )
-        .optional()?;
-    Ok(por_sku)
-}
+#[path = "productos_resolucion.rs"]
+mod productos_resolucion;
+pub use productos_resolucion::*;

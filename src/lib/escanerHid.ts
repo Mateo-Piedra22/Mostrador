@@ -431,18 +431,6 @@ function esCodigoHidPlausible(
   return true;
 }
 
-function esRafagaSeguraParaBloquearInput(
-  buffer: string,
-  prefijo: string,
-  gap: number,
-): boolean {
-  if (buffer.includes("\x1d")) return true;
-  if (prefijo.length > 0 && buffer.startsWith(prefijo) && buffer.length >= prefijo.length + 2) {
-    return true;
-  }
-  return gap <= 25 && buffer.length >= 6 && /\d/.test(buffer) && !/\s/.test(buffer);
-}
-
 function hayDialogoAbierto(): boolean {
   return typeof document !== "undefined" && document.querySelector("dialog[open]") !== null;
 }
@@ -521,6 +509,7 @@ export function useEscanerHidGlobal(
     }
 
     function manejarTecla(ev: KeyboardEvent) {
+      if (ev.isComposing) return;
       if (pausarConDialogo && hayDialogoAbierto()) {
         reiniciarBuffer();
         return;
@@ -617,11 +606,12 @@ export function useEscanerHidGlobal(
           } else {
             bufferCrudoRef.current += charDeadMapeado;
             bufferMapeadoRef.current += charDeadMapeado;
-            if (
-              snapshotInputRef.current &&
-              esRafagaSeguraParaBloquearInput(bufferMapeadoRef.current, prefijo, gap)
-            ) {
+            if (snapshotInputRef.current && gap <= maxIntervaloMs) {
               ev.preventDefault();
+              restaurarInputSiCambio(
+                snapshotInputRef.current.el,
+                snapshotInputRef.current.valorPrevio,
+              );
             }
           }
           ultimoTsRef.current = ahora;
@@ -659,12 +649,14 @@ export function useEscanerHidGlobal(
         } else {
           bufferCrudoRef.current += charCrudo;
           bufferMapeadoRef.current += charMapeado;
-          // Solo bloquea el volcado en `data-scanner-ok` cuando la ráfaga ya es inequívocamente un código.
-          if (
-            snapshotInputRef.current &&
-            esRafagaSeguraParaBloquearInput(bufferMapeadoRef.current, prefijo, gap)
-          ) {
+          // En ráfaga numérica sobre `data-scanner-ok`, restaurar el valor previo y bloquear
+          // para que los primeros dígitos (1..5) no queden en el input ni disparen el debounce.
+          if (snapshotInputRef.current && gap <= maxIntervaloMs && /\d/.test(charMapeado)) {
             ev.preventDefault();
+            restaurarInputSiCambio(
+              snapshotInputRef.current.el,
+              snapshotInputRef.current.valorPrevio,
+            );
           }
         }
         ultimoTsRef.current = ahora;

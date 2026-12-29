@@ -33,6 +33,10 @@ function etiquetaEstadoCobro(estado: EstadoCobroDigital, conErrorConsulta: boole
   return estado.charAt(0).toUpperCase() + estado.slice(1);
 }
 
+const POLL_BASE_MS = 3000;
+const POLL_MAX_MS = 30000;
+const MAX_FALLOS_CONSECUTIVOS = 5;
+
 export function ModalCobroDigital({
   abierto,
   titulo,
@@ -66,6 +70,8 @@ export function ModalCobroDigital({
   const [consultando, setConsultando] = useState(false);
   const [errorConsulta, setErrorConsulta] = useState<string | null>(null);
   const [fallosConsecutivos, setFallosConsecutivos] = useState(0);
+  const [autoPausado, setAutoPausado] = useState(false);
+  const fallosRef = useRef(0);
   const [errorCancelacion, setErrorCancelacion] = useState<string | null>(null);
   const [confirmarSalida, setConfirmarSalida] = useState(false);
 
@@ -91,6 +97,8 @@ export function ModalCobroDigital({
     setCobro(cobroInicial);
     setErrorConsulta(null);
     setFallosConsecutivos(0);
+    fallosRef.current = 0;
+    setAutoPausado(false);
     setErrorCancelacion(null);
     setConfirmarSalida(false);
     setConsultando(false);
@@ -133,7 +141,9 @@ export function ModalCobroDigital({
       const actual = await consultarEstadoCobroDigital(id);
       if (!mountedRef.current) return;
       setErrorConsulta(null);
+      fallosRef.current = 0;
       setFallosConsecutivos(0);
+      setAutoPausado(false);
       setCobro(actual);
       if (actual.estado === "aprobado") {
         if (aprobadoRef.current) return;
@@ -154,7 +164,11 @@ export function ModalCobroDigital({
       setErrorConsulta(
         extraerMensajeError(err, "No se pudo consultar el estado del cobro."),
       );
-      setFallosConsecutivos((prev) => prev + 1);
+      fallosRef.current += 1;
+      setFallosConsecutivos(fallosRef.current);
+      if (fallosRef.current >= MAX_FALLOS_CONSECUTIVOS) {
+        setAutoPausado(true);
+      }
     } finally {
       enCursoRef.current = false;
       if (mountedRef.current) setConsultando(false);
@@ -166,12 +180,56 @@ export function ModalCobroDigital({
 
   useEffect(() => {
     if (!abierto || !montoValido || cobroId === null || cobroEstado !== "pendiente") return;
-    if (aprobadoRef.current) return;
-    const timer = window.setInterval(() => {
-      void consultarEstado(cobroId);
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [abierto, montoValido, cobroId, cobroEstado, consultarEstado]);
+    if (aprobadoRef.current || autoPausado) return;
+    let cancelado = false;
+    let timer: number | null = null;
+    const programar = () => {
+      if (cancelado) return;
+      // Backoff exponencial acotado según fallos consecutivos (3s → 6s → 12s → 24s → 30s).
+      const delay = Math.min(
+        POLL_BASE_MS * 2 ** Math.min(fallosRef.current, 4),
+        POLL_MAX_MS,
+      );
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (cancelado) return;
+        // Pestaña oculta: no consultar; reprogramar sin consumir fallos.
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          programar();
+          return;
+        }
+        void consultarEstado(cobroId).finally(() => {
+          if (!cancelado) programar();
+        });
+      }, delay);
+    };
+    const alCambiarVisibilidad = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        !aprobadoRef.current
+      ) {
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        void consultarEstado(cobroId).finally(() => {
+          if (!cancelado) programar();
+        });
+      }
+    };
+    programar();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", alCambiarVisibilidad);
+    }
+    return () => {
+      cancelado = true;
+      if (timer !== null) window.clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", alCambiarVisibilidad);
+      }
+    };
+  }, [abierto, montoValido, cobroId, cobroEstado, consultarEstado, autoPausado]);
 
   async function manejarCancelar() {
     if (!cobro) {
@@ -280,6 +338,12 @@ export function ModalCobroDigital({
                     Reintentos fallidos: <strong>{fallosConsecutivos}</strong>. La orden sigue
                     pendiente; reintentá la consulta o cancelala antes de cobrar por otro medio.
                   </p>
+                  {autoPausado && (
+                    <p className="texto-suave">
+                      La consulta automática se pausó tras {MAX_FALLOS_CONSECUTIVOS} fallos
+                      consecutivos. Usá "Reintentar consulta" cuando vuelva la conexión.
+                    </p>
+                  )}
                 </AvisoEnLinea>
               )}
 

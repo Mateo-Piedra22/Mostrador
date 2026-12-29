@@ -112,6 +112,7 @@ export interface EstadoServidorEscaner {
   url_http_fallback: string | null;
   url_cert_crt: string | null;
   url_cert_ios: string | null;
+  ca_huella_sha256?: string | undefined;
   qr_https: GeometriaQr | null;
   qr_http_fallback: GeometriaQr | null;
   modo: ModoEscanerMovil;
@@ -170,6 +171,7 @@ export const ESTADO_ESCANER_VACIO: EstadoServidorEscaner = {
   url_http_fallback: null,
   url_cert_crt: null,
   url_cert_ios: null,
+  ca_huella_sha256: "",
   qr_https: null,
   qr_http_fallback: null,
   modo: "pos_venta",

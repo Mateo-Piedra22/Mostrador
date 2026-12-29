@@ -300,9 +300,10 @@ export async function guardarConfigRespaldo(cfg: ConfigRespaldo): Promise<Config
   });
 }
 
-export async function crearRespaldoComprimido(): Promise<ArchivoRespaldo> {
+export async function crearRespaldoComprimido(passphrase?: string): Promise<ArchivoRespaldo> {
   return invocarSeguro<ArchivoRespaldo>("crear_respaldo_comprimido", {
     token: obtenerTokenSesion(),
+    passphrase: passphrase?.trim() ? passphrase.trim() : null,
   });
 }
 
@@ -311,10 +312,14 @@ export async function listarRespaldos(): Promise<ArchivoRespaldo[]> {
   return invocarSeguro<ArchivoRespaldo[]>("listar_respaldos", { token: obtenerTokenSesion() });
 }
 
-export async function restaurarRespaldo(nombreArchivo: string): Promise<ResultadoRestauracion> {
+export async function restaurarRespaldo(
+  nombreArchivo: string,
+  passphrase?: string,
+): Promise<ResultadoRestauracion> {
   return invocarSeguro<ResultadoRestauracion>("restaurar_respaldo", {
     token: obtenerTokenSesion(),
     nombreArchivo,
+    passphrase: passphrase?.trim() ? passphrase.trim() : null,
   });
 }
 
@@ -380,5 +385,5 @@ export function descargarArchivoTexto(
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

@@ -45,6 +45,7 @@ import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { PageHeader } from "./ui/PageHeader";
 import { SeccionCard } from "./ui/SeccionCard";
+import { Skeleton } from "./ui/Skeleton";
 import { obtenerIdPanelTab, obtenerIdTab, TabPanel } from "./ui/Tabs";
 import { usePerfil, type ClaveModuloRubro } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
@@ -97,6 +98,7 @@ export function PanelConfiguracionComercio({
     perfil: perfilCtx,
     modulos: modulosCtx,
     moduloActivo,
+    cargando: cargandoPerfil,
     temaPreferido,
     paletaPreferida,
     preferenciasUi,
@@ -173,13 +175,14 @@ export function PanelConfiguracionComercio({
   useEffect(() => {
     const prevBase = perfilBaseRef.current;
     perfilBaseRef.current = perfilCtx;
+    // Solo se conserva el formulario si TODOS los campos de comercio son idénticos;
+    // así cualquier cambio remoto (aunque no toque `actualizado_en`) fuerza el resync.
+    const sinPreferencias = (p: PerfilComercio) => {
+      const { tema: _tema, preferencias_json: _pref, tema_guardado_en: _guardado, ...resto } = p;
+      return resto;
+    };
     const soloPreferencias =
-      prevBase.actualizado_en === perfilCtx.actualizado_en &&
-      prevBase.nombre_comercio === perfilCtx.nombre_comercio &&
-      prevBase.razon_social === perfilCtx.razon_social &&
-      prevBase.cuit === perfilCtx.cuit &&
-      prevBase.ancho_ticket === perfilCtx.ancho_ticket &&
-      prevBase.alerta_suba_costo_bps === perfilCtx.alerta_suba_costo_bps;
+      JSON.stringify(sinPreferencias(prevBase)) === JSON.stringify(sinPreferencias(perfilCtx));
     if (soloPreferencias) {
       setForm((prev) => ({
         ...prev,
@@ -376,6 +379,12 @@ export function PanelConfiguracionComercio({
         <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
           {aviso.texto}
         </AvisoEnLinea>
+      )}
+
+      {cargandoPerfil && (
+        <div className="card">
+          <Skeleton filas={4} />
+        </div>
       )}
 
       <div className="config-rail-layout">

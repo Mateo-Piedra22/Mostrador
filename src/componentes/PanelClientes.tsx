@@ -31,6 +31,7 @@ import {
   type SeleccionEntidadPendiente,
 } from "../lib/navegacion";
 import { descargarArchivoTexto, exportarCsvReporte } from "../lib/reportes_impresion";
+import { normalizarTextoBusqueda } from "../lib/soporte";
 import {
   anonimizarCliente,
   anularPagoCliente,
@@ -160,7 +161,7 @@ export function PanelClientes() {
   }, [abrirLibroCliente]);
 
   const clientesFiltrados = useMemo(() => {
-    const q = busqueda.trim().toLowerCase();
+    const q = normalizarTextoBusqueda(busqueda);
     return clientes.filter((c) => {
       if (filtroEstado === "con_deuda" && c.saldo_centavos <= 0) return false;
       if (filtroEstado === "al_dia" && c.saldo_centavos > 0) return false;
@@ -169,10 +170,10 @@ export function PanelClientes() {
       if (filtroIva && (c.condicion_iva || "consumidor_final") !== filtroIva) return false;
       if (!q) return true;
       return (
-        c.nombre.toLowerCase().includes(q) ||
-        c.documento.toLowerCase().includes(q) ||
-        c.email.toLowerCase().includes(q) ||
-        c.telefono.toLowerCase().includes(q)
+        normalizarTextoBusqueda(c.nombre).includes(q) ||
+        normalizarTextoBusqueda(c.documento).includes(q) ||
+        normalizarTextoBusqueda(c.email).includes(q) ||
+        normalizarTextoBusqueda(c.telefono).includes(q)
       );
     });
   }, [clientes, busqueda, filtroEstado, filtroIva]);

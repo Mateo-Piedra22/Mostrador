@@ -180,6 +180,7 @@ export function Combobox({
   }
 
   function onKeyDown(ev: KeyboardEvent<HTMLInputElement>) {
+    if (ev.nativeEvent.isComposing) return;
     if (ev.key === "ArrowDown") {
       ev.preventDefault();
       if (!abierto) {

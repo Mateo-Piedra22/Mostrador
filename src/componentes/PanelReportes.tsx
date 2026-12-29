@@ -7,6 +7,7 @@ import { DateRangePicker } from "./ui/DateRangePicker";
 import { KpiStrip, type KpiItem } from "./ui/KpiStrip";
 import { PageHeader } from "./ui/PageHeader";
 import { SeccionCard } from "./ui/SeccionCard";
+import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
@@ -44,11 +45,13 @@ export function PanelReportes() {
   const [desde, setDesde] = useState(() => inicioMesArgentinaYmd());
   const [hasta, setHasta] = useState(() => hoyArgentinaYmd());
   const [reporte, setReporte] = useState<ReportePnl | null>(null);
+  const [cargando, setCargando] = useState(true);
   const [mensaje, setMensaje] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(
     null,
   );
 
   const cargar = useCallback(async () => {
+    setCargando(true);
     try {
       const rep = await generarReportePnl(desde, hasta);
       setReporte(rep);
@@ -57,6 +60,8 @@ export function PanelReportes() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo generar el reporte P&L."),
       });
+    } finally {
+      setCargando(false);
     }
   }, [desde, hasta]);
 
@@ -89,9 +94,9 @@ export function PanelReportes() {
     ? [
         {
           clave: "ventas-netas",
-          etiqueta: "Ventas netas",
+          etiqueta: "Ventas netas (IVA incluido)",
           valor: formatearCentavosEs(reporte.ventas_netas_centavos),
-          detalle: `${formatearEnteroEs(reporte.cantidad_ventas)} ${pluralEs(reporte.cantidad_ventas, "ticket", "tickets")} · Dev: ${formatearCentavosEs(reporte.devoluciones_centavos)}`,
+          detalle: `${formatearEnteroEs(reporte.cantidad_ventas)} ${pluralEs(reporte.cantidad_ventas, "ticket", "tickets")} · Dev: ${formatearCentavosEs(reporte.devoluciones_centavos)} · gestión con IVA incluido`,
         },
         {
           clave: "cmv-neto",
@@ -181,6 +186,12 @@ export function PanelReportes() {
           }}
         />
       </SeccionCard>
+
+      {cargando && !reporte && (
+        <SeccionCard titulo="Generando reporte">
+          <Skeleton filas={6} />
+        </SeccionCard>
+      )}
 
       {reporte && (
         <>

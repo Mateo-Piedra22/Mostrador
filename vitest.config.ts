@@ -20,6 +20,10 @@ export default defineConfig({
         "src/lib/dinero.ts": { lines: 90, functions: 95 },
         "src/lib/validacion.ts": { lines: 90, functions: 95 },
         "src/lib/ipc.ts": { lines: 90, functions: 95 },
+        "src/componentes/PanelPos.tsx": { lines: 60, functions: 60, branches: 50 },
+        "src/componentes/catalogo/DrawerProducto.tsx": { lines: 58, functions: 44, branches: 52 },
+        "src/lib/ContextoPerfil.tsx": { lines: 80, functions: 80 },
+        "src/componentes/ui/useModalAccesible.ts": { lines: 85, functions: 90 },
         "src/componentes/PanelVentas.tsx": { lines: 75, functions: 70 },
         "src/componentes/ModalSupervisor.tsx": { lines: 75, functions: 70 },
         "src/componentes/comprobantes/ComprobanteImprimible.tsx": {

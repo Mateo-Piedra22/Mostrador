@@ -108,15 +108,11 @@ fn persistir_clave_ca(
     }
     #[cfg(all(not(target_os = "windows"), not(test)))]
     {
-        let _ = dir_datos;
-        escribir_archivo_atomico(ruta_key_legacy, ca_key_pem.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let perms = fs::Permissions::from_mode(0o600);
-            fs::set_permissions(ruta_key_legacy, perms)?;
-        }
-        Ok(())
+        let _ = (dir_datos, ruta_key_legacy, ca_key_pem);
+        Err(ErrorMostrador::Validacion(
+            "El resguardo de la clave privada de la CA local requiere Windows DPAPI (no se guarda en texto plano en este sistema operativo)."
+                .to_string(),
+        ))
     }
 }
 
@@ -129,15 +125,22 @@ fn leer_clave_ca(
         if let Some(clave) = crate::arca::secretos::leer_secreto(dir_datos, SECRETO_CA_KEY)? {
             return Ok((clave, false));
         }
+        if ruta_key_legacy.exists() {
+            let clave = fs::read_to_string(ruta_key_legacy)?;
+            return Ok((clave, true));
+        }
+        Err(ErrorMostrador::Validacion(
+            "No se encontró la clave privada de la CA local.".to_string(),
+        ))
     }
-    let _ = dir_datos;
-    if ruta_key_legacy.exists() {
-        let clave = fs::read_to_string(ruta_key_legacy)?;
-        return Ok((clave, true));
+    #[cfg(all(not(target_os = "windows"), not(test)))]
+    {
+        let _ = (dir_datos, ruta_key_legacy);
+        Err(ErrorMostrador::Validacion(
+            "La clave privada de la CA local requiere Windows DPAPI (no se lee texto plano fuera de Windows)."
+                .to_string(),
+        ))
     }
-    Err(ErrorMostrador::Validacion(
-        "No se encontró la clave privada de la CA local.".to_string(),
-    ))
 }
 
 fn eliminar_clave_ca_dpapi(dir_datos: &Path) {

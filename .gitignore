@@ -58,3 +58,4 @@ desktop.ini
 
 # Memoria local de agentes temporales
 .workbuddy-ai/
+.commandcode/

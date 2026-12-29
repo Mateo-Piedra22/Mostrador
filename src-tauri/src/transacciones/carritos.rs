@@ -16,6 +16,15 @@ pub struct LineaCarrito {
     pub linea_id: String,
     /// ID del producto (`None` si es un ítem libre / servicio rápido).
     pub producto_id: Option<i64>,
+    /// ID de variante seleccionada (A4).
+    #[serde(default)]
+    pub variante_id: Option<i64>,
+    /// ID de la serie seleccionada para esta línea (A4).
+    #[serde(default)]
+    pub serie_id: Option<i64>,
+    /// Número de serie legible seleccionado (A4).
+    #[serde(default)]
+    pub serie: String,
     /// SKU o código interno.
     pub sku: String,
     /// Nombre visible.
@@ -80,6 +89,13 @@ pub struct CarritoYEsperas {
     pub activo: EstadoCarrito,
     /// Tickets en espera persistidos.
     pub esperas: Vec<CarritoEspera>,
+}
+
+/// Deriva la clave de sesión de carrito ligada al usuario autenticado (M7).
+/// Evita que otro usuario con permiso de venta acceda o pise el carrito ajeno conociendo la clave.
+#[must_use]
+pub fn clave_sesion_para_actor(clave_sesion: &str, usuario_id: i64) -> String {
+    format!("u{usuario_id}:{}", clave_sesion.trim())
 }
 
 /// Recupera el carrito activo y los tickets en espera de una terminal o usuario.

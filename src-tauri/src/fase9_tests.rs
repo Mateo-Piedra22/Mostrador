@@ -121,7 +121,7 @@ fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() -> TestRes {
                 id: Some(admin_id),
                 nombre: "Mostrador".to_string(),
                 rol_id: admin_rol,
-                pin: Some("123456".to_string()),
+                pin: Some("4826".to_string()),
                 activo: true,
             },
         )?;
@@ -157,7 +157,7 @@ fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() -> TestRes {
                 bloqueo_login_min: 5,
             },
         )?;
-        let a = seguridad::iniciar_sesion(conn, "Mostrador", "123456")?.sesion;
+        let a = seguridad::iniciar_sesion(conn, "Mostrador", "4826")?.sesion;
         let c = seguridad::iniciar_sesion(conn, "CajeroMin", "2468")?.sesion;
         Ok((a, c))
     })?;
@@ -227,6 +227,8 @@ fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() -> TestRes {
                 items: vec![EntradaItemVenta {
                     producto_id: Some(p.producto.id),
                     variante_id: None,
+                    serie_id: None,
+                    series: Vec::new(),
                     sku: "MATE-01".to_string(),
                     nombre: "Mate Imperial".to_string(),
                     variante: String::new(),
@@ -265,6 +267,8 @@ fn buscar_rapido_global_respeta_rbac_y_enmascara_costos() -> TestRes {
                 nota: "Pedido Mate".to_string(),
                 items: vec![PresupuestoItem {
                     producto_id: Some(p.producto.id),
+                    variante_id: None,
+                    serie_id: None,
                     sku: "MATE-01".to_string(),
                     nombre: "Mate Imperial".to_string(),
                     variante: String::new(),
@@ -321,7 +325,7 @@ fn exportar_diagnostico_soporte_no_filtra_secretos_ni_hashes() -> TestRes {
                 id: Some(admin_id),
                 nombre: "Mostrador".to_string(),
                 rol_id: admin_rol,
-                pin: Some("987654".to_string()),
+                pin: Some("482615".to_string()),
                 activo: true,
             },
         )?;
@@ -347,7 +351,7 @@ fn exportar_diagnostico_soporte_no_filtra_secretos_ni_hashes() -> TestRes {
         "pin_hash",
         "argon2",
         "token_hash",
-        "987654",
+        "482615",
         ".key",
         ".pem",
         "private",

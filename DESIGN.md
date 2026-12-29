@@ -1,6 +1,6 @@
 # Sistema de Diseño — Mostrador (Modo *Operate*)
 
-Documentación del sistema visual vigente en **`v0.8.0`** ([src/estilos/tokens.css](src/estilos/tokens.css), [src/estilos/base.css](src/estilos/base.css), [src/estilos/ui.css](src/estilos/ui.css), [src/estilos/impresion.css](src/estilos/impresion.css)), la biblioteca `src/componentes/ui/` y los gates automáticos de calidad visual y accesibilidad WCAG 2.2 AA+.
+Documentación del sistema visual vigente en **`v0.9.0`** ([src/estilos/tokens.css](src/estilos/tokens.css), [src/estilos/base.css](src/estilos/base.css) índice de `base-shell.css` / `base-componentes.css` / `base-formularios.css`, [src/estilos/ui.css](src/estilos/ui.css) índice de `ui-controles.css` / `ui-pos.css` / `ui-overlays.css` / `ui-vistas.css`, [src/estilos/impresion.css](src/estilos/impresion.css)), la biblioteca `src/componentes/ui/` y los gates automáticos de calidad visual y accesibilidad WCAG 2.2 AA+.
 
 ---
 
@@ -19,14 +19,15 @@ Todos los colores viven exclusivamente en `src/estilos/tokens.css` (verificado p
 | `--sidebar-bg` | `#0f172a` | `#080b12` | Navegación lateral |
 | `--sidebar-ink` / `--sidebar-muted` | `#e2e8f0` / `#94a3b8` | `#e2e8f0` / `#94a3b8` | Texto y etiquetas de menú |
 | `--sidebar-active` | `#1d4ed8` | `#2563eb` | Ítem activo del menú |
-| `--accent` / `--accent-ink` | `#1d4ed8` / `#ffffff` | `#2563eb` / `#ffffff` | Acción primaria (Cobalto) |
+| `--accent` / `--accent-ink` | `#1d4ed8` / `#ffffff` | `#2563eb` / `#ffffff` | Acción primaria (Cobalto predeterminado y Lino) |
 | `--accent-soft` / `--accent-text` | `#dbeafe` / `#1e3a8a` | `#172554` / `#93c5fd` | Superficie y texto informativo (incluye `.btn-filtros-con-activos` con contraste AA+ en Obsidiana) |
+| Paleta ArgenPOS (Emerald Ledger v2) | `#006948` / `#ffffff` sobre `#f8f9fa` | `#68dba9` / `#003824` sobre `#111415` | Identidad esmeralda oficial de ArgenPOS en claro (`#006948`) y oscuro (`#68dba9`, nunca texto blanco sobre esmeralda) |
 | `--danger-focus-ring` | `#020617` | `#f8fafc` | Anillo de foco de alto contraste sobre acciones destructivas |
 | `--ok` / `--warn` / `--err` | `#0f6e49` / `#92400e` / `#b91c1c` | `#10b981` / `#f59e0b` / `#ef4444` | Estados semánticos, stock, urgencia de certificados y diferencias de caja |
 | `--cat-1..--cat-8` | Definidos en las 6 combinaciones `tema × paleta` | Definidos en las 6 combinaciones `tema × paleta` | Colores categóricos consistentes y accesibles en gráficos/etiquetas |
 | `--paper-pure-bg` / `--paper-pure-ink` | blanco / negro puro | blanco / negro puro | Render de `<CodigoQr />` apto para cámara/escáner incluso en Obsidiana |
 
-- **Paletas y densidad**: **Predeterminada**, **Lino** (claro) / **Lino Noche** (oscuro) y **ArgenPOS Cobalto** (claro) / **ArgenPOS Noche** (oscuro), más selector de **densidad** (`comoda` / `compacta` vía `data-densidad`) y **6 posiciones de avisos** (`top/bottom × left/center/right`). Todas las 6 combinaciones `tema × paleta` se verifican con `axe-core` en Playwright.
+- **Paletas y densidad**: **Predeterminada**, **Lino** (claro) / **Lino Noche** (oscuro) y **ArgenPOS Esmeralda** (claro) / **ArgenPOS Esmeralda Noche** (oscuro, Emerald Ledger v2), más selector de **densidad** (`comoda` / `compacta` vía `data-densidad`) y **6 posiciones de avisos** (`top/bottom × left/center/right`). Todas las 6 combinaciones `tema × paleta` se verifican con `axe-core` en Playwright.
 
 ---
 
@@ -74,6 +75,6 @@ Todos los colores viven exclusivamente en `src/estilos/tokens.css` (verificado p
 ---
 
 ## 6. Gates automáticos de diseño y accesibilidad
-1. **`scripts/verificar-ui.mjs`** (incluido en `ci.yml`): revisa **`105` archivos en `src/`** (con limpieza segura de comentarios y chequeo multilínea): `0` colores literales o nombrados fuera de `tokens.css`, `0` `style={{}}` fuera de allowlist dinámica, `0` `.tabla-wrap`, `0` `dangerouslySetInnerHTML`/`eval`/`new Function`/`.innerHTML`/`document.write`, `0` `window.open` sin `noopener`, `0` `sonner` fuera de `AvisosToast.tsx`/`avisos.ts`, `0` `parseFloat`/`.toFixed()` en `src/componentes/` y `src/lib/`, `0` `alert/confirm/prompt`, `0` `console.log/debug/info`, `0` `target="_blank"` sin `rel="noopener noreferrer"` y `0` jerga técnica prohibida en UI estándar.
+1. **`scripts/verificar-ui.mjs`** (incluido en `ci.yml`): revisa **`128` archivos en `src/`** (con limpieza segura de comentarios y chequeo multilínea): `0` colores literales o nombrados fuera de `tokens.css`, `0` `style={{}}` fuera de allowlist dinámica, `0` `.tabla-wrap`, `0` `dangerouslySetInnerHTML`/`eval`/`new Function`/`.innerHTML`/`document.write`, `0` `window.open` sin `noopener`, `0` `sonner` fuera de `AvisosToast.tsx`/`avisos.ts`, `0` `parseFloat`/`.toFixed()` en `src/componentes/` y `src/lib/`, `0` `alert/confirm/prompt`, `0` `console.log/debug/info`, `0` `target="_blank"` sin `rel="noopener noreferrer"` y `0` jerga técnica prohibida en UI estándar.
 2. **Playwright + `axe-core`** (`tests/e2e/visual-a11y.spec.ts`, `tests/e2e/r5-blindaje.spec.ts` y `tests/e2e/f8-flujos-reales.spec.ts`, con `reuseExistingServer: false` y cero `waitForTimeout`): **32 pruebas** cubriendo 11 vistas Papel y Obsidiana, las **6 combinaciones `tema × paleta`** (`0` violaciones `axe-core` `critical`/`serious`), viewport mínimo oficial **`960×640`**, `MenuUsuario` agrupado en portal dentro del drawer móvil `960×640` y `390×844` con `tema="sistema"`, toasts Top Layer sobre `<dialog showModal()>`, `@media print` ocultando `#root`/`.capa-toasts`, RBAC real de `cajero` sobre filas renderizadas, `Actualizaciones y novedades` (admin instala / cajero solo lectura), `PaletaComandos`, `thead th` sticky tras scroll interno, aviso de `60 s` del escáner móvil en topbar + `respaldo_restaurado`, `pos worst`, `break-ui` y `ModalEscanerMovil`.
 3. **Identidad visual**: isotipo vectorial en [assets/logo-mostrador.svg](assets/logo-mostrador.svg) y generador de iconos en [scripts/generar-iconos.py](scripts/generar-iconos.py).

@@ -161,10 +161,16 @@ export const TITULOS_VISTA: Record<VistaApp, string> = {
 /** Evento global emitido tras mutar datos operativos para refrescar paneles y alertas. */
 export const EVENTO_DATOS_ACTUALIZADOS = "mostrador:datos-actualizados";
 
+/** Detalle opcional del evento de datos actualizados para filtrar el emisor. */
+export interface DetalleDatosActualizados {
+  origen?: string;
+}
+
 /** Notifica al resto de la interfaz que hubo un cambio de datos persistidos. */
-export function emitirDatosActualizados(): void {
+export function emitirDatosActualizados(origen?: string): void {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent(EVENTO_DATOS_ACTUALIZADOS));
+  const detail: DetalleDatosActualizados = origen ? { origen } : {};
+  window.dispatchEvent(new CustomEvent<DetalleDatosActualizados>(EVENTO_DATOS_ACTUALIZADOS, { detail }));
 }
 
 export const EVENTO_SELECCIONAR_ENTIDAD = "mostrador:seleccionar-entidad";

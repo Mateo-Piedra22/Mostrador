@@ -41,10 +41,12 @@ En cada `push` y `pull_request` a `main`, `ci.yml` ejecuta **4 jobs paralelos** 
 
 ## 3. Publicar una nueva versión (`vX.Y.Z`)
 
-1. Actualizá el número de versión en los **tres** archivos sincronizados:
+1. Actualizá el número de versión en los **archivos sincronizados**:
    - `package.json`
    - `src-tauri/Cargo.toml`
+   - `src-tauri/Cargo.lock`
    - `src-tauri/tauri.conf.json`
+   - `src/lib/version.ts` (`VERSION_APP`) y la entrada superior de `CHANGELOG.md`
 2. Regenerá documentación si hubo cambios SQL o IPC y verificá todos los gates localmente:
    ```powershell
    pnpm docs:generar
@@ -58,8 +60,8 @@ En cada `push` y `pull_request` a `main`, `ci.yml` ejecuta **4 jobs paralelos** 
 3. Commiteá (Conventional Commits en español — recordá que `cliff.toml` usa `filter_unconventional = true`) y creá el tag anotado con prefijo `v`:
    ```powershell
    git add -A
-   git commit -m "chore(release): preparar v0.8.0"
-   git tag -a v0.8.0 -m "Mostrador v0.8.0"
+   git commit -m "chore(release): preparar v0.9.0"
+   git tag -a v0.9.0 -m "Mostrador v0.9.0"
    git push origin main --tags
    ```
 4. El workflow **`release.yml`** (actions pineadas por SHA, Node **`22.22.2`**, `permissions: contents: read` por defecto) ejecuta **4 jobs paralelos de verificación** antes de compilar:
@@ -75,7 +77,7 @@ En cada `push` y `pull_request` a `main`, `ci.yml` ejecuta **4 jobs paralelos** 
    - Valida la estructura de `latest.json` (`version`, `pub_date`, `platforms["windows-x86_64"].{url,signature}`).
    - Calcula y sube **`SHA256SUMS.txt`** de los `.exe` y `.sig` generados.
 
-*(Mejora pendiente para `release.yml`: fijar `$ErrorActionPreference = 'Stop'` en los pasos `pwsh`, `BED-092`.)*
+`release.yml` fija `$ErrorActionPreference = 'Stop'` en todos los pasos `pwsh` para abortar ante errores nativos (`BED-092` resuelto en `v0.9.0`).
 
 ---
 

@@ -41,6 +41,8 @@ export function SeccionRespaldos({
   const [respaldos, setRespaldos] = useState<ArchivoRespaldo[]>([]);
   const [respaldoARestaurar, setRespaldoARestaurar] = useState<ArchivoRespaldo | null>(null);
   const [procesando, setProcesando] = useState(false);
+  const [passphrasePortable, setPassphrasePortable] = useState("");
+  const [passphraseRestaurar, setPassphraseRestaurar] = useState("");
 
   const cargar = useCallback(async () => {
     if (!puedeBackup) return;
@@ -75,7 +77,8 @@ export function SeccionRespaldos({
     }
     setProcesando(true);
     try {
-      const arch = await crearRespaldoComprimido();
+      const arch = await crearRespaldoComprimido(passphrasePortable);
+      setPassphrasePortable("");
       notificar({
         id: "respaldos-crear-ok",
         tono: "exito",
@@ -122,8 +125,12 @@ export function SeccionRespaldos({
     if (!respaldoARestaurar) return;
     setProcesando(true);
     try {
-      const res = await restaurarRespaldo(respaldoARestaurar.nombre);
+      const res = await restaurarRespaldo(
+        respaldoARestaurar.nombre,
+        passphraseRestaurar,
+      );
       setRespaldoARestaurar(null);
+      setPassphraseRestaurar("");
       limpiarIdempotenciaVenta();
       limpiarTokenSesion();
       try {
@@ -256,6 +263,24 @@ export function SeccionRespaldos({
             </label>
           </div>
 
+          <div className="campo">
+            <label htmlFor="ssot-resp-passphrase">Contraseña portable (opcional)</label>
+            <input
+              id="ssot-resp-passphrase"
+              type="password"
+              autoComplete="new-password"
+              maxLength={128}
+              placeholder="Vacío = cifrado local con DPAPI de Windows"
+              value={passphrasePortable}
+              disabled={!puedeBackup}
+              onChange={(e) => setPassphrasePortable(e.target.value)}
+            />
+            <span className="texto-suave">
+              Los respaldos siempre se cifran. Si definís una contraseña portable podrás
+              restaurarlos en otra PC; si la olvidás, no hay forma de recuperar el respaldo.
+            </span>
+          </div>
+
           <div className="acciones-fila">
             <button type="submit" className="btn btn-sm" disabled={!puedeBackup || procesando}>
               Guardar política
@@ -317,8 +342,29 @@ export function SeccionRespaldos({
         peligroso
         procesando={procesando}
         onConfirmar={() => void confirmarRestauracion()}
-        onCancelar={() => setRespaldoARestaurar(null)}
-      />
+        onCancelar={() => {
+          setRespaldoARestaurar(null);
+          setPassphraseRestaurar("");
+        }}
+      >
+        <div className="campo">
+          <label htmlFor="ssot-resp-restaurar-pass">Contraseña portable (si corresponde)</label>
+          <input
+            id="ssot-resp-restaurar-pass"
+            data-campo-dialogo="true"
+            type="password"
+            autoComplete="off"
+            maxLength={128}
+            placeholder="Dejalo vacío si el respaldo es local de esta PC"
+            value={passphraseRestaurar}
+            disabled={procesando}
+            onChange={(e) => setPassphraseRestaurar(e.target.value)}
+          />
+          <span className="texto-suave">
+            Si el respaldo se creó con contraseña portable en otra PC, ingresala acá.
+          </span>
+        </div>
+      </DialogoConfirmacion>
     </SeccionCard>
   );
 }

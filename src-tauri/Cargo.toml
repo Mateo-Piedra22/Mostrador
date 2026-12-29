@@ -1,6 +1,6 @@
 [package]
 name = "mostrador"
-version = "0.8.0"
+version = "0.9.0"
 description = "Mostrador — ArgenPOS Lite: sistema POS y gestión comercial local-first para Argentina."
 authors = ["Mostrador"]
 edition = "2021"
@@ -28,6 +28,7 @@ rand = "0.8"
 sha2 = "0.10"
 subtle = "2"
 hex = "0.4"
+chacha20poly1305 = { version = "0.10", features = ["alloc"] }
 flate2 = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -37,6 +38,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 quick-xml = "0.42"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
+# M12: crates.io solo publica cms 0.3.0-rc.2 (sin estable 0.3.x al 2026-12-29).
+# Uso encapsulado exclusivamente en `arca/wsaa.rs::firmar_tra_cms_der` y verificado en tests DER.
 cms = { version = "0.3.0-rc.2", features = ["builder", "pem", "std"] }
 der = { version = "0.8", features = ["alloc", "pem", "std"] }
 pkcs8 = { version = "0.11", features = ["pem", "std"] }

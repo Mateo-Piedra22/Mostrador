@@ -10,7 +10,7 @@ Mostrador administra dinero real, cuentas corrientes, credenciales fiscales y op
 - **Autorización estricta (`BE-04`, `BE-06..09`, `BED-002`, `BED-019`, `BED-020`)**:
   - Token **CSPRNG single-use** de supervisor sin bypass entre operaciones: un token emitido para `pos.discount` no autoriza `pos.price_override` (`presupuestos.rs` y `ventas.rs`).
   - Aislamiento de fallos en `autorizar_supervisor` por `(actor_id, supervisor)` para impedir que un cajero bloquee el login del Administrador (DoS interno).
-  - RBAC de mínimo privilegio verificado en los **148 comandos** (`docs/COMANDOS_IPC.md`), incluyendo helpers locales (`exigir_operador_escaner`) y `obtener_historial_cambios` (solo lectura pública de `CHANGELOG.md` embebido).
+  - RBAC de mínimo privilegio verificado en los **149 comandos** (`docs/COMANDOS_IPC.md`), incluyendo helpers locales (`exigir_operador_escaner`) y `obtener_historial_cambios` (solo lectura pública de `CHANGELOG.md` embebido).
   - **Ley 25.326**: `exportar_datos_cliente` exige `audit.view` y `anonimizar_cliente` exige `config.manage` (prohibidos para `cajero`).
   - `costo_centavos: Option<i64>` protegido por `catalog.see_cost` y cierre ciego de caja real sin filtrar subtotales.
 - **Secretos en reposo (`arca/secretos.rs`)**: cifrado **DPAPI `CurrentUser`** en Windows (por `stdin`, sin env/args CLI de secretos, timeout `10 s`, `CREATE_NO_WINDOW`, sin `unsafe`) para clave privada ARCA, tokens TA WSAA y Access Token de Mercado Pago. En SQLite solo se guarda el marcador `'dpapi'`; fuera de Windows en producción se rechaza guardar secretos en texto plano (sin fallback `MST_LOCAL_V1:`).
@@ -22,13 +22,13 @@ Mostrador administra dinero real, cuentas corrientes, credenciales fiscales y op
   - CSV (`es-AR`) con neutralización anti *formula injection* y tope de `15 MB` en frontend.
 - **Concurrencia sin bloqueo**: comandos HTTPS de ARCA/Mercado Pago y `iniciar_servidor_escaner_movil` se ejecutan en `async`/`spawn_blocking` sin retener `Mutex<Connection>` durante I/O de red (`BED-004`).
 - **Higiene frontend y anti-XSS**:
-  - ESLint (`no-restricted-syntax`), `tsconfig.e2e.json` y `scripts/verificar-ui.mjs` (`105` archivos) prohíben `dangerouslySetInnerHTML`, `eval(`, `new Function`, `.innerHTML`/`.outerHTML`, `document.write(`, `window.open(` sin `noopener`, `import ... from "sonner"` fuera de `AvisosToast.tsx`/`avisos.ts`, `parseFloat`/`.toFixed()` en `src/componentes/` y `src/lib/`, `alert/confirm/prompt`, `console.log/debug/info`, `target="_blank"` sin `rel="noopener noreferrer"`, colores literales o nombrados fuera de `tokens.css` y `style={{}}` fuera de allowlist dinámica.
-  - `scripts/verificar-ipc.mjs` valida los **148 comandos** IPC en `.ts`/`.tsx`, eventos `escaner-movil://*` y `actualizacion://*` y paridad 1:1 con `fixtures/contratos.json`.
+  - ESLint (`no-restricted-syntax`), `tsconfig.e2e.json` y `scripts/verificar-ui.mjs` (`128` archivos) prohíben `dangerouslySetInnerHTML`, `eval(`, `new Function`, `.innerHTML`/`.outerHTML`, `document.write(`, `window.open(` sin `noopener`, `import ... from "sonner"` fuera de `AvisosToast.tsx`/`avisos.ts`, `parseFloat`/`.toFixed()` en `src/componentes/` y `src/lib/`, `alert/confirm/prompt`, `console.log/debug/info`, `target="_blank"` sin `rel="noopener noreferrer"`, colores literales o nombrados fuera de `tokens.css` y `style={{}}` fuera de allowlist dinámica.
+  - `scripts/verificar-ipc.mjs` valida los **149 comandos** IPC en `.ts`/`.tsx`, eventos `escaner-movil://*` y `actualizacion://*` y paridad 1:1 con `fixtures/contratos.json`.
   - Etiquetas de barras y `<CodigoQr />` se renderizan como `<svg>` declarativo en React JSX (cero CDN externo; cero QR falso FNV-1a).
   - CSP estricta en `src-tauri/tauri.conf.json` y capacidades mínimas en `src-tauri/capabilities/default.json`.
 - **Bloqueo de instancia única, integridad histórica y ubicación de datos**:
   - `mostrador.lock` en `<dir_datos>` evita abrir simultáneamente dos procesos sobre la misma base SQLite WAL.
-  - Tablas históricas (`venta_item_lotes.{producto_id,lote_id}`, `cliente_movimientos.cliente_id`, `proveedor_movimientos`, `movimientos_stock`, `historial_precios` y `producto_series`) usan `ON DELETE RESTRICT` (migraciones `016`–`017`) para impedir borrado en cascada accidental, junto con FKs `medio_pago_codigo -> medios_pago(codigo)` y `CHECK`s de integridad (`66/66` FKs indexadas).
+  - Tablas históricas (`venta_item_lotes.{producto_id,lote_id}`, `cliente_movimientos.cliente_id`, `proveedor_movimientos`, `movimientos_stock`, `historial_precios` y `producto_series`) usan `ON DELETE RESTRICT` (migraciones `016`–`018`) para impedir borrado en cascada accidental, junto con FKs `medio_pago_codigo -> medios_pago(codigo)` y `CHECK`s de integridad (`70/70` FKs indexadas).
   - Detección de carpetas sincronizadas (**OneDrive**) en `logging.rs` y exposición de `en_onedrive` en `exportar_diagnostico_soporte`.
   - `obtener_perfil_comercio` devuelve únicamente perfil mínimo (`publico: true`, `preferencias_json: "{}"`) antes del login; las preferencias reales viven aisladas en `usuario_preferencias`.
 - **Auditoría de dependencias y cadena de suministro en CI**:

@@ -250,13 +250,25 @@ export function TabBalanzasPromos({
     }
 
     const prodIdTrim = editPromoProdIdTexto.trim();
-    if (prodIdTrim) {
-      const parsedProdId = parsearEnteroNoNegativo(prodIdTrim);
-      if (parsedProdId === null || parsedProdId <= 0) {
-        onMensaje({ tipo: "err", texto: "El ID de producto debe ser un entero positivo." });
+    const parsedProdId = parsearEnteroNoNegativo(prodIdTrim);
+    if (parsedProdId === null || parsedProdId <= 0) {
+      onMensaje({
+        tipo: "err",
+        texto: "Indicá el ID de producto al que se aplica la promoción (entero positivo).",
+      });
+      return;
+    }
+    payloadRegla["producto_id"] = parsedProdId;
+    if (promoTipo === "combo") {
+      const pc = payloadRegla["precio_centavos"];
+      if (typeof pc !== "number" || !Number.isInteger(pc) || pc < 0) {
+        onMensaje({
+          tipo: "err",
+          texto:
+            'La regla combo requiere "precio_centavos" (entero no negativo); por ejemplo {"producto_id": 1, "precio_centavos": 1500}.',
+        });
         return;
       }
-      payloadRegla["producto_id"] = parsedProdId;
     }
 
     if (editPromoDesde && editPromoHasta && editPromoHasta < editPromoDesde) {
@@ -470,9 +482,13 @@ export function TabBalanzasPromos({
                     id="promo-combo-json"
                     rows={2}
                     className="mono"
+                    placeholder='{"producto_id": 1, "precio_centavos": 1500, "descripcion": "Combo"}'
                     value={reglasComboJson}
                     onChange={(e) => setReglasComboJson(e.target.value)}
                   />
+                  <small className="texto-suave">
+                    Requiere <code>precio_centavos</code> y aplica al producto indicado arriba.
+                  </small>
                 </div>
               )}
               <div className="campo">
@@ -494,13 +510,14 @@ export function TabBalanzasPromos({
                 />
               </div>
               <div className="campo">
-                <label htmlFor="promo-prod-id">ID de producto (opcional)</label>
+                <label htmlFor="promo-prod-id">ID de producto (obligatorio)</label>
                 <input
                   id="promo-prod-id"
                   type="text"
                   inputMode="numeric"
                   className="mono"
-                  placeholder="Todos si queda vacío"
+                  placeholder="Ej. 12"
+                  aria-required="true"
                   value={editPromoProdIdTexto}
                   onChange={(e) => setEditPromoProdIdTexto(e.target.value)}
                 />

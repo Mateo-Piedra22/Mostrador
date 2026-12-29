@@ -116,9 +116,9 @@ export function MenuUsuario({
     },
     {
       valor: "argenpos",
-      etiqueta: esOscuro ? "ArgenPOS Noche" : "ArgenPOS Cobalto",
-      etiquetaCorta: esOscuro ? "ArgenPOS N." : "ArgenPOS",
-      aria: esOscuro ? "Paleta ArgenPOS Noche" : "Paleta ArgenPOS Cobalto",
+      etiqueta: esOscuro ? "ArgenPOS Esmeralda Noche" : "ArgenPOS Esmeralda",
+      etiquetaCorta: esOscuro ? "Esmeralda Noche" : "Esmeralda",
+      aria: esOscuro ? "Paleta ArgenPOS Esmeralda Noche" : "Paleta ArgenPOS Esmeralda",
       claseSwatch: "menu-swatch-argenpos",
     },
   ];

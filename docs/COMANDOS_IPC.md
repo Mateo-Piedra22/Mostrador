@@ -2,8 +2,8 @@
 
 > **Archivo generado automáticamente** por `scripts/generar-docs.mjs`. No editar a mano.
 
-- **Comandos declarados**: 148
-- **Comandos registrados en `src-tauri/src/lib.rs`**: 148
+- **Comandos declarados**: 149
+- **Comandos registrados en `src-tauri/src/lib.rs`**: 149
 
 | Comando | Tipo | Registrado | Permiso / Auth | Origen | Descripción |
 | --- | --- | :---: | --- | --- | --- |
@@ -127,6 +127,7 @@
 | `guardar_carrito_activo` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Persiste el carrito activo actual. |
 | `aparcar_carrito` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Pone en espera el carrito actual y limpia el ticket activo. |
 | `retomar_carrito` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Retoma un ticket en espera. |
+| `descartar_carrito_espera` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Descarta un ticket en espera de forma atómica sin tocar el carrito activo (A2). |
 | `confirmar_venta` | Async | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Confirma una venta en una única transacción ACID (requiere `pos.sell`). Si `impresion_automatica` está activa y falla la impresora, NO revierte la venta e informa en `advertencia_impresion`. La impresión TCP/Spooler se ejecuta en `spawn_blocking` fuera de `Mutex<Connection>` y del hilo IPC. |
 | `listar_ventas` | Sync | Sí | `sales.view` | `src-tauri/src/comandos/transacciones.rs` | Lista ventas con filtros combinables (requiere `sales.view`). |
 | `obtener_venta_detalle` | Sync | Sí | `sales.view` | `src-tauri/src/comandos/transacciones.rs` | Obtiene el detalle completo de un ticket de venta (requiere `sales.view`). |

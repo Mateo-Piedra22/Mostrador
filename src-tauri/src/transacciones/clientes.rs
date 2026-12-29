@@ -625,6 +625,28 @@ pub fn anonimizar_cliente(
         ));
     }
     let alias = format!("Cliente anonimizado #{cliente_id}");
+    let reemplazo_pii = "[DATO SUPRIMIDO Ley 25.326]";
+    let pii_original: Vec<String> = [
+        cli.nombre.trim().to_string(),
+        cli.documento.trim().to_string(),
+        cli.email.trim().to_string(),
+        cli.telefono.trim().to_string(),
+        cli.direccion.trim().to_string(),
+    ]
+    .into_iter()
+    .filter(|v| v.len() >= 3)
+    .collect();
+    let sanitizar = |texto: &str| -> String {
+        let mut out = texto.to_string();
+        for valor in &pii_original {
+            out = out.replace(valor, reemplazo_pii);
+            let minus = valor.to_lowercase();
+            if minus != *valor {
+                out = out.replace(&minus, reemplazo_pii);
+            }
+        }
+        out
+    };
     // Preservar respaldo legal ARCA: si el cliente tiene comprobantes con CAE emitido,
     // conservar nombre, documento, condición IVA y domicilio fiscal en `clientes` y en esas ventas.
     let tiene_facturas_cae: i64 = tx.query_row(
@@ -676,6 +698,77 @@ pub fn anonimizar_cliente(
         "UPDATE presupuestos SET cliente_nombre = ?1 WHERE cliente_id = ?2",
         params![alias, cliente_id],
     )?;
+
+    // M8: completar anonimización Ley 25.326 en auditoría, carritos activos y cola ARCA pendiente.
+    if !pii_original.is_empty() {
+        let filas_aud: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, detalle FROM auditoria")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        for (aud_id, detalle) in filas_aud {
+            let limpio = sanitizar(&detalle);
+            if limpio != detalle {
+                tx.execute(
+                    "UPDATE auditoria SET detalle = ?1 WHERE id = ?2",
+                    params![limpio, aud_id],
+                )?;
+            }
+        }
+        let carritos: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, estado_json FROM carritos_activos")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        for (car_id, estado_json) in carritos {
+            let mut nuevo = sanitizar(&estado_json);
+            if let Ok(mut valor) = serde_json::from_str::<serde_json::Value>(&estado_json) {
+                if valor.get("cliente_id").and_then(|v| v.as_i64()) == Some(cliente_id) {
+                    if let Some(obj) = valor.as_object_mut() {
+                        obj.insert("cliente_id".to_string(), serde_json::Value::Null);
+                    }
+                    if let Ok(serializado) = serde_json::to_string(&valor) {
+                        nuevo = sanitizar(&serializado);
+                    }
+                }
+            }
+            if nuevo != estado_json {
+                tx.execute(
+                    "UPDATE carritos_activos SET estado_json = ?1 WHERE id = ?2",
+                    params![nuevo, car_id],
+                )?;
+            }
+        }
+        let cola_pendiente: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, payload_json FROM cola_arca
+                 WHERE estado = 'pendiente'
+                   AND (doc_nro = ?1
+                        OR venta_id IN (SELECT id FROM ventas WHERE cliente_id = ?2))",
+            )?;
+            let rows = stmt
+                .query_map(params![cli.documento, cliente_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        for (cola_id, payload_json) in cola_pendiente {
+            let limpio = sanitizar(&payload_json);
+            tx.execute(
+                "UPDATE cola_arca
+                 SET payload_json = ?1, doc_nro = '0', doc_tipo = 99,
+                     condicion_iva_receptor_id = 5
+                 WHERE id = ?2 AND estado = 'pendiente'",
+                params![limpio, cola_id],
+            )?;
+        }
+    }
+
     seguridad::registrar_auditoria(
         &tx,
         Some(actor),

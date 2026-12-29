@@ -320,12 +320,18 @@ pub fn guardar_config_respaldo(
 pub async fn crear_respaldo_comprimido(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
+    passphrase: Option<String>,
 ) -> Result<ArchivoRespaldo, ErrorMostrador> {
     let _actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "backup.manage"))?;
     let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
+    let pass = passphrase.filter(|p| !p.trim().is_empty());
     tauri::async_runtime::spawn_blocking(move || {
-        respaldos::crear_respaldo_comprimido_sin_lock(&bd_clon, &dir)
+        respaldos::crear_respaldo_comprimido_sin_lock_con_passphrase(
+            &bd_clon,
+            &dir,
+            pass.as_deref(),
+        )
     })
     .await
     .map_err(|e| ErrorMostrador::Io(format!("Error creando respaldo comprimido: {e}")))?
@@ -461,14 +467,17 @@ pub async fn restaurar_respaldo(
     gestor_escaner: State<'_, crate::escaner::servidor::GestorEscanerMovil>,
     token: Option<String>,
     nombre_archivo: String,
+    passphrase: Option<String>,
 ) -> Result<ResultadoRestauracion, ErrorMostrador> {
     let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "backup.manage"))?;
     let bd_clon = bd.inner().clone();
     let nombre_clon = nombre_archivo.clone();
-    let resultado =
-        tauri::async_runtime::spawn_blocking(move || bd_clon.restaurar_respaldo(&nombre_clon))
-            .await
-            .map_err(|e| ErrorMostrador::Io(format!("Error restaurando respaldo: {e}")))??;
+    let pass = passphrase.filter(|p| !p.trim().is_empty());
+    let resultado = tauri::async_runtime::spawn_blocking(move || {
+        bd_clon.restaurar_respaldo_con_passphrase(&nombre_clon, pass.as_deref())
+    })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error restaurando respaldo: {e}")))??;
     gestor_escaner.detener_con_motivo(
         "respaldo_restaurado",
         "Se restauró un respaldo y se detuvo el escáner móvil.",

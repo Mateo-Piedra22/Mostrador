@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Extension, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Query, Request, State};
 use axum::http::header::{
     HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
 };
@@ -23,6 +23,7 @@ use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use rand::RngCore;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -35,7 +36,9 @@ use crate::error::ErrorMostrador;
 use crate::escaner::certificados::{
     emitir_material_tls_lan, generar_mobileconfig_ios, generar_o_cargar_ca,
 };
-use crate::escaner::webapp_movil::{CSS_MOVIL, HTML_VIA_A, HTML_VIA_B, JS_MOVIL};
+use crate::escaner::webapp_movil::{
+    generar_html_bootstrap_http, CSS_MOVIL, HTML_VIA_A, HTML_VIA_B, JS_BOOTSTRAP, JS_MOVIL,
+};
 use crate::escaner::{
     self, DispositivoEscaner, EstadoServidorEscaner, EventoExpiradoEscanerMovil,
     EventoLecturaEscanerMovil, EventoPorVencerEscanerMovil, ModoEscanerMovil, MAX_DECODE_BYTES,
@@ -293,6 +296,20 @@ struct ContextoHttp {
     gestor: GestorEscanerMovil,
     bd: BaseDatos,
     sem_blocking: Arc<tokio::sync::Semaphore>,
+    /// `true` solo en el listener HTTP `48732`: exige token de bootstrap para
+    /// descargar la CA y no expone el router API completo (A1).
+    exigir_token_bootstrap: bool,
+}
+
+/// Calcula la huella SHA-256 en hexadecimal mayúscula separada por dos puntos.
+#[must_use]
+pub(crate) fn huella_sha256_ca(ca_der: &[u8]) -> String {
+    let digest = Sha256::digest(ca_der);
+    digest
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 impl GestorEscanerMovil {
@@ -416,12 +433,21 @@ impl GestorEscanerMovil {
             });
         }
 
-        let ctx_http = ContextoHttp {
+        let sem_blocking = Arc::new(tokio::sync::Semaphore::new(MAX_TAREAS_BLOCKING));
+        let router = construir_router(ContextoHttp {
             gestor: self.clone(),
             bd: bd.clone(),
-            sem_blocking: Arc::new(tokio::sync::Semaphore::new(MAX_TAREAS_BLOCKING)),
-        };
-        let router = construir_router(ctx_http);
+            sem_blocking: Arc::clone(&sem_blocking),
+            exigir_token_bootstrap: false,
+        });
+        // A1: `:48732` solo expone bootstrap/redirect con huella SHA-256 visible y
+        // descarga de CA con token de emparejamiento; nunca el router API completo.
+        let router_http = construir_router_bootstrap_http(ContextoHttp {
+            gestor: self.clone(),
+            bd: bd.clone(),
+            sem_blocking,
+            exigir_token_bootstrap: true,
+        });
         let acceptor = TlsAcceptor::from(tls_material.server_config);
         let sem_tcp = Arc::new(tokio::sync::Semaphore::new(MAX_CONEXIONES_TCP));
 
@@ -494,7 +520,7 @@ impl GestorEscanerMovil {
                             drop(stream);
                             continue;
                         };
-                        let app_conn = router.clone().layer(Extension(peer.ip()));
+                        let app_conn = router_http.clone().layer(Extension(peer.ip()));
                         let mut rx_conn = rx_http.clone();
                         let conns_item = Arc::clone(&conns_http);
                         tauri::async_runtime::spawn(async move {
@@ -677,6 +703,14 @@ impl GestorEscanerMovil {
                 ses.aviso_en_utc = calcular_aviso_en_utc(expira_en_utc);
                 ses.aviso_emitido = false;
                 ses.token_maestro = token_maestro;
+                // Baja: rotar tokens de dispositivos aprobados al extender la sesión.
+                for disp in ses.dispositivos.iter_mut().filter(|d| d.aprobado) {
+                    let mut nuevo_tok = [0_u8; 32];
+                    rand::thread_rng().fill_bytes(&mut nuevo_tok);
+                    disp.token_dispositivo = URL_SAFE_NO_PAD.encode(nuevo_tok);
+                    disp.ultima_actividad = ahora_local_iso();
+                    disp.ultimo_instant = Instant::now();
+                }
                 false
             }
         };
@@ -804,6 +838,7 @@ impl GestorEscanerMovil {
                 url_http_fallback: None,
                 url_cert_crt: None,
                 url_cert_ios: None,
+                ca_huella_sha256: String::new(),
                 qr_https: None,
                 qr_http_fallback: None,
                 modo: ModoEscanerMovil::PosVenta,
@@ -822,11 +857,15 @@ impl GestorEscanerMovil {
             "http://{}:{}/f#{}",
             ses.ip_lan, ses.puerto_http, ses.token_maestro
         );
-        let url_cert_crt = format!("http://{}:{}/cert.crt", ses.ip_lan, ses.puerto_http);
-        let url_cert_ios = format!(
-            "http://{}:{}/mostrador-ca.mobileconfig",
-            ses.ip_lan, ses.puerto_http
+        let url_cert_crt = format!(
+            "http://{}:{}/cert.crt?t={}",
+            ses.ip_lan, ses.puerto_http, ses.token_maestro
         );
+        let url_cert_ios = format!(
+            "http://{}:{}/mostrador-ca.mobileconfig?t={}",
+            ses.ip_lan, ses.puerto_http, ses.token_maestro
+        );
+        let ca_huella_sha256 = huella_sha256_ca(&ses.ca_der);
         let qr_https = qr_matriz::generar_qr_svg_geometria(&url_https).ok();
         let qr_http_fallback = qr_matriz::generar_qr_svg_geometria(&url_http).ok();
         let ahora = Instant::now();
@@ -859,6 +898,7 @@ impl GestorEscanerMovil {
             url_http_fallback: Some(url_http),
             url_cert_crt: Some(url_cert_crt),
             url_cert_ios: Some(url_cert_ios),
+            ca_huella_sha256,
             qr_https,
             qr_http_fallback,
             modo: ses.modo,
@@ -870,737 +910,10 @@ impl GestorEscanerMovil {
     }
 }
 
-fn con_headers_seguridad(mut resp: Response) -> Response {
-    let h = resp.headers_mut();
-    h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(
-        HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        HeaderName::from_static("x-frame-options"),
-        HeaderValue::from_static("DENY"),
-    );
-    h.insert(
-        HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
-    );
-    h.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP_MOVIL));
-    resp
-}
-
-fn codigo_error_por_status(status: StatusCode) -> &'static str {
-    match status {
-        StatusCode::BAD_REQUEST => "SOLICITUD_INVALIDA",
-        StatusCode::UNAUTHORIZED => "NO_AUTORIZADO",
-        StatusCode::FORBIDDEN => "PROHIBIDO",
-        StatusCode::NOT_FOUND => "NO_ENCONTRADO",
-        StatusCode::GONE => "SESION_EXPIRADA",
-        StatusCode::TOO_MANY_REQUESTS => "DEMASIADOS_INTENTOS",
-        StatusCode::SERVICE_UNAVAILABLE => "SERVIDOR_DETENIDO",
-        _ => "ERROR_INTERNO",
-    }
-}
-
-fn respuesta_error_codigo(status: StatusCode, codigo: &str, msg: &str) -> Response {
-    con_headers_seguridad(
-        (
-            status,
-            Json(serde_json::json!({ "ok": false, "codigo": codigo, "error": msg })),
-        )
-            .into_response(),
-    )
-}
-
-fn respuesta_error(status: StatusCode, msg: &str) -> Response {
-    respuesta_error_codigo(status, codigo_error_por_status(status), msg)
-}
-
-fn respuesta_sesion_expirada() -> Response {
-    respuesta_error_codigo(
-        StatusCode::GONE,
-        "SESION_EXPIRADA",
-        "La sesión del escáner venció. Volvé a escanear el QR.",
-    )
-}
-
-fn extraer_bearer(headers: &HeaderMap) -> Option<&str> {
-    let val = headers.get("authorization")?.to_str().ok()?;
-    val.strip_prefix("Bearer ")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn construir_router(ctx: ContextoHttp) -> Router {
-    let rutas_lectura = Router::new()
-        .route(
-            "/api/lectura",
-            post(ruta_lectura).layer(DefaultBodyLimit::max(4_500_000)),
-        )
-        .layer(middleware::from_fn_with_state(
-            ctx.clone(),
-            middleware_preauth_lectura,
-        ));
-    let rutas_imagen = Router::new()
-        .route(
-            "/api/decodificar-imagen",
-            post(ruta_decodificar_imagen).layer(DefaultBodyLimit::max(MAX_DECODE_BYTES)),
-        )
-        .layer(middleware::from_fn_with_state(
-            ctx.clone(),
-            middleware_preauth_imagen,
-        ));
-    Router::new()
-        .route("/", get(ruta_via_a))
-        .route("/s", get(ruta_via_a))
-        .route("/f", get(ruta_via_b))
-        .route("/estilos.css", get(ruta_css))
-        .route("/app.js", get(ruta_js))
-        .route("/cert.crt", get(ruta_cert_crt))
-        .route("/mostrador-ca.mobileconfig", get(ruta_mobileconfig))
-        .route(
-            "/api/emparejar",
-            post(ruta_emparejar).layer(DefaultBodyLimit::max(16 * 1024)),
-        )
-        .route("/api/estado", get(ruta_estado))
-        .merge(rutas_lectura)
-        .merge(rutas_imagen)
-        .with_state(ctx)
-}
-
-/// Construye un router real para pruebas de integración TCP en `127.0.0.1:0` (sin Tauri `AppHandle`).
+#[path = "servidor_http.rs"]
+mod servidor_http;
+use servidor_http::{construir_router, construir_router_bootstrap_http};
 #[cfg(test)]
-pub(crate) fn construir_router_prueba(gestor: GestorEscanerMovil, bd: BaseDatos) -> Router {
-    construir_router(ContextoHttp {
-        gestor,
-        bd,
-        sem_blocking: Arc::new(tokio::sync::Semaphore::new(MAX_TAREAS_BLOCKING)),
-    })
-}
-
-/// Inicializa una sesión activa sintética para pruebas TCP reales (`axum`).
-#[cfg(test)]
-pub(crate) fn instalar_sesion_prueba(
-    gestor: &GestorEscanerMovil,
-    modo: ModoEscanerMovil,
-    expira_en_utc: chrono::DateTime<Utc>,
-    token_dispositivo: &str,
-) {
-    let (shutdown_tx, _rx) = watch::channel(false);
-    if let Ok(mut guard) = gestor.inner.lock() {
-        *guard = Some(SesionActiva {
-            ip_lan: "127.0.0.1".to_string(),
-            puerto_https: PUERTO_HTTPS_DEFECTO,
-            puerto_http: PUERTO_HTTP_FALLBACK_DEFECTO,
-            token_maestro: "tok-maestro-test".to_string(),
-            modo,
-            nombre_comercio: "Mostrador Test".to_string(),
-            ca_der: Vec::new(),
-            expira_en_iso: expira_en_utc.to_rfc3339(),
-            expira_en_utc,
-            aviso_en_utc: calcular_aviso_en_utc(expira_en_utc),
-            aviso_emitido: false,
-            ttl_min: 10,
-            dispositivos: vec![DispositivoInterno {
-                id: "dev-test-1".to_string(),
-                token_dispositivo: token_dispositivo.to_string(),
-                nombre: "Celular Test".to_string(),
-                ip: "127.0.0.1".to_string(),
-                aprobado: true,
-                codigo_sas: "1234".to_string(),
-                lecturas: 0,
-                ultima_actividad: ahora_local_iso(),
-                ultimo_instant: Instant::now(),
-                expira_en_utc: None,
-            }],
-            limitador: LimitadorTasa::nuevo(),
-            shutdown_tx,
-            app: None,
-            conexiones_activas: Arc::new(AtomicUsize::new(0)),
-        });
-    }
-}
-
-/// Valida Bearer, vigencia, aprobación y rate-limit **antes** de leer cuerpos grandes (`N-P1-20`).
-fn validar_preauth_y_rate_limit(
-    ctx: &ContextoHttp,
-    peer_ip: IpAddr,
-    headers: &HeaderMap,
-    bucket_prefijo: &str,
-    max_hits: u32,
-    contar_lectura: bool,
-) -> Result<DispositivoAutenticado, Response> {
-    let Some(tok) = extraer_bearer(headers) else {
-        return Err(respuesta_error(
-            StatusCode::UNAUTHORIZED,
-            "Falta token de dispositivo.",
-        ));
-    };
-    let Ok(mut guard) = ctx.gestor.inner.lock() else {
-        return Err(respuesta_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Error interno.",
-        ));
-    };
-    let Some(ref mut ses) = *guard else {
-        return Err(respuesta_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Servidor detenido.",
-        ));
-    };
-    if !ses
-        .limitador
-        .permitir(peer_ip, &format!("{bucket_prefijo}:ip"), max_hits, 60)
-    {
-        return Err(respuesta_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Límite de solicitudes excedido. Esperá unos segundos.",
-        ));
-    }
-    let ahora = Utc::now();
-    if sesion_expirada(ahora, ses.expira_en_utc) {
-        return Err(respuesta_sesion_expirada());
-    }
-    let Some(idx) = ses
-        .dispositivos
-        .iter()
-        .position(|d| escaner::token_coincide_tiempo_constante(&d.token_dispositivo, tok))
-    else {
-        return Err(respuesta_error(
-            StatusCode::UNAUTHORIZED,
-            "Dispositivo no autorizado.",
-        ));
-    };
-    if dispositivo_expirado(
-        ahora,
-        ses.dispositivos[idx].expira_en_utc,
-        ses.expira_en_utc,
-    ) {
-        return Err(respuesta_sesion_expirada());
-    }
-    let bucket_dev = format!("{bucket_prefijo}:{}", ses.dispositivos[idx].id);
-    if !ses.limitador.permitir(peer_ip, &bucket_dev, max_hits, 60) {
-        return Err(respuesta_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Límite de solicitudes excedido. Esperá unos segundos.",
-        ));
-    }
-    let disp = &mut ses.dispositivos[idx];
-    if !disp.aprobado {
-        return Err(respuesta_error(
-            StatusCode::FORBIDDEN,
-            "Aprobá primero este celular desde Mostrador.",
-        ));
-    }
-    if contar_lectura {
-        disp.lecturas += 1;
-    }
-    disp.ultima_actividad = ahora_local_iso();
-    disp.ultimo_instant = Instant::now();
-    Ok(DispositivoAutenticado {
-        id: disp.id.clone(),
-        nombre: disp.nombre.clone(),
-        modo: ses.modo,
-    })
-}
-
-async fn middleware_preauth_lectura(
-    State(ctx): State<ContextoHttp>,
-    mut req: Request,
-    next: Next,
-) -> Response {
-    let peer_ip = req
-        .extensions()
-        .get::<IpAddr>()
-        .copied()
-        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-    match validar_preauth_y_rate_limit(&ctx, peer_ip, req.headers(), "lectura", 180, true) {
-        Ok(auth) => {
-            req.extensions_mut().insert(auth);
-            next.run(req).await
-        }
-        Err(resp) => resp,
-    }
-}
-
-async fn middleware_preauth_imagen(
-    State(ctx): State<ContextoHttp>,
-    mut req: Request,
-    next: Next,
-) -> Response {
-    let peer_ip = req
-        .extensions()
-        .get::<IpAddr>()
-        .copied()
-        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-    match validar_preauth_y_rate_limit(&ctx, peer_ip, req.headers(), "decodificar", 60, false) {
-        Ok(auth) => {
-            req.extensions_mut().insert(auth);
-            next.run(req).await
-        }
-        Err(resp) => resp,
-    }
-}
-
-async fn ruta_via_a() -> Response {
-    con_headers_seguridad(
-        ([(CONTENT_TYPE, "text/html; charset=utf-8")], HTML_VIA_A).into_response(),
-    )
-}
-
-async fn ruta_via_b() -> Response {
-    con_headers_seguridad(
-        ([(CONTENT_TYPE, "text/html; charset=utf-8")], HTML_VIA_B).into_response(),
-    )
-}
-
-async fn ruta_css() -> Response {
-    con_headers_seguridad(([(CONTENT_TYPE, "text/css; charset=utf-8")], CSS_MOVIL).into_response())
-}
-
-async fn ruta_js() -> Response {
-    con_headers_seguridad(
-        (
-            [(CONTENT_TYPE, "application/javascript; charset=utf-8")],
-            JS_MOVIL,
-        )
-            .into_response(),
-    )
-}
-
-async fn ruta_cert_crt(State(ctx): State<ContextoHttp>) -> Response {
-    let der = ctx
-        .gestor
-        .inner
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|s| s.ca_der.clone()));
-    let Some(bytes) = der else {
-        return respuesta_error(StatusCode::SERVICE_UNAVAILABLE, "Servidor detenido.");
-    };
-    let mut resp = ([(CONTENT_TYPE, "application/x-x509-ca-cert")], bytes).into_response();
-    resp.headers_mut().insert(
-        HeaderName::from_static("content-disposition"),
-        HeaderValue::from_static("attachment; filename=\"mostrador-ca.crt\""),
-    );
-    con_headers_seguridad(resp)
-}
-
-async fn ruta_mobileconfig(State(ctx): State<ContextoHttp>) -> Response {
-    let data = ctx.gestor.inner.lock().ok().and_then(|g| {
-        g.as_ref()
-            .map(|s| (s.ca_der.clone(), s.nombre_comercio.clone()))
-    });
-    let Some((ca_der, nombre)) = data else {
-        return respuesta_error(StatusCode::SERVICE_UNAVAILABLE, "Servidor detenido.");
-    };
-    let xml = generar_mobileconfig_ios(&ca_der, &nombre);
-    let mut resp = ([(CONTENT_TYPE, "application/x-apple-aspen-config")], xml).into_response();
-    resp.headers_mut().insert(
-        HeaderName::from_static("content-disposition"),
-        HeaderValue::from_static("attachment; filename=\"mostrador-ca.mobileconfig\""),
-    );
-    con_headers_seguridad(resp)
-}
-
-#[derive(Deserialize)]
-struct ReqEmparejar {
-    token: String,
-    #[serde(default)]
-    nombre_dispositivo: String,
-}
-
-async fn ruta_emparejar(
-    State(ctx): State<ContextoHttp>,
-    Extension(peer_ip): Extension<IpAddr>,
-    Json(req): Json<ReqEmparejar>,
-) -> Response {
-    let Ok(mut guard) = ctx.gestor.inner.lock() else {
-        return respuesta_error(StatusCode::INTERNAL_SERVER_ERROR, "Error interno.");
-    };
-    let Some(ref mut ses) = *guard else {
-        return respuesta_error(StatusCode::SERVICE_UNAVAILABLE, "Servidor detenido.");
-    };
-    if sesion_expirada(Utc::now(), ses.expira_en_utc) {
-        return respuesta_sesion_expirada();
-    }
-    // Libera cupo de dispositivos inactivos (>15 min) antes de evaluar el tope de 12.
-    ses.purgar_dispositivos_inactivos(
-        Instant::now(),
-        Duration::from_secs(INACTIVIDAD_PURGA_SEGUNDOS),
-    );
-    if !ses.limitador.permitir(peer_ip, "emparejar", 20, 60) {
-        return respuesta_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Demasiados intentos. Esperá un minuto.",
-        );
-    }
-    if !escaner::token_coincide_tiempo_constante(&ses.token_maestro, req.token.trim()) {
-        return respuesta_error(
-            StatusCode::UNAUTHORIZED,
-            "Token de emparejamiento inválido.",
-        );
-    }
-    if ses.dispositivos.len() >= MAX_DISPOSITIVOS {
-        return respuesta_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Se alcanzó el máximo de 12 dispositivos vinculados.",
-        );
-    }
-
-    let mut id_bytes = [0_u8; 8];
-    let mut dev_tok_bytes = [0_u8; 32];
-    rand::thread_rng().fill_bytes(&mut id_bytes);
-    rand::thread_rng().fill_bytes(&mut dev_tok_bytes);
-    let dispositivo_id = hex::encode(id_bytes);
-    let dispositivo_token = URL_SAFE_NO_PAD.encode(dev_tok_bytes);
-    let codigo_sas = escaner::generar_codigo_sas(&ses.token_maestro, &dispositivo_id);
-    let nombre: String = req
-        .nombre_dispositivo
-        .trim()
-        .chars()
-        .take(40)
-        .collect::<String>();
-    let nombre_final = if nombre.is_empty() {
-        "Celular".to_string()
-    } else {
-        nombre
-    };
-    let modo = ses.modo;
-
-    ses.dispositivos.push(DispositivoInterno {
-        id: dispositivo_id.clone(),
-        token_dispositivo: dispositivo_token.clone(),
-        nombre: nombre_final,
-        ip: peer_ip.to_string(),
-        aprobado: false,
-        codigo_sas: codigo_sas.clone(),
-        lecturas: 0,
-        ultima_actividad: ahora_local_iso(),
-        ultimo_instant: Instant::now(),
-        expira_en_utc: None,
-    });
-
-    con_headers_seguridad(
-        Json(serde_json::json!({
-            "ok": true,
-            "dispositivo_id": dispositivo_id,
-            "dispositivo_token": dispositivo_token,
-            "codigo_sas": codigo_sas,
-            "estado": "pendiente",
-            "modo": modo.as_str()
-        }))
-        .into_response(),
-    )
-}
-
-async fn ruta_estado(
-    State(ctx): State<ContextoHttp>,
-    Extension(peer_ip): Extension<IpAddr>,
-    headers: HeaderMap,
-) -> Response {
-    let Some(tok) = extraer_bearer(&headers) else {
-        return respuesta_error(StatusCode::UNAUTHORIZED, "Falta token de dispositivo.");
-    };
-    let Ok(mut guard) = ctx.gestor.inner.lock() else {
-        return respuesta_error(StatusCode::INTERNAL_SERVER_ERROR, "Error interno.");
-    };
-    let Some(ref mut ses) = *guard else {
-        return respuesta_error(StatusCode::SERVICE_UNAVAILABLE, "Servidor detenido.");
-    };
-    if !ses.limitador.permitir(peer_ip, "estado:ip", 120, 60) {
-        return respuesta_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Demasiadas consultas de estado. Esperá unos segundos.",
-        );
-    }
-    let ahora = Utc::now();
-    if sesion_expirada(ahora, ses.expira_en_utc) {
-        return respuesta_sesion_expirada();
-    }
-    let Some(idx) = ses
-        .dispositivos
-        .iter()
-        .position(|d| escaner::token_coincide_tiempo_constante(&d.token_dispositivo, tok))
-    else {
-        return respuesta_error(StatusCode::UNAUTHORIZED, "Dispositivo no autorizado.");
-    };
-    if dispositivo_expirado(
-        ahora,
-        ses.dispositivos[idx].expira_en_utc,
-        ses.expira_en_utc,
-    ) {
-        return respuesta_sesion_expirada();
-    }
-    let bucket = format!("estado:{}", ses.dispositivos[idx].id);
-    if !ses.limitador.permitir(peer_ip, &bucket, 120, 60) {
-        return respuesta_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Demasiadas consultas de estado. Esperá unos segundos.",
-        );
-    }
-    let (estado_dispositivo, modo, nombre_comercio, expira_en_utc, aviso_en_utc) = {
-        let disp = &mut ses.dispositivos[idx];
-        disp.ultima_actividad = ahora_local_iso();
-        disp.ultimo_instant = Instant::now();
-        (
-            if disp.aprobado {
-                "aprobado"
-            } else {
-                "pendiente"
-            },
-            ses.modo,
-            ses.nombre_comercio.clone(),
-            ses.expira_en_utc,
-            ses.aviso_en_utc,
-        )
-    };
-    con_headers_seguridad(
-        Json(estado_json(
-            estado_dispositivo,
-            modo,
-            &nombre_comercio,
-            expira_en_utc,
-            aviso_en_utc,
-            ahora,
-        ))
-        .into_response(),
-    )
-}
-
-#[derive(Deserialize)]
-struct ReqLectura {
-    idempotency_key: String,
-    codigo: String,
-    #[serde(default = "cantidad_defecto")]
-    cantidad_milli: i64,
-    #[serde(default)]
-    imagen_base64: Option<String>,
-}
-
-fn cantidad_defecto() -> i64 {
-    1000
-}
-
-async fn ruta_lectura(
-    State(ctx): State<ContextoHttp>,
-    Extension(auth): Extension<DispositivoAutenticado>,
-    Json(req): Json<ReqLectura>,
-) -> Response {
-    let disp_id = auth.id;
-    let disp_nombre = auth.nombre;
-    let modo = auth.modo;
-
-    let codigo = req.codigo.trim().to_string();
-    if codigo.is_empty() || codigo.len() > 128 {
-        return respuesta_error(StatusCode::BAD_REQUEST, "Código vacío o demasiado largo.");
-    }
-    let key = req.idempotency_key.trim().to_string();
-    let qty = if modo == ModoEscanerMovil::ConteoRapido {
-        if !(0..=100_000_000).contains(&req.cantidad_milli) {
-            return respuesta_error(
-                StatusCode::BAD_REQUEST,
-                "La cantidad de conteo debe estar entre 0 y 100.000.",
-            );
-        }
-        req.cantidad_milli
-    } else {
-        req.cantidad_milli.clamp(1, 100_000_000)
-    };
-
-    let imagen_sanitizada = if modo == ModoEscanerMovil::AltaCatalogo {
-        if let Some(ref b64) = req.imagen_base64 {
-            let Ok(permiso_img) = Arc::clone(&ctx.sem_blocking).try_acquire_owned() else {
-                return respuesta_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Servidor ocupado procesando lecturas. Reintentá en un segundo.",
-                );
-            };
-            let b64_clon = b64.clone();
-            match tokio::task::spawn_blocking(move || {
-                let _permiso = permiso_img;
-                escaner::validar_y_sanitizar_foto_alta(&b64_clon)
-            })
-            .await
-            {
-                Ok(Ok(webp)) => Some(webp),
-                Ok(Err(err)) => {
-                    return respuesta_error(StatusCode::BAD_REQUEST, &err.to_string());
-                }
-                Err(_) => {
-                    return respuesta_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Error procesando imagen.",
-                    );
-                }
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    match modo {
-        ModoEscanerMovil::ConsultaPrecio => {
-            let Ok(permiso_blk) = Arc::clone(&ctx.sem_blocking).try_acquire_owned() else {
-                return respuesta_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Servidor ocupado procesando lecturas. Reintentá en un segundo.",
-                );
-            };
-            let bd_clon = ctx.bd.clone();
-            let cod_clon = codigo.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                let _permiso = permiso_blk;
-                bd_clon.con_conexion(|conn| escaner::buscar_consulta_precio(conn, &cod_clon))
-            })
-            .await;
-            match res {
-                Ok(Ok(prod)) => con_headers_seguridad(
-                    Json(serde_json::json!({ "ok": true, "producto": prod })).into_response(),
-                ),
-                Ok(Err(err)) => {
-                    let msg = format!("Error consultando precio para '{codigo}': {err}");
-                    crate::logging::escribir_log_archivo(
-                        ctx.bd.dir_datos(),
-                        "ERROR",
-                        "escaner",
-                        &msg,
-                    );
-                    respuesta_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
-                }
-                Err(join_err) => {
-                    let msg = format!("Fallo de tarea en consulta de precio: {join_err}");
-                    crate::logging::escribir_log_archivo(
-                        ctx.bd.dir_datos(),
-                        "ERROR",
-                        "escaner",
-                        &msg,
-                    );
-                    respuesta_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "La consulta de precio no pudo completarse.",
-                    )
-                }
-            }
-        }
-        ModoEscanerMovil::ConteoRapido => {
-            let Ok(permiso_blk) = Arc::clone(&ctx.sem_blocking).try_acquire_owned() else {
-                return respuesta_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Servidor ocupado procesando lecturas. Reintentá en un segundo.",
-                );
-            };
-            let bd_clon = ctx.bd.clone();
-            let cod_clon = codigo.clone();
-            let key_clon = key.clone();
-            let disp_clon = disp_nombre.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                let _permiso = permiso_blk;
-                bd_clon.con_conexion(|conn| {
-                    escaner::registrar_conteo_movil_idempotente(
-                        conn, &key_clon, &cod_clon, qty, &disp_clon,
-                    )
-                })
-            })
-            .await;
-            match res {
-                Ok(Ok(item)) => {
-                    let app_opt = ctx
-                        .gestor
-                        .inner
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.as_ref().and_then(|s| s.app.clone()));
-                    if let Some(app_ev) = app_opt {
-                        if let Err(err) = app_ev.emit(
-                            "escaner-movil://lectura",
-                            EventoLecturaEscanerMovil {
-                                idempotency_key: item.idempotency_key,
-                                codigo: item.codigo,
-                                modo,
-                                cantidad_milli: item.cantidad_milli,
-                                dispositivo_id: disp_id,
-                                dispositivo_nombre: disp_nombre,
-                                imagen_base64: None,
-                                recibido_en: ahora_local_iso(),
-                            },
-                        ) {
-                            eprintln!("No se pudo emitir el evento escaner-movil://lectura: {err}");
-                        }
-                    }
-                    con_headers_seguridad(
-                        Json(serde_json::json!({
-                            "ok": true,
-                            "mensaje": "Registrado en borrador de conteo."
-                        }))
-                        .into_response(),
-                    )
-                }
-                Ok(Err(err)) => respuesta_error(StatusCode::BAD_REQUEST, &err.to_string()),
-                Err(_) => respuesta_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Error guardando borrador.",
-                ),
-            }
-        }
-        ModoEscanerMovil::PosVenta | ModoEscanerMovil::AltaCatalogo => {
-            let app_opt = ctx
-                .gestor
-                .inner
-                .lock()
-                .ok()
-                .and_then(|g| g.as_ref().and_then(|s| s.app.clone()));
-            if let Some(app_ev) = app_opt {
-                if let Err(err) = app_ev.emit(
-                    "escaner-movil://lectura",
-                    EventoLecturaEscanerMovil {
-                        idempotency_key: key,
-                        codigo: codigo.clone(),
-                        modo,
-                        cantidad_milli: qty,
-                        dispositivo_id: disp_id,
-                        dispositivo_nombre: disp_nombre,
-                        imagen_base64: imagen_sanitizada,
-                        recibido_en: ahora_local_iso(),
-                    },
-                ) {
-                    eprintln!("No se pudo emitir el evento escaner-movil://lectura: {err}");
-                }
-            }
-            con_headers_seguridad(
-                Json(serde_json::json!({
-                    "ok": true,
-                    "mensaje": format!("Enviado: {codigo}")
-                }))
-                .into_response(),
-            )
-        }
-    }
-}
-
-async fn ruta_decodificar_imagen(State(ctx): State<ContextoHttp>, body: Bytes) -> Response {
-    let Ok(permiso_blk) = Arc::clone(&ctx.sem_blocking).try_acquire_owned() else {
-        return respuesta_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Servidor ocupado decodificando imágenes. Reintentá en un segundo.",
-        );
-    };
-    let bytes = body.to_vec();
-    match tokio::task::spawn_blocking(move || {
-        let _permiso = permiso_blk;
-        escaner::decodificar_codigo_desde_imagen(&bytes)
-    })
-    .await
-    {
-        Ok(Ok(codigos)) => con_headers_seguridad(
-            Json(serde_json::json!({ "ok": true, "codigos": codigos })).into_response(),
-        ),
-        Ok(Err(err)) => respuesta_error(StatusCode::BAD_REQUEST, &err.to_string()),
-        Err(_) => respuesta_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Error decodificando imagen.",
-        ),
-    }
-}
+pub(crate) use servidor_http::{
+    construir_router_bootstrap_prueba, construir_router_prueba, instalar_sesion_prueba,
+};

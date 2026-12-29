@@ -315,11 +315,26 @@ pub fn obtener_config_cobro_digital(
     })
 }
 
-/// Guarda la configuración de cobros digitales validando CUIT y CBU/CVU si están cargados.
+/// Proveedores de cobro digital admitidos (allowlist explícita).
+const PROVEEDORES_COBRO_DIGITAL: &[&str] = &["transferencia_3_0", "mercadopago", "modo"];
+
+/// Guarda la configuración de cobros digitales validando CUIT, CBU/CVU y proveedor permitido.
 pub fn guardar_config_cobro_digital(
-    conn: &Connection,
+    conn: &mut Connection,
+    actor: &crate::seguridad::ContextoSesion,
     cfg: &ConfigCobroDigital,
 ) -> Result<ConfigCobroDigital, ErrorMostrador> {
+    let proveedor = if cfg.proveedor.trim().is_empty() {
+        "transferencia_3_0".to_string()
+    } else {
+        cfg.proveedor.trim().to_ascii_lowercase()
+    };
+    if !PROVEEDORES_COBRO_DIGITAL.contains(&proveedor.as_str()) {
+        return Err(ErrorMostrador::Validacion(
+            "Proveedor de cobro digital no permitido (use transferencia_3_0, mercadopago o modo)."
+                .to_string(),
+        ));
+    }
     let cuit_norm = if cfg.cuit_comercio.trim().is_empty() {
         String::new()
     } else {
@@ -342,7 +357,8 @@ pub fn guardar_config_cobro_digital(
         "5411".to_string()
     };
 
-    conn.execute(
+    let tx = conn.transaction()?;
+    tx.execute(
         "INSERT INTO cobro_digital_config
             (id, qr_habilitado, proveedor, alias_cbu, nombre_comercio_qr, ciudad_qr,
              cuit_comercio, cbu_cvu, mcc, mp_habilitado, mp_pos_external_id, mp_user_id,
@@ -365,7 +381,7 @@ pub fn guardar_config_cobro_digital(
             actualizado_en = excluded.actualizado_en",
         params![
             i64::from(cfg.qr_habilitado),
-            cfg.proveedor.trim(),
+            proveedor,
             cfg.alias_cbu.trim(),
             cfg.nombre_comercio_qr.trim(),
             cfg.ciudad_qr.trim(),
@@ -380,5 +396,14 @@ pub fn guardar_config_cobro_digital(
             ahora_local_iso(),
         ],
     )?;
+    crate::seguridad::registrar_auditoria(
+        &tx,
+        Some(actor),
+        "cobro_digital_config_guardar",
+        "cobro_digital_config",
+        Some(1),
+        &format!("Configuración de cobros digitales guardada (proveedor={proveedor})"),
+    )?;
+    tx.commit()?;
     obtener_config_cobro_digital(conn)
 }

@@ -5,7 +5,7 @@ Construir un sistema de **punto de venta (POS) y gestión comercial local-first*
 
 ---
 
-## Los 19 mandatos del producto (estado honesto `v0.8.0`)
+## Los 19 mandatos del producto (estado honesto `v0.9.0`)
 
 Los estados distinguen con rigor entre **Implementado y verificado** (código + tests automatizados/E2E) y **Validación física/externa pendiente** (requiere credenciales o hardware real fuera de CI).
 
@@ -18,7 +18,7 @@ Los estados distinguen con rigor entre **Implementado y verificado** (código + 
 | 5 | **SSOT y cumplimiento normativo** (IRAM/ISO, BCP 47, OWASP ASVS L2, WCAG 2.2 AA+, Leyes 25.326/24.240/27.743). | Parcial — ver brechas y estado honesto en [docs/MATRIZ_CUMPLIMIENTO_NORMAS.md](docs/MATRIZ_CUMPLIMIENTO_NORMAS.md) |
 | 6 | **Controles modernos accesibles**: `Combobox`, `Select`, `DateRangePicker`, `Switch`, `Tabs`, `TablaDatos`, `Drawer`, `PopoverAlertas`, `AvisoEnLinea`, `MenuUsuario` (portal), `CodigoQr`. | Implementado y verificado con `axe-core` (WCAG 2.2 AA+, `0` fallas críticas/serias) |
 | 7 | **Arranque orientado a vender**: abre directo en **Vender (POS)** (o asistente inicial guiado). | Implementado y verificado |
-| 8 | **Adiós jerga de desarrollo y pills decorativas**: `scripts/verificar-ui.mjs` ampliado (hex, `rgb/hsl/oklch`, colores nombrados, allowlist `style={{}}`, `sonner` SSOT, `eval`/`innerHTML`, `window.open`, flotantes dinero, popups nativos, `console.log`, `target="_blank"`, `src/lib/`). | Implementado y verificado (`105` archivos limpios en `src/`) |
+| 8 | **Adiós jerga de desarrollo y pills decorativas**: `scripts/verificar-ui.mjs` ampliado (hex, `rgb/hsl/oklch`, colores nombrados, allowlist `style={{}}`, `sonner` SSOT, `eval`/`innerHTML`, `window.open`, flotantes dinero, popups nativos, `console.log`, `target="_blank"`, `src/lib/`). | Implementado y verificado (`128` archivos limpios en `src/`) |
 | 9 | **Topbar liviana y sidebar comercial** con alertas persistentes (`Bell` + contador + snooze), botón `Escáner` con aviso `60 s`, `Ctrl+K` y drawer móvil sin overflow (`960×640` y `390×844`). | Implementado y verificado (Playwright `32/32`) |
 | 10 | **Paleta de comandos (`Ctrl+K`)** con `buscar_rapido_global`, foco visible y respeto RBAC. | Implementado y verificado |
 | 11 | **Multirubro 100% real**: los 8 flags de `perfil_comercio` controlan sidebar, formularios, columnas y reglas backend. | Implementado y verificado |
@@ -63,3 +63,4 @@ Los 8 flags (`mod_*`) de `perfil_comercio` controlan dinámicamente navegación,
 | **Fases 11–16** | `BED-001..025`, `UI-001..031`, `CHW-001..033`, rediseño POS/Drawers, modularización `< 490 LOC`, USB HID v2, Escáner móvil QR LAN y docs (`v0.6.0`). | Completadas |
 | **Auditoría R1–R5** | Migraciones `014–016` (`59` tablas, `64/64` FKs), `147/147` IPC, `Lino Noche`/`ArgenPOS Noche` + densidad + 6 posiciones toasts, `AvisoEnLinea`, `MenuUsuario` portal, `logging.rs`, `mostrador.lock`, `verificar-ui`/`verificar-ipc` endurecidos, `manualChunks` (`225,77 kB`), `156/156` Vitest, `123/123` Rust y `25/25` Playwright (`v0.7.0`). | Completada |
 | **Remediación Total F1–F8 (`v0.8.0`)** | Top Layer e impresión real, `MenuUsuario` agrupado, layout unificado + WCAG `--line >= 3,12:1`, POS modular desde `960×640`, actualizador directo con progreso + `TabActualizaciones`, `fixtures/contratos.json` SSOT, migración `017` (`66/66` FKs), blindaje crítico ARCA/MP/SQLite/Seguridad/Periféricos, `157/157` Rust, `296/296` Vitest (`76,39%` líneas) y `32/32` Playwright E2E (`0` `waitForTimeout`). | Completada |
+| **Remediación Integral de Auditoría (`v0.9.0`)** | `A1–A5`, `M1–M17`, Baja/Higiene, migración `018` (`70/70` FKs), paleta **Emerald Ledger v2** en claro/oscuro, respaldos cifrados XChaCha20-Poly1305, render Markdown inline seguro en novedades/changelog, partición completa de monolitos (`0` archivos `> 1.000 LOC`), `171/171` Rust, `333/333` Vitest (`76,40%` líneas), `32/32` Playwright E2E y `128` archivos limpios en `verificar-ui.mjs`. | Completada |

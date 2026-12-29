@@ -307,7 +307,7 @@ describe("PanelCatalogo y PanelCompras", () => {
             id: 21,
             nombre: "Combo desayuno",
             tipo: "combo",
-            reglas_json: JSON.stringify({ componentes: [1, 2] }),
+            reglas_json: JSON.stringify({ producto_id: 1, precio_centavos: 1500, componentes: [1, 2] }),
             desde: "2026-01-01",
             hasta: "2026-12-31",
             activa: true,

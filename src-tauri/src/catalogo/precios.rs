@@ -303,7 +303,8 @@ pub fn listar_promociones(conn: &Connection) -> Result<Vec<Promocion>, ErrorMost
 
 /// Crea o actualiza una promoción validando tipo, JSON de reglas y rango de fechas (`BE-36`).
 pub fn guardar_promocion(
-    conn: &Connection,
+    conn: &mut Connection,
+    actor: &ContextoSesion,
     entrada: &Promocion,
 ) -> Result<Promocion, ErrorMostrador> {
     let nombre = entrada.nombre.trim();
@@ -318,11 +319,74 @@ pub fn guardar_promocion(
             "Tipo de promoción inválido (use nxm, descuento_pct, precio_fijo o combo).".to_string(),
         ));
     }
-    serde_json::from_str::<serde_json::Value>(&entrada.reglas_json).map_err(|e| {
+    let reglas = serde_json::from_str::<serde_json::Value>(&entrada.reglas_json).map_err(|e| {
         ErrorMostrador::Validacion(format!(
             "Las reglas de la promoción no son JSON válido: {e}"
         ))
     })?;
+    let obj = reglas.as_object().ok_or_else(|| {
+        ErrorMostrador::Validacion(
+            "Las reglas de la promoción deben ser un objeto JSON.".to_string(),
+        )
+    })?;
+    if let Some(pid) = obj.get("producto_id") {
+        if pid.as_i64().is_none_or(|v| v <= 0) {
+            return Err(ErrorMostrador::Validacion(
+                "producto_id debe ser un entero positivo.".to_string(),
+            ));
+        }
+    }
+    match tipo {
+        "nxm" => {
+            let lleva = obj.get("lleva").and_then(|v| v.as_u64()).unwrap_or(0);
+            let paga = obj.get("paga").and_then(|v| v.as_u64()).unwrap_or(0);
+            if !(2..=99).contains(&lleva) || paga == 0 || paga >= lleva {
+                return Err(ErrorMostrador::Validacion(
+                    "Promoción N×M inválida: 'lleva' debe ser 2..99 y 'paga' positivo menor a 'lleva'."
+                        .to_string(),
+                ));
+            }
+        }
+        "descuento_pct" => {
+            let bps = obj.get("bps").and_then(|v| v.as_u64()).unwrap_or(0);
+            if !(1..=10_000).contains(&bps) {
+                return Err(ErrorMostrador::Validacion(
+                    "Promoción de descuento inválida: 'bps' debe estar entre 1 y 10000."
+                        .to_string(),
+                ));
+            }
+        }
+        "precio_fijo" => {
+            let precio = obj.get("precio_centavos").and_then(|v| v.as_i64());
+            if precio.is_none_or(|p| p < 0) {
+                return Err(ErrorMostrador::Validacion(
+                    "Promoción de precio fijo inválida: 'precio_centavos' debe ser un entero no negativo."
+                        .to_string(),
+                ));
+            }
+        }
+        "combo" => {
+            let precio = obj.get("precio_centavos").and_then(|v| v.as_i64());
+            if precio.is_none_or(|p| p < 0) || !obj.contains_key("producto_id") {
+                return Err(ErrorMostrador::Validacion(
+                    "Promoción combo inválida: requiere 'producto_id' y 'precio_centavos' no negativo."
+                        .to_string(),
+                ));
+            }
+            if let Some(comp) = obj.get("componentes") {
+                let ok = comp.as_array().is_some_and(|arr| {
+                    !arr.is_empty() && arr.iter().all(|v| v.as_i64().is_some_and(|n| n > 0))
+                });
+                if !ok {
+                    return Err(ErrorMostrador::Validacion(
+                        "Promoción combo inválida: 'componentes' debe ser una lista de IDs positivos."
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
     let desde = entrada.desde.trim();
     let hasta = entrada.hasta.trim();
     if !desde.is_empty() && parsear_fecha_prefijo(desde).is_none() {
@@ -340,8 +404,9 @@ pub fn guardar_promocion(
             "La fecha 'desde' no puede ser posterior a 'hasta'.".to_string(),
         ));
     }
+    let tx = conn.transaction()?;
     let id = if entrada.id > 0 {
-        conn.execute(
+        tx.execute(
             "UPDATE promociones
              SET nombre = ?1, tipo = ?2, reglas_json = ?3, desde = ?4, hasta = ?5, activa = ?6
              WHERE id = ?7",
@@ -357,7 +422,7 @@ pub fn guardar_promocion(
         )?;
         entrada.id
     } else {
-        conn.execute(
+        tx.execute(
             "INSERT INTO promociones (nombre, tipo, reglas_json, desde, hasta, activa)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
@@ -369,8 +434,17 @@ pub fn guardar_promocion(
                 i64::from(entrada.activa),
             ],
         )?;
-        conn.last_insert_rowid()
+        tx.last_insert_rowid()
     };
+    registrar_auditoria(
+        &tx,
+        Some(actor),
+        "promocion_guardar",
+        "promocion",
+        Some(id),
+        &format!("Promoción '{nombre}' ({tipo}) guardada"),
+    )?;
+    tx.commit()?;
     Ok(Promocion {
         id,
         nombre: nombre.to_string(),

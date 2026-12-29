@@ -51,7 +51,7 @@ describe("MenuUsuario (selector de tema y paleta accesible)", () => {
     expect(screen.getByRole("menuitemradio", { name: "Seguir sistema" })).toBeInTheDocument();
     expect(screen.getByRole("menuitemradio", { name: "Paleta Predeterminada" })).toBeInTheDocument();
     expect(screen.getByRole("menuitemradio", { name: "Paleta Lino" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitemradio", { name: "Paleta ArgenPOS Cobalto" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: "Paleta ArgenPOS Esmeralda" })).toBeInTheDocument();
 
     const opcion = screen.getByRole("menuitemradio", { name: "Paleta Lino" });
     expect(opcion).toHaveClass("menu-paleta-btn");
@@ -105,7 +105,7 @@ describe("MenuUsuario (selector de tema y paleta accesible)", () => {
       fireEvent.click(screen.getByRole("button", { name: /Opciones de Sofía Encargada/i }));
 
       expect(screen.getByRole("menuitemradio", { name: "Paleta Lino Noche" })).toBeInTheDocument();
-      expect(screen.getByRole("menuitemradio", { name: "Paleta ArgenPOS Noche" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitemradio", { name: "Paleta ArgenPOS Esmeralda Noche" })).toBeInTheDocument();
       expect(screen.getByRole("menu", { name: "Opciones de usuario" })).toHaveTextContent("v0.8.0");
       expect(screen.queryByRole("menuitem", { name: "Cerrar sesión" })).not.toBeInTheDocument();
     } finally {
@@ -203,7 +203,7 @@ describe("MenuUsuario (selector de tema y paleta accesible)", () => {
 
     await renderMenu();
     fireEvent.click(screen.getByRole("button", { name: /Opciones de Lucía Cajera/i }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Paleta ArgenPOS Cobalto" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Paleta ArgenPOS Esmeralda" }));
 
     await waitFor(() => {
       expect(control.llamadasDe("guardar_preferencias_ui")).toHaveLength(1);

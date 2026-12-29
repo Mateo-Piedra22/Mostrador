@@ -137,6 +137,17 @@
 - [x] Versión `0.8.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` y `CHANGELOG.md`
 - [x] Push `main` + tag anotado `v0.8.0` disparando `.github/workflows/release.yml`
 
+## Remediación Integral de Auditoría y release `v0.9.0`
+- [x] `A1–A5`: bootstrap HTTP seguro con huella SHA-256, `descartar_carrito_espera` atómico, sin tormenta IPC post-venta, series/variantes en venta/presupuesto/devolución, smoke real SQLite y tests unitarios de monolitos
+- [x] `M1–M17`: alícuotas WSFEv1 reales, combos `i64/i128` hasta 16 niveles con snapshot, Kardex variantes/lotes, Mercado Pago sandbox/live estricto, carritos por usuario, Ley 25.326 completa, admin fail-closed, respaldos cifrados XChaCha20-Poly1305, respaldo pre-migración, CMS encapsulado, búsqueda normalizada, virtualización POS, lazy/Skeleton
+- [x] Baja/Higiene: CSV/colores, CA local, escáner LAN, recuperación SQLite, migrador legacy, `CHECK`s `018`, PIN/email, anulaciones, paginación, compras/precios, etiquetas/tickets Ley 27.743
+- [x] Emerald Ledger v2 aplicado en claro/oscuro con contraste WCAG y 6 combinaciones `tema × paleta`
+- [x] Monolitos cerrados: CSS, JSX, Rust y tests extensos particionados; `0` archivos `> 1.000 LOC` en `src/` y `src-tauri/src/`
+- [x] Visor de novedades/changelog con render inline seguro de `**negrita**` y `` `código` `` + test de regresión
+- [x] `pnpm docs:generar && pnpm docs:verificar` (`001–018`, `70/70` FKs, `149` comandos)
+- [x] Versión `0.9.0` sincronizada en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src/lib/version.ts` y `CHANGELOG.md`
+- [x] Documentación vigente actualizada (`README`, `DESIGN`, `PRODUCT`, `ARCHITECTURE`, `SECURITY`, `AGENTS`, `MATRIZ`, `AUDITORIA`, `LANZAMIENTOS`, `tasks`)
+
 ## Validaciones externas / físicas pendientes (hacia `v1.0.0`)
 - [ ] Emitir Factura A/B/C + NC real en **Homologación / Producción ARCA** con certificado propio y verificar QR `arca.gob.ar`
 - [ ] Probar orden QR dinámico, Terminal Point, polling y cancelación en **sandbox / producción Mercado Pago**

@@ -176,13 +176,9 @@ fn reponer_componente_combo_recursivo(
                 .collect::<Result<Vec<_>, _>>()?;
             drop(stmt_sub);
             for (sub_id, sub_cant, sub_sku, sub_nom, sub_ctrl) in sub_comps {
-                let delta_sub = crate::core::dinero::div_redondear_half_up_i128(
-                    i128::from(sub_cant) * i128::from(delta_comp),
-                    1000,
-                )
-                .ok()
-                .and_then(|v| i64::try_from(v).ok())
-                .unwrap_or(0);
+                let delta_sub = crate::transacciones::ventas::consumo_combo_milli(
+                    sub_cant, delta_comp, &sub_sku,
+                )?;
                 reponer_componente_combo_recursivo(
                     tx,
                     venta_id,
@@ -642,13 +638,11 @@ pub fn registrar_devolucion(
                         let mut en_ruta = HashSet::new();
                         en_ruta.insert(pid);
                         for (cid, cant_comp, csku, cnom, cctrl) in comps {
-                            let delta_comp = crate::core::dinero::div_redondear_half_up_i128(
-                                i128::from(cant_comp) * i128::from(l.qty_milli),
-                                1000,
-                            )
-                            .ok()
-                            .and_then(|v| i64::try_from(v).ok())
-                            .unwrap_or(0);
+                            let delta_comp = crate::transacciones::ventas::consumo_combo_milli(
+                                cant_comp,
+                                l.qty_milli,
+                                &csku,
+                            )?;
                             reponer_componente_combo_recursivo(
                                 &tx,
                                 entrada.venta_id,

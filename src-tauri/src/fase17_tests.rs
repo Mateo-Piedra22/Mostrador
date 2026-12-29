@@ -87,6 +87,8 @@ fn entrada_venta_f17(
         .map(|&cantidad_milli| EntradaItemVenta {
             producto_id: Some(producto_id),
             variante_id: None,
+            serie_id: None,
+            series: Vec::new(),
             sku: "P0-STK".to_string(),
             nombre: "Producto controlado".to_string(),
             variante: String::new(),

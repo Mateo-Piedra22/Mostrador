@@ -13,7 +13,7 @@ Este archivo define las reglas obligatorias y permanentes para cualquier desarro
 
 ## 2. Arquitectura y Stack Oficial (Opción A1)
 - **Desktop runtime**: Tauri v2 (Rust `edition = 2021`, `rust-version = "1.89"`).
-- **Base de datos local-first**: SQLite en modo **WAL**, `foreign_keys = ON`, `busy_timeout = 5000`, `rusqlite 0.44` (`bundled`), esquema `001–017` (**59 tablas**, **66/66 FKs con índice líder**), `usuario_preferencias` y `registro_errores`.
+- **Base de datos local-first**: SQLite en modo **WAL**, `foreign_keys = ON`, `busy_timeout = 5000`, `rusqlite 0.44` (`bundled`), esquema `001–018` (**59 tablas**, **70/70 FKs con índice líder**), `usuario_preferencias` y `registro_errores`.
 - **Ubicación real de datos en Windows**: `%LOCALAPPDATA%\Mostrador\Mostrador\data\mostrador.db` (por `ProjectDirs::from("ar", "Mostrador", "Mostrador")`, sobrescribible con `MOSTRADOR_DATA_DIR`), protegida por `mostrador.lock` (instancia única). Nunca guardar la base activa dentro de OneDrive. Respaldos en `<dir_datos>\respaldos\`; CA TLS de escáner móvil en `<dir_datos>\escaner_tls\`.
 - **Frontend**: React 19 + TypeScript estricto (`tsconfig.json` + `tsconfig.e2e.json`) + Vite (`manualChunks`) + Vitest (`pnpm`, **Node.js `>= 22.22.2`**, `.nvmrc`/`.node-version` = `22.22.2`).
 - **Diseño**: Modo *Operate*, temas **Papel** (claro) y **Obsidiana** (oscuro), accesibilidad **WCAG 2.2 AA+**, paleta Cobalto `#1D4ED8` / Celeste `#60A5FA` / Grafito `#0F172A`, tokens únicos en `src/estilos/tokens.css`.

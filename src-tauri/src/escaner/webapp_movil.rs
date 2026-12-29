@@ -136,6 +136,104 @@ pub const HTML_VIA_B: &str = r#"<!doctype html>
 </html>
 "#;
 
+/// Genera el HTML de arranque del puerto HTTP (`48732`): solo muestra la huella
+/// SHA-256 de la CA local, permite descargar el certificado y redirige a HTTPS.
+/// No expone el router API ni permite emparejar sobre HTTP plano.
+#[must_use]
+pub fn generar_html_bootstrap_http(
+    ip_lan: &str,
+    puerto_https: u16,
+    huella_sha256: &str,
+    nombre_comercio: &str,
+) -> String {
+    let nombre = escapar_html_basico(nombre_comercio);
+    let ip = escapar_html_basico(ip_lan);
+    let huella = escapar_html_basico(huella_sha256);
+    format!(
+        r##"<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>{nombre} — Conexión segura del escáner</title>
+  <link rel="stylesheet" href="/estilos.css" />
+</head>
+<body data-via="bootstrap" data-ip="{ip}" data-puerto-https="{puerto_https}">
+  <main class="contenedor">
+    <header class="encabezado">
+      <div class="marca">{nombre}</div>
+      <span class="badge">Conexión segura</span>
+    </header>
+    <section class="tarjeta">
+      <h1 class="titulo">Instalá el certificado y continuá por HTTPS</h1>
+      <p class="texto-sec">Este puerto HTTP solo sirve para descargar el certificado local y saltar a HTTPS. El emparejamiento y las lecturas viajan cifrados por HTTPS.</p>
+      <p class="texto-sec">Huella SHA-256 del certificado local (verificala en la PC):</p>
+      <code id="huella-ca" class="huella" data-huella="{huella}">{huella}</code>
+      <div class="acciones">
+        <a id="link-cert" class="btn btn-sec" href="#">Certificado Android (.crt)</a>
+        <a id="link-ios" class="btn btn-sec" href="#">Perfil iPhone (.mobileconfig)</a>
+      </div>
+      <a id="link-https" class="btn btn-primario btn-bloque" href="#">Continuar por HTTPS</a>
+      <p id="estado-bootstrap" class="ayuda">Escaneá el QR desde Mostrador para obtener el token de acceso.</p>
+    </section>
+  </main>
+  <script src="/bootstrap.js"></script>
+</body>
+</html>
+"##
+    )
+}
+
+fn escapar_html_basico(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            '"' => "&quot;".to_string(),
+            '\'' => "&#39;".to_string(),
+            otro => otro.to_string(),
+        })
+        .collect()
+}
+
+/// JavaScript del bootstrap HTTP: toma el token del fragmento `#` (nunca se
+/// envía en la petición inicial), arma enlaces de descarga y el salto a HTTPS.
+pub const JS_BOOTSTRAP: &str = r#"
+(function () {
+  "use strict";
+  var hashRaw = window.location.hash ? window.location.hash.slice(1).trim() : "";
+  var token = hashRaw ? decodeURIComponent(hashRaw) : "";
+  var linkCert = document.getElementById("link-cert");
+  var linkIos = document.getElementById("link-ios");
+  var linkHttps = document.getElementById("link-https");
+  var estado = document.getElementById("estado-bootstrap");
+  var ip = document.body.getAttribute("data-ip") || window.location.hostname;
+  var puertoHttp = window.location.port || "48732";
+  var puertoHttps = document.body.getAttribute("data-puerto-https") || "48731";
+  function setHref(el, url) {
+    if (el) el.setAttribute("href", url);
+  }
+  if (!token) {
+    if (estado) estado.textContent = "Falta el token del QR. Volvé a escanearlo desde Mostrador.";
+    if (linkCert) linkCert.classList.add("oculto");
+    if (linkIos) linkIos.classList.add("oculto");
+    if (linkHttps) linkHttps.classList.add("oculto");
+    return;
+  }
+  var tokenQ = encodeURIComponent(token);
+  setHref(linkCert, "http://" + ip + ":" + puertoHttp + "/cert.crt?t=" + tokenQ);
+  setHref(linkIos, "http://" + ip + ":" + puertoHttp + "/mostrador-ca.mobileconfig?t=" + tokenQ);
+  setHref(linkHttps, "https://" + ip + ":" + puertoHttps + "/s#" + tokenQ);
+  if (estado) {
+    estado.textContent = "Verificá la huella SHA-256 en la PC antes de instalar el certificado.";
+  }
+  if (window.history && window.history.replaceState) {
+    window.history.replaceState(null, "", window.location.pathname);
+  }
+})();
+"#;
+
 /// CSS embebido sincronizado con los tokens `obsidiana` de `src/estilos/tokens.css`, objetivos táctiles `>= 48px`.
 pub const CSS_MOVIL: &str = r#"
 :root{color-scheme:dark light;--bg:#0b0f17;--card:#111827;--line:#5c6f8b;--fg:#f8fafc;--muted:#cbd5e1;--accent:#2563eb;--accent-fg:#ffffff;--ok:#10b981;--err:#ef4444;--warn:#fcd34d;--warn-bg:#451a03;--visor-bg:#080b12;--guia:#60a5fa}
@@ -172,6 +270,7 @@ body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;bac
 .banner{padding:10px 12px;border-radius:10px;border:1px solid var(--warn);background:var(--warn-bg);color:var(--warn);font-size:.9rem;line-height:1.4}
 .oculto,.oculto-file{display:none}
 .cert-box{gap:10px}
+.huella{font-family:ui-monospace,monospace;word-break:break-all;font-size:.82rem;line-height:1.35;padding:10px;border-radius:10px;background:var(--bg);border:1px solid var(--line);color:var(--fg)}
 "#;
 
 /// JavaScript plano embebido (cero `innerHTML`, cero eval, token solo en fragmento `#` → `sessionStorage`).

@@ -508,6 +508,8 @@ fn comprobante_rg1415_series_turno_dia_anterior_compras_y_mod_cc() -> TestRes {
                 items: vec![EntradaItemVenta {
                     producto_id: Some(prod.producto.id),
                     variante_id: None,
+                    serie_id: None,
+                    series: Vec::new(),
                     sku: "EL-01".to_string(),
                     nombre: "Auriculares BT".to_string(),
                     variante: String::new(),
@@ -627,6 +629,8 @@ fn comprobante_rg1415_series_turno_dia_anterior_compras_y_mod_cc() -> TestRes {
                 items: vec![EntradaItemVenta {
                     producto_id: Some(prod.producto.id),
                     variante_id: None,
+                    serie_id: None,
+                    series: Vec::new(),
                     sku: "EL-01".to_string(),
                     nombre: "Auriculares BT".to_string(),
                     variante: String::new(),

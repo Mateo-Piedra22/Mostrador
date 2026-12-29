@@ -768,7 +768,7 @@ describe("App", () => {
       { name: /Actualizaciones y novedades/i },
       { timeout: 5000 },
     );
-    expect(drawer).toHaveTextContent("Mejora de lectura para cajero");
+    await waitFor(() => expect(drawer).toHaveTextContent("Mejora de lectura para cajero"));
     expect(
       screen.queryByRole("button", { name: /Descargar e instalar/i }),
     ).not.toBeInTheDocument();

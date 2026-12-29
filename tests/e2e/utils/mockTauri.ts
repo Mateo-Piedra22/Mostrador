@@ -1444,11 +1444,24 @@ export async function instalarMockTauriEnPagina(
 
       const winMock = window as unknown as Record<string, unknown>;
       winMock.__emitirEventoTauriMock = (evento: string, payload: unknown) => {
+        let emitidos = 0;
         for (const [id, info] of listenersEventos.entries()) {
           if (info.evento !== evento) continue;
           const cb = callbacksRegistrados.get(info.handlerId);
-          cb?.({ event: evento, id, payload });
+          if (cb) {
+            cb({ event: evento, id, payload });
+            emitidos += 1;
+          }
         }
+        return emitidos;
+      };
+      winMock.__listenersEventosCount = (evento?: string) => {
+        if (!evento) return listenersEventos.size;
+        let total = 0;
+        for (const info of listenersEventos.values()) {
+          if (info.evento === evento) total += 1;
+        }
+        return total;
       };
 
       winMock.__TAURI_INTERNALS__ = {

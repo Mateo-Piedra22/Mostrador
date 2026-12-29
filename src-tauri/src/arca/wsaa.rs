@@ -57,6 +57,11 @@ pub fn construir_tra_xml(ahora_utc: DateTime<Utc>, unique_id: u64, servicio: &st
 }
 
 /// Firma un TRA XML en formato **CMS/PKCS#7 `SignedData` DER** (SHA-256 + RSA PKCS#1 v1.5) y lo devuelve en Base64.
+///
+/// M12: la construcción del `SignedData` queda encapsulada en esta única función porque
+/// `cms` 0.3.x solo está publicado como RC (`0.3.0-rc.2`) en crates.io. El test
+/// `firma_cms_pkcs7_wsaa_cache_y_already_authenticated` verifica el DER resultante
+/// (`ContentInfo` con OID `signedData`), y `der`/`x509-cert`/`rsa` ya se usan para el resto del flujo.
 pub fn firmar_tra_cms_der(
     tra_xml: &str,
     cert_pem: &str,
@@ -267,6 +272,27 @@ pub fn leer_ta_secretos(
     }))
 }
 
+static ULTIMO_UNIQUE_ID_WSAA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Genera un `unique_id` estrictamente creciente para evitar colisiones intra-segundo.
+fn siguiente_unique_id_wsaa() -> u64 {
+    use std::sync::atomic::Ordering;
+    let ahora_ms = u64::try_from(Utc::now().timestamp_millis().max(1)).unwrap_or(1);
+    let mut actual = ULTIMO_UNIQUE_ID_WSAA.load(Ordering::Relaxed);
+    loop {
+        let nuevo = ahora_ms.max(actual.saturating_add(1));
+        match ULTIMO_UNIQUE_ID_WSAA.compare_exchange_weak(
+            actual,
+            nuevo,
+            Ordering::SeqCst,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return nuevo,
+            Err(v) => actual = v,
+        }
+    }
+}
+
 /// Firma el TRA XML y construye `(url, soap)` en memoria, sin red ni lock de SQLite.
 pub fn preparar_solicitud_ta(
     ambiente: &str,
@@ -278,7 +304,7 @@ pub fn preparar_solicitud_ta(
     } else {
         URL_WSAA_HOMOLOGACION
     };
-    let unique_id = u64::try_from(Utc::now().timestamp().max(1)).unwrap_or(1);
+    let unique_id = siguiente_unique_id_wsaa();
     let tra = construir_tra_xml(Utc::now(), unique_id, "wsfe");
     let cms_b64 = firmar_tra_cms_der(&tra, cert_pem, key_pem)?;
     let soap = construir_soap_login_cms(&cms_b64);

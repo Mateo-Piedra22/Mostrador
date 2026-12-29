@@ -77,7 +77,8 @@ pub struct ReportePnl {
     pub ventas_brutas_centavos: i64,
     /// Devoluciones del período en centavos.
     pub devoluciones_centavos: i64,
-    /// Ventas netas (`ventas_brutas - devoluciones`).
+    /// Ventas netas con IVA incluido (`ventas_brutas - devoluciones`); es una cifra de gestión
+    /// y no la base imponible neta de IVA.
     pub ventas_netas_centavos: i64,
     /// Ticket promedio sobre ventas brutas.
     pub ticket_promedio_centavos: i64,
@@ -285,8 +286,7 @@ pub fn generar_reporte_pnl(
          FROM movimientos
          GROUP BY sku, nombre
          HAVING SUM(fact) > 0
-         ORDER BY fact_neta DESC
-         LIMIT 100",
+         ORDER BY fact_neta DESC",
     )?;
     let crudos = stmt_abc
         .query_map(params![d_ini, d_fin], |r| {

@@ -1,7 +1,7 @@
 {
   "name": "mostrador",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Mostrador — ArgenPOS Lite: sistema de punto de venta y gestión comercial local-first para comercios minoristas de Argentina.",
   "type": "module",
   "packageManager": "pnpm@11.22.0",

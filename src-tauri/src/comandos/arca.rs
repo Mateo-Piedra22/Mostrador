@@ -185,8 +185,9 @@ pub fn guardar_config_cobro_digital(
     token: Option<String>,
     cfg: ConfigCobroDigital,
 ) -> Result<ConfigCobroDigital, ErrorMostrador> {
+    // La sesión se valida dentro de la misma transacción lógica del guardado.
     bd.con_conexion(|conn| {
-        let _actor = exigir_permiso(conn, token.as_deref(), "config.manage")?;
+        let actor = exigir_permiso(conn, token.as_deref(), "config.manage")?;
         let arca = wsfe::obtener_config_arca(conn)?;
         if cfg.mp_sandbox && cfg.mp_habilitado && arca.ambiente.eq_ignore_ascii_case("produccion")
         {
@@ -194,7 +195,7 @@ pub fn guardar_config_cobro_digital(
                 "No podés habilitar Mercado Pago en modo sandbox con ARCA en producción. Desactivá el sandbox antes de guardar.".to_string(),
             ));
         }
-        cobros_digitales::guardar_config_cobro_digital(conn, &cfg)
+        cobros_digitales::guardar_config_cobro_digital(conn, &actor, &cfg)
     })
 }
 

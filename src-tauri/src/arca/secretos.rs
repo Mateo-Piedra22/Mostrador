@@ -219,6 +219,16 @@ fn dpapi_transformar(_datos: &[u8], _proteger: bool) -> Result<Vec<u8>, ErrorMos
     ))
 }
 
+/// Cifra bytes arbitrarios con DPAPI `CurrentUser` (usado para envolver claves de respaldo).
+pub(crate) fn proteger_bytes_dpapi(datos: &[u8]) -> Result<Vec<u8>, ErrorMostrador> {
+    dpapi_transformar(datos, true)
+}
+
+/// Descifra bytes protegidos previamente con [`proteger_bytes_dpapi`].
+pub(crate) fn desproteger_bytes_dpapi(datos: &[u8]) -> Result<Vec<u8>, ErrorMostrador> {
+    dpapi_transformar(datos, false)
+}
+
 /// Guarda un secreto UTF-8 cifrado en `<dir_datos>/secretos/<clave>.dpapi` (permisos `0600` en Unix).
 pub fn guardar_secreto(dir_datos: &Path, clave: &str, valor: &str) -> Result<(), ErrorMostrador> {
     let dir = dir_datos.join(SECRETOS_DIR);

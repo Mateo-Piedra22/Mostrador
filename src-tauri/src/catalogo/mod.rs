@@ -123,6 +123,7 @@ mod tests {
         let prov = bd.con_conexion(|conn| {
             guardar_proveedor(
                 conn,
+                &actor,
                 &Proveedor {
                     id: 0,
                     nombre: "Distribuidora Sur".to_string(),
@@ -258,7 +259,7 @@ mod tests {
                     id: Some(admin_id),
                     nombre: "Mostrador".to_string(),
                     rol_id: admin_rol,
-                    pin: Some("123456".to_string()),
+                    pin: Some("4826".to_string()),
                     activo: true,
                 },
             )?;
@@ -289,7 +290,7 @@ mod tests {
                     id: None,
                     nombre: "CajeroEdit".to_string(),
                     rol_id: cajero_rol,
-                    pin: Some("4321".to_string()),
+                    pin: Some("2580".to_string()),
                     activo: true,
                 },
             )?;
@@ -303,8 +304,8 @@ mod tests {
                     bloqueo_login_min: 5,
                 },
             )?;
-            let a = seguridad::iniciar_sesion(conn, "Mostrador", "123456")?.sesion;
-            let c = seguridad::iniciar_sesion(conn, "CajeroEdit", "4321")?.sesion;
+            let a = seguridad::iniciar_sesion(conn, "Mostrador", "4826")?.sesion;
+            let c = seguridad::iniciar_sesion(conn, "CajeroEdit", "2580")?.sesion;
             Ok((a, c))
         })?;
 

@@ -290,6 +290,7 @@ export function PaletaComandos({
   const idxActivo = acciones.length === 0 ? -1 : Math.min(activa, acciones.length - 1);
 
   function onKeyDown(ev: KeyboardEvent<HTMLInputElement>) {
+    if (ev.nativeEvent.isComposing) return;
     if (ev.key === "ArrowDown") {
       ev.preventDefault();
       setActiva((i) => (acciones.length === 0 ? 0 : (i + 1) % acciones.length));

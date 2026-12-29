@@ -57,6 +57,8 @@ export interface LineaCarrito {
   linea_id: string;
   producto_id: number | null;
   variante_id?: number | null;
+  serie_id?: number | null;
+  serie?: string | undefined;
   sku: string;
   nombre: string;
   variante: string;
@@ -452,10 +454,23 @@ export async function retomarCarrito(
   });
 }
 
+export async function descartarCarritoEspera(
+  esperaId: number,
+  claveSesion = CLAVE_SESION_CARRITO_FALLBACK,
+): Promise<CarritoYEsperas> {
+  return invocarSeguro<CarritoYEsperas>("descartar_carrito_espera", {
+    token: obtenerTokenSesion(),
+    claveSesion,
+    esperaId,
+  });
+}
+
 export interface EntradaConfirmarVenta {
   items: Array<{
     producto_id: number | null;
     variante_id?: number | null;
+    serie_id?: number | null;
+    series?: string[] | undefined;
     sku: string;
     nombre: string;
     variante: string;
@@ -489,6 +504,8 @@ function serializarPayloadVentaCanonico(entrada: EntradaConfirmarVenta): string 
   const items = entrada.items.map((it) => ({
     producto_id: it.producto_id ?? null,
     variante_id: it.variante_id ?? null,
+    serie_id: it.serie_id ?? null,
+    series: it.series ?? [],
     sku: it.sku,
     nombre: it.nombre,
     variante: it.variante,
@@ -645,11 +662,11 @@ export async function registrarDevolucion(entrada: {
   });
 }
 
-export async function listarDevoluciones(): Promise<DevolucionResumen[]> {
+export async function listarDevoluciones(limite = 50): Promise<DevolucionResumen[]> {
   if (!enEntornoTauri()) return [];
   return invocarSeguro<DevolucionResumen[]>("listar_devoluciones", {
     token: obtenerTokenSesion(),
-    limite: 50,
+    limite,
   });
 }
 
@@ -778,11 +795,15 @@ export async function anonimizarCliente(
   });
 }
 
-export async function listarPresupuestos(estado?: string): Promise<PresupuestoResumen[]> {
+export async function listarPresupuestos(
+  estado?: string,
+  limite?: number,
+): Promise<PresupuestoResumen[]> {
   if (!enEntornoTauri()) return [];
   return invocarSeguro<PresupuestoResumen[]>("listar_presupuestos", {
     token: obtenerTokenSesion(),
     estado: estado ?? null,
+    limite: limite ?? null,
   });
 }
 
@@ -802,6 +823,8 @@ export async function guardarPresupuesto(entrada: {
   token_autorizacion?: string | null;
   items: Array<{
     producto_id: number | null;
+    variante_id?: number | null;
+    serie_id?: number | null;
     sku: string;
     nombre: string;
     variante: string;

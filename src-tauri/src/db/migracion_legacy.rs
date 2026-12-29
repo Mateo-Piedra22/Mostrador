@@ -293,6 +293,13 @@ pub fn migrar_json_legacy(
         )));
     }
 
+    const MAX_BYTES_JSON_LEGACY: usize = 64 * 1024 * 1024;
+    if limpio.len() > MAX_BYTES_JSON_LEGACY {
+        return Err(ErrorMostrador::Migracion(format!(
+            "El archivo mostrador.json supera el tamaño máximo permitido (64 MiB): {} bytes.",
+            limpio.len()
+        )));
+    }
     let legacy: LegacyStore = serde_json::from_str(limpio)
         .map_err(|e| ErrorMostrador::Migracion(format!("No se pudo leer el JSON heredado: {e}")))?;
     if legacy.schema_version > 7 {
@@ -522,7 +529,13 @@ pub fn migrar_json_legacy(
                 params![ahora, pid, sku, prod.name.trim(), prod.stock_milli],
             )?;
         }
-        total_stock_milli += prod.stock_milli;
+        total_stock_milli = total_stock_milli
+            .checked_add(prod.stock_milli)
+            .ok_or_else(|| {
+                ErrorMostrador::Migracion(
+                    "Desbordamiento al acumular stock legacy (total_stock_milli).".to_string(),
+                )
+            })?;
         productos_migrados += 1;
     }
 
@@ -555,7 +568,11 @@ pub fn migrar_json_legacy(
                 params![cid, ahora, cli.balance_cents],
             )?;
         }
-        saldo_total += cli.balance_cents;
+        saldo_total = saldo_total.checked_add(cli.balance_cents).ok_or_else(|| {
+            ErrorMostrador::Migracion(
+                "Desbordamiento al acumular saldo legacy (saldo_total).".to_string(),
+            )
+        })?;
         clientes_migrados += 1;
     }
 
@@ -649,22 +666,35 @@ pub fn migrar_json_legacy(
                 ],
             )?;
         }
+        let codigo_medio_legacy = |raw: &str| -> String {
+            let norm = raw.trim().to_lowercase();
+            match norm.as_str() {
+                "cash" | "efectivo" | "" => "efectivo".to_string(),
+                "debit" | "debito" | "tarjeta debito" => "debito".to_string(),
+                "credit" | "credito" | "tarjeta credito" => "credito".to_string(),
+                "transfer" | "transferencia" | "qr" => "transferencia".to_string(),
+                "account" | "cuenta corriente" | "fiado" => "cuenta_corriente".to_string(),
+                otro => otro.replace(' ', "_"),
+            }
+        };
+        let medio1 = codigo_medio_legacy(&v.payment);
         if !v.payment2.trim().is_empty() && v.payment2_cents > 0 {
+            let medio2 = codigo_medio_legacy(&v.payment2);
             tx.execute(
                 "INSERT INTO venta_pagos (venta_id, medio_pago_codigo, monto_centavos, cuotas)
                  VALUES (?1, ?2, ?3, 1)",
-                params![vid, v.payment.trim(), v.payment1_cents],
+                params![vid, medio1, v.payment1_cents],
             )?;
             tx.execute(
                 "INSERT INTO venta_pagos (venta_id, medio_pago_codigo, monto_centavos, cuotas)
                  VALUES (?1, ?2, ?3, 1)",
-                params![vid, v.payment2.trim(), v.payment2_cents],
+                params![vid, medio2, v.payment2_cents],
             )?;
         } else {
             tx.execute(
                 "INSERT INTO venta_pagos (venta_id, medio_pago_codigo, monto_centavos, cuotas)
                  VALUES (?1, ?2, ?3, 1)",
-                params![vid, v.payment.trim(), v.total_cents],
+                params![vid, medio1, v.total_cents],
             )?;
         }
         ventas_migradas += 1;

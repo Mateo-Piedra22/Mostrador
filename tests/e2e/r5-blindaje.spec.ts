@@ -168,14 +168,22 @@ test.describe("Fase R5 — Blindaje visual, a11y, portales, impresión y eventos
     await page.goto("/#/pos");
     await esperarVistaLista(page);
 
-    await page.evaluate(() => {
-      const w = window as unknown as {
-        __emitirEventoTauriMock?: (evento: string, payload: unknown) => void;
-      };
-      w.__emitirEventoTauriMock?.("escaner-movil://por-vencer", {
-        segundos_restantes: 45,
-      });
-    });
+    // Emite el evento hasta que el listener activo (tras StrictMode) lo reciba.
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const w = window as unknown as {
+              __emitirEventoTauriMock?: (evento: string, payload: unknown) => number;
+            };
+            w.__emitirEventoTauriMock?.("escaner-movil://por-vencer", {
+              segundos_restantes: 45,
+            });
+            return Boolean(document.querySelector(".escaner-topbar-indicador"));
+          }),
+        { timeout: 5000, intervals: [50, 100, 200] },
+      )
+      .toBe(true);
 
     const indicador = page.locator(".escaner-topbar-indicador");
     await expect(indicador).toBeVisible();

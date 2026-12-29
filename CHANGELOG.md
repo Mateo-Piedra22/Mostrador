@@ -3,6 +3,32 @@
 Todas las modificaciones notables de este proyecto se documentan en este archivo (generado con `git-cliff` en cada release).
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.9.0] - 2026-12-29
+
+> Remediación integral de la auditoría sobre `v0.8.0` (`A1–A5`, `M1–M17`, Baja/Higiene), migración `018`, paleta **Emerald Ledger v2** en claro/oscuro, partición completa de monolitos (`0` archivos `> 1.000 LOC`) y render Markdown inline en el visor de novedades/changelog.
+> Verificado al cierre de `v0.9.0`: **`59` tablas / `70/70` FKs con índice líder (`0` sin índice) / esquema `001–018`**, **`149/149` comandos IPC (`4` eventos)**, **`171/171` tests Rust (`--locked`)**, **`333/333` tests Vitest (`49/49` archivos; `76,40% lines / 73,96% stmts / 69,15% branches / 70,10% funcs`)**, **`32/32` tests E2E Playwright**, **`128` archivos limpios en `verificar-ui.mjs`** y **`0` vulnerabilidades** en `pnpm audit --audit-level=high`.
+
+### ✨ Funcionalidades
+- **Emerald Ledger v2 (claro y oscuro):** paleta oficial con acento verde esmeralda (`#006948` con texto blanco en claro; `#68dba9` con tinta `#003824` en oscuro), bordes `--line`/`--line-strong` con contraste `>= 3,1:1`, tokens de categoría, sidebar, foco, peligro, backdrop y sombras en `src/estilos/tokens.css`; validación `axe-core` en las 6 combinaciones `tema × paleta`.
+- **Visor de novedades y changelog:** render inline seguro de `**negrita**` y `` `código` `` en notas de actualización y entradas embebidas de `CHANGELOG.md` (sin `**` visibles ni HTML crudo), con test de regresión.
+- **Ventas, series y presupuestos:** migración **`018_vinculos_items_series.sql`** (`venta_items.serie_id`, `presupuesto_items.{variante_id,serie_id}`, `movimientos_stock.variante_id` y 4 índices líderes), serie explícita separada de `nota`, stock validado contra `variante_id`, presupuestos con variante/serie y fallo explícito ante serie inexistente.
+
+### 🐛 Correcciones
+- **A1–A5:** `:48732` queda como bootstrap/redirect con huella SHA-256 visible y `/api/*` eliminado; comando atómico `descartar_carrito_espera(id)`; recarga post-venta sin tormenta IPC; series/variantes consistentes en POS, presupuestos y devoluciones; tests unitarios de monolitos y smoke real Rust/SQLite (`smoke_real_tests.rs`).
+- **M1–M17 backend:** alícuotas WSFEv1 sin fallback fijo a 21% (`ImpOpEx` real), aritmética de combos con `i64`/`i128` sin `unwrap_or(0)`, override de precio en ítems libres, recursión de combos hasta `16` niveles con snapshot coherente, Kardex en variantes/lotes, validación estricta sandbox/live Mercado Pago, carritos atados a `usuario_id`, anonimización Ley 25.326 completa (auditoría/carritos/cola ARCA), `admin` fail-closed sin PIN, cifrado de respaldos y configuración.
+- **M10–M12:** respaldos cifrados con **XChaCha20-Poly1305** (clave DPAPI o passphrase portátil Argon2id), respaldo automático pre-migración, y firmado CMS/PKCS#7 WSAA encapsulado en `firmar_tra_cms_der` sin depender de `cms 0.3` estable inexistente.
+- **M13–M17 frontend:** `PosTicket` conserva `paso_milli`/`permite_decimales`, polling de cobro digital con backoff y pausa en background, búsqueda normalizada sin acentos en Clientes/Presupuestos/Ventas, virtualización de `PosCatalogo` y paginación, `React.lazy` + `<Skeleton>` en paneles secundarios.
+- **Baja/Higiene:** CSV sin `%` en IVA y colores categóricos tokenizados, CA local protegida, límites de dispositivos/sesión del escáner y validación de dígito verificador, recuperación SQLite consistente, migrador legacy acotado, `CHECK` en `presupuestos.estado`/`cola_arca.estado`, validación de PIN/email reforzada, anulación consistente de turnos, paginación en presupuestos, costo promedio y auditoría en compras, validación de promociones, etiquetas/tickets con encabezado real, Ley 27.743 e impresión; auditoría y métricas actualizadas.
+
+### ♻️ Mantenibilidad y documentación
+- **Monolitos cerrados:** partición de `PanelPos`, `DrawerProducto`, `App`, `ModalEscanerMovil`, `PanelVentas` y `PanelPos.test` en hooks/vistas/fixtures; división de `wsfe`, `seguridad`, `ventas`, `escaner`, `perfil`, `productos`, `mercadopago`, `importacion_csv`, `respaldos` y tests extensos; CSS partido en módulos cohesivos. **Todos los archivos de `src/` y `src-tauri/src/` quedan `< 1.000 LOC`.**
+- **Documentación:** `README.md`, `DESIGN.md`, `PRODUCT.md`, `ARCHITECTURE.md`, `SECURITY.md`, `AGENTS.md`, `docs/AUDITORIA_INTEGRAL_v0.8.0.md`, `docs/MATRIZ_CUMPLIMIENTO_NORMAS.md`, `docs/LANZAMIENTOS.md`, `tasks/*` y documentación autogenerada sincronizadas con `v0.9.0` y esquema `001–018`.
+
+### ✅ Pruebas
+- **Rust:** `171/171` tests (`--locked`), `cargo fmt --check` y Clippy estricto sin warnings; `0` vulnerabilidades en `cargo audit` (`1` warning permitido de `chrono` sin upgrade disponible).
+- **Frontend:** `333/333` tests Vitest (`49/49` archivos) con cobertura **`76,40%` líneas / `73,96%` sentencias / `69,15%` ramas / `70,10%` funciones**; `32/32` E2E Playwright; `128` archivos limpios en `verificar-ui.mjs`; `149` comandos IPC verificados.
+- **Pendientes externos honestos:** homologación ARCA real, sandbox Mercado Pago, impresora USB `winspool.drv`, pistola HID física, celulares LAN reales y firma Authenticode opcional. §6 (tickets/licencias/Cloud) permanece **en espera**.
+
 ## [0.8.0] - 2026-12-29
 
 > Remediación total **F1–F8** sobre `v0.7.0`: Top Layer e impresión real, `MenuUsuario` agrupado, sistema de layout unificado WCAG 2.2 AA+, POS modular desde `960×640`, actualizador directo con progreso y changelogs, erradicación de estilos inline/hardcodeos con SSOT, blindaje crítico backend + migración `017` y suite E2E/Vitest honesta.

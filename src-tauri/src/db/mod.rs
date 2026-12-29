@@ -129,7 +129,7 @@ impl BaseDatos {
         std::fs::create_dir_all(dir_datos)?;
         let ruta = dir_datos.join("mostrador.db");
         let mut conn = Connection::open(&ruta)?;
-        Self::configurar_y_preparar(&mut conn)?;
+        Self::configurar_y_preparar(&mut conn, Some(dir_datos))?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             ruta,
@@ -142,7 +142,7 @@ impl BaseDatos {
     #[cfg(test)]
     pub fn en_memoria() -> Result<Self, ErrorMostrador> {
         let mut conn = Connection::open_in_memory()?;
-        Self::configurar_y_preparar(&mut conn)?;
+        Self::configurar_y_preparar(&mut conn, None)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             ruta: PathBuf::from(":memory:"),
@@ -151,13 +151,25 @@ impl BaseDatos {
         })
     }
 
-    fn configurar_y_preparar(conn: &mut Connection) -> Result<(), ErrorMostrador> {
+    fn configurar_y_preparar(
+        conn: &mut Connection,
+        dir_respaldo_pre_migracion: Option<&Path>,
+    ) -> Result<(), ErrorMostrador> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;",
         )?;
+        if let Some(dir) = dir_respaldo_pre_migracion {
+            let ruta_main: String = conn
+                .query_row("PRAGMA database_list;", [], |r| r.get(2))
+                .unwrap_or_default();
+            let es_archivo = !ruta_main.trim().is_empty() && ruta_main != ":memory:";
+            if es_archivo && migraciones::hay_migraciones_pendientes(conn)? {
+                respaldos::crear_respaldo_pre_migracion(conn, dir)?;
+            }
+        }
         migraciones::ejecutar_migraciones(conn)?;
         semilla::sembrar_maestros(conn)?;
         Ok(())
@@ -200,20 +212,36 @@ impl BaseDatos {
         &self,
         nombre_archivo: &str,
     ) -> Result<ResultadoRestauracion, ErrorMostrador> {
+        self.restaurar_respaldo_con_passphrase(nombre_archivo, None)
+    }
+
+    /// Restaura un respaldo cifrado (DPAPI local o contraseña portable; M10).
+    pub fn restaurar_respaldo_con_passphrase(
+        &self,
+        nombre_archivo: &str,
+        passphrase: Option<&str>,
+    ) -> Result<ResultadoRestauracion, ErrorMostrador> {
         if self.ruta == Path::new(":memory:") {
             return Err(ErrorMostrador::Validacion(
                 "No se puede restaurar sobre una base en memoria.".to_string(),
             ));
         }
 
-        respaldos::con_lock_respaldos(|| self.restaurar_respaldo_interno(nombre_archivo))
+        respaldos::con_lock_respaldos(|| {
+            self.restaurar_respaldo_interno(nombre_archivo, passphrase)
+        })
     }
 
     fn restaurar_respaldo_interno(
         &self,
         nombre_archivo: &str,
+        passphrase: Option<&str>,
     ) -> Result<ResultadoRestauracion, ErrorMostrador> {
-        let ruta_temp = respaldos::preparar_archivo_restauracion(&self.dir_datos, nombre_archivo)?;
+        let ruta_temp = respaldos::preparar_archivo_restauracion_con_passphrase(
+            &self.dir_datos,
+            nombre_archivo,
+            passphrase,
+        )?;
 
         let mut guard = self
             .conn
@@ -294,7 +322,7 @@ impl BaseDatos {
             }
 
             let mut nueva = Connection::open(&self.ruta)?;
-            Self::configurar_y_preparar(&mut nueva)?;
+            Self::configurar_y_preparar(&mut nueva, None)?;
             crate::seguridad::revocar_todas_las_sesiones(&nueva)?;
             Ok(nueva)
         })();
@@ -342,7 +370,7 @@ impl BaseDatos {
                 let reabierta = Connection::open(&self.ruta)
                     .map_err(ErrorMostrador::from)
                     .and_then(|mut c| {
-                        Self::configurar_y_preparar(&mut c)?;
+                        Self::configurar_y_preparar(&mut c, None)?;
                         Ok(c)
                     });
                 match reabierta {
@@ -372,33 +400,36 @@ impl BaseDatos {
                                     "respaldos",
                                     &format!("Error abriendo base tras rollback: {err_open}"),
                                 );
+                                // Baja: nunca asignar al guard una conexión a otra ruta distinta de `self.ruta`.
+                                // Si la reapertura directa falla, reintentar copiando el rollback sobre la ruta activa.
                                 if rollback_creado && rollback_path.exists() {
-                                    match Connection::open(&rollback_path) {
-                                        Ok(c) => {
+                                    if let Err(rb_err) =
+                                        copiar_archivo_atomico(&rollback_path, &self.ruta)
+                                    {
+                                        crate::logging::escribir_log_archivo(
+                                            &self.dir_datos,
+                                            "FATAL",
+                                            "respaldos",
+                                            &format!("Error restaurando rollback sobre la base activa: {rb_err}"),
+                                        );
+                                    } else if let Ok(mut c) = Connection::open(&self.ruta) {
+                                        if Self::configurar_y_preparar(&mut c, None).is_ok() {
                                             *guard = c;
                                             self.base_desconectada
                                                 .store(false, AtomicOrdering::Release);
-                                        }
-                                        Err(err_rb) => {
-                                            crate::logging::escribir_log_archivo(
-                                                &self.dir_datos,
-                                                "FATAL",
-                                                "respaldos",
-                                                &format!("Error abriendo rollback: {err_rb}"),
-                                            );
-                                            // Nunca operar sobre el placeholder `:memory:`.
+                                        } else {
                                             self.base_desconectada
                                                 .store(true, AtomicOrdering::Release);
-                                            return Err(ErrorMostrador::BaseDatos(
-                                                "No se pudo reabrir la base de datos tras el fallo de restauración. Cerrá Mostrador y restaurá manualmente desde la carpeta de respaldos.".to_string(),
-                                            ));
                                         }
+                                    } else {
+                                        self.base_desconectada.store(true, AtomicOrdering::Release);
                                     }
                                 } else {
-                                    // Nunca operar sobre el placeholder `:memory:`.
                                     self.base_desconectada.store(true, AtomicOrdering::Release);
+                                }
+                                if self.base_desconectada.load(AtomicOrdering::Acquire) {
                                     return Err(ErrorMostrador::BaseDatos(
-                                        "No se pudo reabrir la base de datos tras el fallo de restauración. Cerrá Mostrador antes de continuar.".to_string(),
+                                        "No se pudo reabrir la base de datos tras el fallo de restauración. Cerrá Mostrador y restaurá manualmente desde la carpeta de respaldos.".to_string(),
                                     ));
                                 }
                             }
@@ -413,21 +444,18 @@ impl BaseDatos {
         drop(guard);
         invalidar_cache_integridad();
 
-        let advertencia_img =
-            match respaldos::restaurar_imagenes_zip(&self.dir_datos, nombre_archivo) {
-                Ok(_) => None,
-                Err(err) => {
-                    let msg =
-                        format!("Advertencia al restaurar imágenes asociadas al respaldo: {err}");
-                    crate::logging::escribir_log_archivo(
-                        &self.dir_datos,
-                        "WARN",
-                        "respaldos",
-                        &msg,
-                    );
-                    Some(msg)
-                }
-            };
+        let advertencia_img = match respaldos::restaurar_imagenes_zip_con_passphrase(
+            &self.dir_datos,
+            nombre_archivo,
+            passphrase,
+        ) {
+            Ok(_) => None,
+            Err(err) => {
+                let msg = format!("Advertencia al restaurar imágenes asociadas al respaldo: {err}");
+                crate::logging::escribir_log_archivo(&self.dir_datos, "WARN", "respaldos", &msg);
+                Some(msg)
+            }
+        };
 
         let mensaje = match advertencia_img {
             None => "Respaldo restaurado y verificado correctamente. Reiniciá Mostrador e iniciá sesión nuevamente.".to_string(),

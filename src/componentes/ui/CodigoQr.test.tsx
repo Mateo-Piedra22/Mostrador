@@ -156,6 +156,8 @@ describe("CodigoQr", () => {
     expect(svgTexto).not.toContain('fill="white"');
     expect(svgTexto).not.toContain('fill="black"');
     expect(clickSpy).toHaveBeenCalledTimes(1);
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:qr-mock");
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:qr-mock"), {
+      timeout: 2500,
+    });
   });
 });

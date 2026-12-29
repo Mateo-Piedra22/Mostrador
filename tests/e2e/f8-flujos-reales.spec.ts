@@ -163,14 +163,14 @@ test.describe("Fase F8 — Flujos reales en Chromium (Top Layer, MenuUsuario, Pr
       // Con tema="sistema" y sistema en oscuro, temaEfectivo es "obsidiana".
       await expect(menu.getByRole("menuitemradio", { name: "Paleta Lino Noche" })).toBeVisible();
       await expect(
-        menu.getByRole("menuitemradio", { name: "Paleta ArgenPOS Noche" }),
+        menu.getByRole("menuitemradio", { name: "Paleta ArgenPOS Esmeralda Noche" }),
       ).toBeVisible();
 
       // Al pasar el sistema a claro, las etiquetas se actualizan según temaEfectivo="papel".
       await page.emulateMedia({ colorScheme: "light" });
       await expect(menu.getByRole("menuitemradio", { name: "Paleta Lino" })).toBeVisible();
       await expect(
-        menu.getByRole("menuitemradio", { name: "Paleta ArgenPOS Cobalto" }),
+        menu.getByRole("menuitemradio", { name: "Paleta ArgenPOS Esmeralda" }),
       ).toBeVisible();
     });
   }

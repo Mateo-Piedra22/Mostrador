@@ -6,7 +6,7 @@
  * Todo el contenido de notas y changelog se renderiza en JSX declarativo seguro.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Download, History, RefreshCw, Sparkles } from "lucide-react";
 import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { BadgeEstado } from "../ui/BadgeEstado";
@@ -54,6 +54,54 @@ type BloqueNota =
   | { tipo: "titulo"; texto: string }
   | { tipo: "lista"; items: string[] }
   | { tipo: "parrafo"; texto: string };
+
+/** Renderiza Markdown inline seguro (`**negrita**` y `` `código` ``) sin HTML crudo. */
+function renderizarInlineMarkdown(texto: string, clave = "md"): ReactNode[] {
+  const nodos: ReactNode[] = [];
+  let indice = 0;
+  let secuencia = 0;
+  while (indice < texto.length) {
+    const negrita = texto.indexOf("**", indice);
+    const codigo = texto.indexOf("`", indice);
+    const candidatos = [negrita, codigo].filter((pos) => pos >= 0);
+    if (candidatos.length === 0) {
+      nodos.push(texto.slice(indice));
+      break;
+    }
+    const siguiente = Math.min(...candidatos);
+    if (siguiente > indice) {
+      nodos.push(texto.slice(indice, siguiente));
+    }
+    if (siguiente === negrita) {
+      const cierre = texto.indexOf("**", siguiente + 2);
+      if (cierre > siguiente + 2) {
+        nodos.push(
+          <strong key={`${clave}-n${secuencia++}`}>
+            {renderizarInlineMarkdown(texto.slice(siguiente + 2, cierre), `${clave}-n${secuencia}`)}
+          </strong>,
+        );
+        indice = cierre + 2;
+      } else {
+        nodos.push("**");
+        indice = siguiente + 2;
+      }
+    } else {
+      const cierre = texto.indexOf("`", siguiente + 1);
+      if (cierre > siguiente + 1) {
+        nodos.push(
+          <code key={`${clave}-c${secuencia++}`}>
+            {texto.slice(siguiente + 1, cierre)}
+          </code>,
+        );
+        indice = cierre + 1;
+      } else {
+        nodos.push("`");
+        indice = siguiente + 1;
+      }
+    }
+  }
+  return nodos;
+}
 
 function normalizarVersion(version: string): string {
   return version.trim().replace(/^v/i, "");
@@ -372,7 +420,7 @@ export function TabActualizaciones({
                 if (bloque.tipo === "titulo") {
                   return (
                     <h4 key={idx} className="upd-notas-titulo">
-                      {bloque.texto}
+                      {renderizarInlineMarkdown(bloque.texto, `titulo-${idx}`)}
                     </h4>
                   );
                 }
@@ -380,14 +428,14 @@ export function TabActualizaciones({
                   return (
                     <ul key={idx} className="upd-notas-lista">
                       {bloque.items.map((item, j) => (
-                        <li key={j}>{item}</li>
+                        <li key={j}>{renderizarInlineMarkdown(item, `nota-${idx}-${j}`)}</li>
                       ))}
                     </ul>
                   );
                 }
                 return (
                   <p key={idx} className="upd-notas-parrafo">
-                    {bloque.texto}
+                    {renderizarInlineMarkdown(bloque.texto, `parrafo-${idx}`)}
                   </p>
                 );
               })}
@@ -436,14 +484,18 @@ export function TabActualizaciones({
                   </summary>
                   <div className="changelog-body">
                     {entrada.resumen && (
-                      <p className="changelog-resumen">{entrada.resumen}</p>
+                      <p className="changelog-resumen">
+                        {renderizarInlineMarkdown(entrada.resumen, `resumen-${verNorm}`)}
+                      </p>
                     )}
                     {entrada.secciones.map((sec) => (
                       <section key={sec.titulo} className="changelog-seccion">
-                        <h4>{sec.titulo}</h4>
+                        <h4>{renderizarInlineMarkdown(sec.titulo, `seccion-${verNorm}-${sec.titulo}`)}</h4>
                         <ul className="changelog-items">
                           {sec.items.map((item, idx) => (
-                            <li key={idx}>{item}</li>
+                            <li key={idx}>
+                              {renderizarInlineMarkdown(item, `item-${verNorm}-${idx}`)}
+                            </li>
                           ))}
                         </ul>
                       </section>

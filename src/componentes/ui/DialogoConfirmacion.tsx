@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { X } from "lucide-react";
 import { useModalAccesible } from "./useModalAccesible";
 
@@ -15,6 +23,8 @@ interface Props {
   motivoPlaceholder?: string;
   motivoInicial?: string;
   procesando?: boolean;
+  /** Contenido adicional opcional dentro del cuerpo del diálogo. */
+  children?: ReactNode;
   onConfirmar: (motivo: string) => void | Promise<void>;
   onCancelar: () => void;
 }
@@ -32,6 +42,7 @@ export function DialogoConfirmacion({
   motivoPlaceholder = "Ej.: error de carga",
   motivoInicial = "",
   procesando = false,
+  children,
   onConfirmar,
   onCancelar,
 }: Props) {
@@ -67,7 +78,11 @@ export function DialogoConfirmacion({
   useModalAccesible({
     abierto,
     contenedor: refDialog,
-    focoInicial: mostrarMotivo ? "[data-motivo-input]" : ".modal-foot button:first-child",
+    focoInicial: mostrarMotivo
+      ? "[data-motivo-input]"
+      : children
+        ? "[data-campo-dialogo]"
+        : ".modal-foot button:first-child",
     alEscape: cerrarConEscape,
   });
 
@@ -112,6 +127,7 @@ export function DialogoConfirmacion({
       <form onSubmit={manejarSubmit} noValidate>
         <div className="modal-body form-stack">
           <p className="texto-suave">{descripcion}</p>
+          {children}
           {mostrarMotivo && (
             <div className="campo">
               <label htmlFor={idMotivo}>

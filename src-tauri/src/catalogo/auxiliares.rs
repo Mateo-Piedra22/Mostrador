@@ -274,6 +274,11 @@ pub fn guardar_lista_precio(
             "Código y nombre de la lista son obligatorios.".to_string(),
         ));
     }
+    if !(-10_000..=100_000).contains(&entrada.ajuste_bps) {
+        return Err(ErrorMostrador::Validacion(
+            "El ajuste de la lista de precios debe estar entre -100% y +1000%.".to_string(),
+        ));
+    }
     let tx = conn.transaction()?;
     if entrada.predeterminada {
         tx.execute("UPDATE listas_precios SET predeterminada = 0", [])?;

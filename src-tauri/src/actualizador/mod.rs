@@ -641,12 +641,16 @@ mod tests {
     fn changelog_embebido_parsea_versiones_reales() {
         let entradas = obtener_historial_cambios();
         let versiones: Vec<&str> = entradas.iter().map(|e| e.version.as_str()).collect();
-        assert_eq!(versiones, vec!["0.8.0", "0.7.0", "0.6.0", "0.5.0", "0.4.0"]);
+        assert_eq!(
+            versiones,
+            vec!["0.9.0", "0.8.0", "0.7.0", "0.6.0", "0.5.0", "0.4.0"]
+        );
 
         let fechas: Vec<&str> = entradas.iter().map(|e| e.fecha.as_str()).collect();
         assert_eq!(
             fechas,
             vec![
+                "2026-12-29",
                 "2026-12-29",
                 "2026-12-28",
                 "2026-12-28",
