@@ -138,12 +138,14 @@ export function imprimirConModo(modo: ModoImpresionPagina): void {
   const root = document.documentElement;
   const anterior = root.dataset.printMode;
   root.dataset.printMode = modo;
+  root.dataset.printModeManual = "1";
   const limpiar = () => {
     if (anterior) {
       root.dataset.printMode = anterior;
     } else {
       delete root.dataset.printMode;
     }
+    delete root.dataset.printModeManual;
     window.removeEventListener("afterprint", limpiar);
   };
   window.addEventListener("afterprint", limpiar);

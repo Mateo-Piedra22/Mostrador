@@ -23,9 +23,64 @@ export function liberarBloqueoModales(): void {
   delete document.documentElement.dataset.modalAbierto;
 }
 
+/** Indica si hay alguna capa modal o popover registrada actualmente en la pila. */
+export function hayCapaModalAbierta(): boolean {
+  return pilaCapas.length > 0;
+}
+
+function esDeshabilitado(el: HTMLElement): boolean {
+  if ("disabled" in el && Boolean((el as HTMLButtonElement).disabled)) return true;
+  const fieldset = el.closest("fieldset[disabled]");
+  if (fieldset) {
+    const legend = Array.from(fieldset.children).find((h) => h.tagName === "LEGEND");
+    if (!legend || !legend.contains(el)) return true;
+  }
+  return false;
+}
+
+function esOcultoEnDetails(el: HTMLElement): boolean {
+  let detalle = el.parentElement?.closest("details") ?? null;
+  while (detalle) {
+    if (!detalle.open) {
+      const summary = Array.from(detalle.children).find((h) => h.tagName === "SUMMARY");
+      if (!summary || !summary.contains(el)) return true;
+    }
+    detalle = detalle.parentElement?.closest("details") ?? null;
+  }
+  return false;
+}
+
+function esElementoOculto(el: HTMLElement, limite?: HTMLElement | null): boolean {
+  if (el.hidden || el.getAttribute("aria-hidden") === "true") return true;
+  if (el.closest("[hidden]")) return true;
+  if (esOcultoEnDetails(el)) return true;
+
+  const dialogo = el.closest("dialog");
+  if (dialogo && !dialogo.open) return true;
+
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    const estilo = window.getComputedStyle(el);
+    if (
+      estilo.display === "none" ||
+      estilo.visibility === "hidden" ||
+      estilo.visibility === "collapse"
+    ) {
+      return true;
+    }
+    // `display: none` no se hereda; recorremos ancestros sin depender de `offsetParent` (rompe `fixed`/jsdom).
+    let ancestro: HTMLElement | null = el.parentElement;
+    while (ancestro && ancestro !== limite && ancestro !== document.documentElement) {
+      if (ancestro.hidden || ancestro.getAttribute("aria-hidden") === "true") return true;
+      if (window.getComputedStyle(ancestro).display === "none") return true;
+      ancestro = ancestro.parentElement;
+    }
+  }
+  return false;
+}
+
 function elementosEnfocables(contenedor: HTMLElement): HTMLElement[] {
   return Array.from(contenedor.querySelectorAll<HTMLElement>(SELECTOR_INTERACTIVO)).filter(
-    (el) => el.getAttribute("aria-hidden") !== "true" && el.tabIndex >= 0,
+    (el) => el.tabIndex >= 0 && !esDeshabilitado(el) && !esElementoOculto(el, contenedor),
   );
 }
 
@@ -67,7 +122,11 @@ export function useModalAccesible<T extends HTMLElement = HTMLElement>({
       document.documentElement.dataset.modalAbierto = "1";
     }
 
-    const destino = (focoInicial ? nodo.querySelector<HTMLElement>(focoInicial) : null) ??
+    const candidato = focoInicial ? nodo.querySelector<HTMLElement>(focoInicial) : null;
+    const destino =
+      (candidato && !esDeshabilitado(candidato) && !esElementoOculto(candidato, nodo)
+        ? candidato
+        : null) ??
       elementosEnfocables(nodo)[0] ??
       nodo;
     destino.focus();
@@ -114,7 +173,13 @@ export function useModalAccesible<T extends HTMLElement = HTMLElement>({
           delete document.documentElement.dataset.modalAbierto;
         }
       }
-      if (anterior?.isConnected) {
+      if (
+        anterior &&
+        anterior.isConnected &&
+        !anterior.closest("dialog:not([open])") &&
+        !esDeshabilitado(anterior) &&
+        !esElementoOculto(anterior, document.body)
+      ) {
         anterior.focus();
       }
     };

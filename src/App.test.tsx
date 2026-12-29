@@ -15,12 +15,121 @@ import {
 import { EVENTO_RESPALDO_RESTAURADO } from "./lib/reportes_impresion";
 import { verificarActualizacion } from "./lib/tauri";
 import {
+  obtenerSesionActual,
+  type ContextoSesion,
+} from "./lib/seguridad";
+import {
   instalarMockTauri,
   instalarPolyfillDialog,
   invocarMock,
   limpiarMockTauri,
   SESION_ADMIN_MOCK,
 } from "./test-utils/mockTauri";
+
+const SESION_CAJERO_SEMILLA: ContextoSesion = {
+  usuario_id: 3,
+  usuario_nombre: "Cajero Semilla",
+  rol_codigo: "cajero",
+  rol_nombre: "Cajero",
+  seguridad_activa: true,
+  permisos: [
+    "pos.sell",
+    "sales.view",
+    "quotes.manage",
+    "prints.manage",
+    "cash.open",
+    "catalog.view",
+    "customers.manage",
+  ],
+};
+
+function crearMockTauriBase(modulosExtra: Record<string, boolean> = {}) {
+  const perfilBase = {
+    nombre_comercio: "Almacén Prueba",
+    onboarding_completado: true,
+    publico: false,
+    tema: "papel",
+    preferencias_json: "{}",
+  };
+  return {
+    obtener_perfil_comercio: () => perfilBase,
+    guardar_preferencias_ui: (args?: Record<string, unknown>) => ({
+      ...perfilBase,
+      preferencias_json: JSON.stringify(args?.["preferencias"] ?? {}),
+    }),
+    obtener_estado_sistema: () => ({
+      version_app: "0.7.0",
+      version_esquema: 16,
+      ruta_bd: null,
+      modo_journal: "wal",
+      integridad_ok: true,
+      en_vista_previa: false,
+      modulos: {
+        rubro_activo: "general",
+        mod_variantes: false,
+        mod_balanzas_ean13: false,
+        mod_lotes_vencimientos: false,
+        mod_series_garantia: false,
+        mod_listas_precios: false,
+        mod_combos_promos: false,
+        mod_cuentas_corrientes: true,
+        mod_arca_fiscal: true,
+        ...modulosExtra,
+      },
+    }),
+    listar_productos_pos: () => [],
+    listar_medios_pago: () => [],
+    listar_clientes: () => [],
+    obtener_carrito_y_esperas: () => ({
+      activo: {
+        lineas: [],
+        descuento_bps: 0,
+        cliente_id: null,
+        nota: "",
+        presupuesto_origen_id: null,
+      },
+      esperas: [],
+    }),
+    listar_listas_precios: () => [],
+    listar_categorias: () => [],
+    listar_conteos_moviles: () => [],
+    listar_turnos: () => [],
+    listar_denominaciones_efectivo: () => [],
+    obtener_turno_activo: () => null,
+    listar_ventas: () => [],
+    listar_devoluciones: () => [],
+    listar_cola_arca: () => [],
+    generar_reporte_pnl: () => ({
+      desde: "2026-12-01",
+      hasta: "2026-12-28",
+      cantidad_ventas: 0,
+      ventas_brutas_centavos: 0,
+      devoluciones_centavos: 0,
+      ventas_netas_centavos: 0,
+      cmv_neto_centavos: 0,
+      utilidad_bruta_centavos: 0,
+      margen_bruto_bps: 0,
+      gastos_operativos_centavos: 0,
+      resultado_neto_centavos: 0,
+      medios_pago: [],
+      ranking_productos: [],
+      stock_bajo: [],
+      lotes_por_vencer: [],
+      valorizacion_costo_centavos: 0,
+      valorizacion_venta_centavos: 0,
+    }),
+    obtener_config_escaner_hid: () => ({
+      prefijo: "",
+      sufijo: "",
+      terminador: "ambos",
+      tolerancia_ms: 65,
+      usar_mapa_us: true,
+      sonido_habilitado: true,
+      calibrado: false,
+    }),
+    obtener_comando_firewall_escaner: () => "",
+  };
+}
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => invocarMock(cmd, args),
@@ -30,14 +139,7 @@ vi.mock("./lib/seguridad", async (importOriginal) => {
   const real = await importOriginal<typeof import("./lib/seguridad")>();
   return {
     ...real,
-    obtenerSesionActual: vi.fn(async () => ({
-      usuario_id: 1,
-      usuario_nombre: "Vista previa",
-      rol_codigo: "admin",
-      rol_nombre: "Administrador",
-      permisos: [],
-      seguridad_activa: true,
-    })),
+    obtenerSesionActual: vi.fn(),
   };
 });
 
@@ -79,6 +181,11 @@ beforeEach(() => {
   vi.mocked(resetearAvisoErrorConfigHid).mockClear();
   vi.mocked(suscribirEventosEscanerMovil).mockReset();
   vi.mocked(suscribirEventosEscanerMovil).mockResolvedValue(() => {});
+  vi.mocked(obtenerSesionActual).mockReset();
+  vi.mocked(obtenerSesionActual).mockResolvedValue({
+    ...SESION_ADMIN_MOCK,
+    usuario_nombre: "Vista previa",
+  });
 });
 
 afterEach(() => {
@@ -345,5 +452,221 @@ describe("App", () => {
     ).toBeInTheDocument();
     expect(resetearAvisoErrorConfigHid).toHaveBeenCalledTimes(1);
     expect(detenerServidorEscanerMovil).toHaveBeenCalledTimes(1);
+  });
+
+  it("muestra pantalla de carga accesible mientras resuelve sesión sin montar PanelPos", async () => {
+    let resolverSesion!: (ctx: ContextoSesion) => void;
+    vi.mocked(obtenerSesionActual).mockImplementationOnce(
+      () =>
+        new Promise<ContextoSesion>((resolve) => {
+          resolverSesion = resolve;
+        }),
+    );
+
+    render(<App />);
+    expect(screen.getByRole("status")).toHaveTextContent(/Verificando sesión/i);
+    expect(screen.queryByRole("button", { name: /Confirmar venta \(F12\)/i })).not.toBeInTheDocument();
+    expect(document.querySelector(".sidebar-desktop")).toBeNull();
+    expect(document.querySelector("#main-area")).toBeNull();
+
+    await act(async () => {
+      resolverSesion({ ...SESION_ADMIN_MOCK, usuario_nombre: "Vista previa" });
+    });
+
+    expect(await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i })).toBeInTheDocument();
+  });
+
+  it("pasa directo a login si falla obtenerSesionActual sin montar el shell autenticado", async () => {
+    let rechazarSesion!: (err: unknown) => void;
+    vi.mocked(obtenerSesionActual).mockImplementationOnce(
+      () =>
+        new Promise<ContextoSesion>((_, reject) => {
+          rechazarSesion = reject;
+        }),
+    );
+
+    render(<App />);
+    expect(screen.getByRole("status")).toHaveTextContent(/Verificando sesión/i);
+    expect(screen.queryByRole("button", { name: /Confirmar venta \(F12\)/i })).not.toBeInTheDocument();
+
+    await act(async () => {
+      rechazarSesion(new Error("Sin sesión"));
+    });
+
+    expect(await screen.findByRole("main", { name: /Ingreso a Mostrador/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Confirmar venta \(F12\)/i })).not.toBeInTheDocument();
+  });
+
+  it("oculta vistas restringidas al cajero en menú y paleta y bloquea hash directo a reportes", async () => {
+    const mock = instalarMockTauri(crearMockTauriBase(), { sesion: SESION_CAJERO_SEMILLA });
+    vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_CAJERO_SEMILLA);
+    window.location.hash = "#/reportes";
+
+    render(<App />);
+    expect(await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#/pos"));
+    expect(document.querySelector(".vista-header-titulo")).toHaveTextContent("Vender");
+
+    // Nunca montó PanelReportes ni llamó a generar_reporte_pnl.
+    expect(mock.llamadasDe("generar_reporte_pnl")).toHaveLength(0);
+    expect(screen.queryByText(/Reportes y copias de seguridad/i)).not.toBeInTheDocument();
+
+    const nav = screen.getByRole("navigation", { name: /Secciones de Mostrador/i });
+    expect(nav).not.toHaveTextContent(/Compras/i);
+    expect(nav).not.toHaveTextContent(/Reportes/i);
+    expect(nav).not.toHaveTextContent(/Facturación/i);
+    expect(nav).not.toHaveTextContent(/Configuración/i);
+    expect(nav).toHaveTextContent(/Vender/i);
+    expect(nav).toHaveTextContent(/Ventas/i);
+    expect(nav).toHaveTextContent(/Caja/i);
+    expect(nav).toHaveTextContent(/Clientes/i);
+    expect(nav).toHaveTextContent(/Presupuestos/i);
+    expect(nav).toHaveTextContent(/Productos/i);
+    expect(nav).toHaveTextContent(/Etiquetas/i);
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const paleta = document.querySelector("dialog.modal-paleta[open]");
+    expect(paleta).not.toBeNull();
+    expect(paleta?.textContent).not.toMatch(/Compras|Reportes|Facturación|Configuración/i);
+  });
+
+  it("no restaura preferenciasUi.tabs.vista prohibida para un cajero al iniciar con hash vacío", async () => {
+    window.location.hash = "";
+    const mock = instalarMockTauri(
+      {
+        ...crearMockTauriBase(),
+        obtener_perfil_comercio: () => ({
+          nombre_comercio: "Almacén Prueba",
+          onboarding_completado: true,
+          publico: false,
+          tema: "papel",
+          preferencias_json: JSON.stringify({ tabs: { vista: "reportes" } }),
+        }),
+      },
+      { sesion: SESION_CAJERO_SEMILLA },
+    );
+    vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_CAJERO_SEMILLA);
+
+    render(<App />);
+    expect(await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#/pos"));
+    expect(mock.llamadasDe("generar_reporte_pnl")).toHaveLength(0);
+  });
+
+  it("redirige hashes directos de compras, facturación y configuración a pos para cajero", async () => {
+    instalarMockTauri(crearMockTauriBase(), { sesion: SESION_CAJERO_SEMILLA });
+    vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_CAJERO_SEMILLA);
+
+    for (const hash of ["#/compras", "#/facturacion", "#/configuracion"]) {
+      window.location.hash = hash;
+      const { unmount } = render(<App />);
+      expect(await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i })).toBeInTheDocument();
+      await waitFor(() => expect(window.location.hash).toBe("#/pos"));
+      expect(document.querySelector(".vista-header-titulo")).toHaveTextContent("Vender");
+      unmount();
+    }
+  });
+
+  it("restaura preferenciasUi.tabs.vista una sola vez con hash vacío y no pisa navegación posterior", async () => {
+    window.location.hash = "";
+    instalarMockTauri(
+      {
+        ...crearMockTauriBase(),
+        obtener_perfil_comercio: () => ({
+          nombre_comercio: "Almacén Prueba",
+          onboarding_completado: true,
+          publico: false,
+          tema: "papel",
+          preferencias_json: JSON.stringify({ tabs: { vista: "caja" } }),
+        }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+    vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_ADMIN_MOCK);
+
+    render(<App />);
+    await waitFor(() => expect(window.location.hash).toBe("#/caja"));
+    expect(document.querySelector(".vista-header-titulo")).toHaveTextContent("Caja");
+
+    const nav = screen.getByRole("navigation", { name: /Secciones de Mostrador/i });
+    fireEvent.click(nav.querySelector("button:nth-of-type(2)") ?? screen.getByRole("button", { name: /^Ventas$/i }));
+    await waitFor(() => expect(window.location.hash).toBe("#/ventas"));
+    expect(document.querySelector(".vista-header-titulo")).toHaveTextContent("Ventas");
+  });
+
+  it("respeta hash explícito y no lo sobrescribe con preferenciasUi.tabs.vista", async () => {
+    window.location.hash = "#/ventas";
+    instalarMockTauri(
+      {
+        ...crearMockTauriBase(),
+        obtener_perfil_comercio: () => ({
+          nombre_comercio: "Almacén Prueba",
+          onboarding_completado: true,
+          publico: false,
+          tema: "papel",
+          preferencias_json: JSON.stringify({ tabs: { vista: "caja" } }),
+        }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+    vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_ADMIN_MOCK);
+
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".vista-header-titulo")).toHaveTextContent("Ventas"));
+    expect(window.location.hash).toBe("#/ventas");
+  });
+
+  it("envía horasSnooze null al backend cuando el usuario elige Indefinido en alertas", async () => {
+    const mock = instalarMockTauri(
+      {
+        ...crearMockTauriBase(),
+        obtener_alertas_operativas: () => ({
+          turno_dia_anterior: false,
+          turno_abierto_desde: null,
+          productos_stock_bajo: 3,
+          productos_sin_stock: 0,
+          lotes_por_vencer_30d: 0,
+          lotes_vencidos: 0,
+          respaldo_atrasado_horas: null,
+          comprobantes_arca_error: 0,
+          cert_arca_vence_dias: null,
+          turnos_abiertos_duplicados: 0,
+          descartadas: [],
+        }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+    vi.mocked(obtenerSesionActual).mockResolvedValue(SESION_ADMIN_MOCK);
+
+    render(<App />);
+    await screen.findByRole("button", { name: /Confirmar venta \(F12\)/i });
+    const btnAlertas = await screen.findByRole("button", { name: /Alertas del sistema\s*1/i });
+    fireEvent.click(btnAlertas);
+
+    const selectSnooze = await screen.findByLabelText(/Aplazar al descartar/i);
+    fireEvent.change(selectSnooze, { target: { value: "indefinido" } });
+    fireEvent.click(screen.getByRole("button", { name: /Descartar aviso: Productos con stock bajo/i }));
+
+    await waitFor(() => expect(mock.llamadasDe("descartar_alerta")).toHaveLength(1));
+    expect(mock.llamadasDe("descartar_alerta")[0]?.args).toMatchObject({
+      id: "productos_stock_bajo",
+      horasSnooze: null,
+    });
+  });
+
+  it("muestra estado sin acceso si la sesión activa no tiene ningún permiso", async () => {
+    const sinPermisos: ContextoSesion = {
+      usuario_id: 9,
+      usuario_nombre: "Invitado",
+      rol_codigo: "vacio",
+      rol_nombre: "Sin rol",
+      seguridad_activa: true,
+      permisos: [],
+    };
+    vi.mocked(obtenerSesionActual).mockResolvedValue(sinPermisos);
+
+    render(<App />);
+    expect(await screen.findByText(/Sin secciones habilitadas/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Confirmar venta \(F12\)/i })).not.toBeInTheDocument();
   });
 });

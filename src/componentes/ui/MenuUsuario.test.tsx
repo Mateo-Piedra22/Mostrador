@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProveedorPerfil } from "../../lib/ContextoPerfil";
+import { VERSION_APP } from "../../lib/version";
 import { MenuUsuario } from "./MenuUsuario";
 import { instalarMockTauri, invocarMock, limpiarMockTauri } from "../../test-utils/mockTauri";
 
@@ -53,10 +54,91 @@ describe("MenuUsuario (selector de tema y paleta accesible)", () => {
     expect(screen.getByRole("menuitemradio", { name: "Paleta ArgenPOS Cobalto" })).toBeInTheDocument();
 
     const opcion = screen.getByRole("menuitemradio", { name: "Paleta Lino" });
-    expect(opcion).toHaveClass("menu-popover-item");
+    expect(opcion).toHaveClass("menu-paleta-btn");
     expect(opcion.getAttribute("aria-checked")).toBe("false");
     opcion.focus();
     expect(opcion).toHaveFocus();
+
+    // Verifica versión SSOT en el bloque de identidad y marca Check en la paleta activa.
+    const menu = screen.getByRole("menu", { name: "Opciones de usuario" });
+    expect(menu).toHaveTextContent(`v${VERSION_APP}`);
+    const predeterminada = screen.getByRole("menuitemradio", { name: "Paleta Predeterminada" });
+    expect(predeterminada.getAttribute("aria-checked")).toBe("true");
+    expect(predeterminada.querySelector(".menu-swatch-check")).not.toBeNull();
+  });
+
+  it("usa temaEfectivo en etiquetas de paleta cuando el tema es sistema oscuro", async () => {
+    const matchMediaOrig = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("dark"),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    try {
+      render(
+        <ProveedorPerfil>
+          <MenuUsuario
+            nombre="Sofía Encargada"
+            rol="Encargado"
+            hayActualizacion={false}
+            seguridadActiva={false}
+            versionApp="0.8.0"
+            onBuscarActualizaciones={vi.fn()}
+            onAbrirAtajos={vi.fn()}
+            onBloquear={vi.fn()}
+            onSalir={vi.fn()}
+          />
+        </ProveedorPerfil>,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Opciones de Sofía Encargada/i }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "Seguir sistema" }));
+      fireEvent.click(screen.getByRole("button", { name: /Opciones de Sofía Encargada/i }));
+
+      expect(screen.getByRole("menuitemradio", { name: "Paleta Lino Noche" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitemradio", { name: "Paleta ArgenPOS Noche" })).toBeInTheDocument();
+      expect(screen.getByRole("menu", { name: "Opciones de usuario" })).toHaveTextContent("v0.8.0");
+      expect(screen.queryByRole("menuitem", { name: "Cerrar sesión" })).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "matchMedia", { configurable: true, value: matchMediaOrig });
+    }
+  });
+
+  it("renderiza el popover dentro del <dialog open> contenedor para no quedar detrás del backdrop", async () => {
+    render(
+      <ProveedorPerfil>
+        <dialog open aria-label="Menú móvil">
+          <MenuUsuario
+            nombre="Mateo Cajero"
+            rol="Cajero"
+            hayActualizacion
+            seguridadActiva
+            onBuscarActualizaciones={vi.fn()}
+            onAbrirAtajos={vi.fn()}
+            onBloquear={vi.fn()}
+            onSalir={vi.fn()}
+          />
+        </dialog>
+      </ProveedorPerfil>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Opciones de Mateo Cajero/i }));
+
+    const dialogo = screen.getByRole("dialog", { name: "Menú móvil" });
+    const menu = screen.getByRole("menu", { name: "Opciones de usuario" });
+    expect(dialogo.contains(menu)).toBe(true);
+    expect(menu.querySelector(".menu-item-punto")).not.toBeNull();
   });
 
   it("cambia el tema y la paleta usando el contexto", async () => {

@@ -39,26 +39,101 @@ export function moduloRequeridoPorVista(vista: VistaApp): ModuloNavegacion | nul
   return null;
 }
 
-/** Valida la vista contra los módulos activos y permisos del perfil actual. */
+/**
+ * Permisos RBAC alternativos que habilitan cada vista (basta poseer al menos uno).
+ * Contrastados con `src-tauri/src/db/semilla.rs` y `src-tauri/src/comandos/*.rs`:
+ * - `pos`: `pos.sell` (`transacciones.rs`).
+ * - `ventas`: `sales.view` (`transacciones.rs`).
+ * - `caja`: `cash.open` / `cash.close` / `cash.movement` (`transacciones.rs`).
+ * - `clientes`: `customers.manage` (`transacciones.rs`).
+ * - `presupuestos`: `quotes.manage` (`transacciones.rs`).
+ * - `productos`: `catalog.view` (`catalogo.rs`).
+ * - `compras`: `purchases.manage` o `suppliers.manage` (`catalogo.rs`).
+ * - `reportes`: `reports.view` (`reportes_impresion.rs` → `generar_reporte_pnl`).
+ * - `etiquetas`: `prints.manage` (`reportes_impresion.rs`).
+ * - `facturacion`: `config.manage` (`arca.rs`: config, credenciales, cola y cobros digitales).
+ * - `configuracion`: `config.manage`, `users.manage`, `roles.manage` o `backup.manage`.
+ */
+export const PERMISOS_POR_VISTA: Record<VistaApp, readonly string[]> = {
+  pos: ["pos.sell"],
+  ventas: ["sales.view"],
+  caja: ["cash.open", "cash.close", "cash.movement"],
+  clientes: ["customers.manage"],
+  presupuestos: ["quotes.manage"],
+  productos: ["catalog.view"],
+  compras: ["purchases.manage", "suppliers.manage"],
+  reportes: ["reports.view"],
+  etiquetas: ["prints.manage"],
+  facturacion: ["config.manage"],
+  configuracion: ["config.manage", "users.manage", "roles.manage", "backup.manage"],
+};
+
+/** Orden de preferencia al redirigir desde una vista restringida o inactiva. */
+export const ORDEN_VISTAS_FALLBACK: readonly VistaApp[] = [
+  "pos",
+  "ventas",
+  "caja",
+  "clientes",
+  "presupuestos",
+  "productos",
+  "compras",
+  "reportes",
+  "etiquetas",
+  "facturacion",
+  "configuracion",
+];
+
+/** Devuelve los permisos RBAC alternativos que habilitan una vista (basta uno). */
+export function permisosRequeridosPorVista(vista: VistaApp): readonly string[] {
+  return PERMISOS_POR_VISTA[vista];
+}
+
+/** Valida la vista contra los módulos activos y, si se provee, contra permisos RBAC. */
 export function esVistaPermitida(
   vista: VistaApp,
   moduloActivo?: ((clave: ModuloNavegacion) => boolean) | undefined,
+  puede?: ((permiso: string) => boolean) | undefined,
 ): boolean {
   const requerido = moduloRequeridoPorVista(vista);
-  return requerido === null || moduloActivo === undefined || moduloActivo(requerido);
+  if (requerido !== null && moduloActivo !== undefined && !moduloActivo(requerido)) {
+    return false;
+  }
+  if (puede !== undefined) {
+    const permisos = PERMISOS_POR_VISTA[vista];
+    if (permisos.length > 0 && !permisos.some((permiso) => puede(permiso))) {
+      return false;
+    }
+  }
+  return true;
 }
 
-/** Lee la vista del hash y cae a `pos` si la ruta es inválida o su módulo está inactivo. */
+/** Devuelve la primera vista habilitada según módulos activos y permisos RBAC, o `null`. */
+export function primeraVistaPermitida(
+  moduloActivo?: ((clave: ModuloNavegacion) => boolean) | undefined,
+  puede?: ((permiso: string) => boolean) | undefined,
+): VistaApp | null {
+  for (const candidata of ORDEN_VISTAS_FALLBACK) {
+    if (esVistaPermitida(candidata, moduloActivo, puede)) {
+      return candidata;
+    }
+  }
+  return null;
+}
+
+/** Lee la vista del hash y cae a la primera vista permitida (preferentemente `pos`). */
 export function leerVistaDesdeHash(
   moduloActivo?: ((clave: ModuloNavegacion) => boolean) | undefined,
+  puede?: ((permiso: string) => boolean) | undefined,
 ): VistaApp {
   if (typeof window === "undefined") return "pos";
   const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0] ?? "";
   if (RUTAS_VALIDAS.has(raw as VistaApp)) {
     const candidata = raw as VistaApp;
-    return esVistaPermitida(candidata, moduloActivo) ? candidata : "pos";
+    if (esVistaPermitida(candidata, moduloActivo, puede)) {
+      return candidata;
+    }
   }
-  return "pos";
+  return primeraVistaPermitida(moduloActivo, puede) ?? "pos";
 }
 
 export function escribirVistaEnHash(vista: VistaApp): void {

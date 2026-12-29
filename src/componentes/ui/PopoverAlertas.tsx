@@ -4,7 +4,8 @@
  * Soporta descarte temporal local (`P1-05`) hasta que el backend exponga el comando definitivo.
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, Bell, Download, Info, RefreshCw, RotateCcw, X } from "lucide-react";
 import type { VistaApp } from "../../lib/navegacion";
 import type { AlertaId, AlertasOperativas } from "../../lib/soporte";
@@ -114,11 +115,19 @@ export function PopoverAlertas({
   const [abierto, setAbierto] = useState(false);
   const [snooze, setSnooze] = useState<OpcionSnooze>("24h");
   const [itemAConfirmar, setItemAConfirmar] = useState<ItemAlerta | null>(null);
+  const [posEstilo, setPosEstilo] = useState<CSSProperties>({});
   const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
 
   const cerrar = () => setAbierto(false);
+
+  // Escapa el stacking context de `.vista-header`; si vive en un `<dialog>`, queda dentro de él.
+  const destinoPortal =
+    abierto && typeof document !== "undefined"
+      ? (wrapRef.current?.closest("dialog[open]") ?? document.body)
+      : null;
 
   const items = useMemo<ItemAlerta[]>(() => {
     const lista: ItemAlerta[] = [];
@@ -289,18 +298,64 @@ export function PopoverAlertas({
       ? "warn"
       : "info";
 
+  useLayoutEffect(() => {
+    if (!abierto) return;
+    const calcular = () => {
+      const trig = triggerRef.current;
+      if (!trig) return;
+      const dialogo = wrapRef.current?.closest("dialog[open]") ?? null;
+      const r = trig.getBoundingClientRect();
+      const pr = dialogo ? dialogo.getBoundingClientRect() : null;
+      const contW = pr ? pr.width : window.innerWidth;
+      const contH = pr ? pr.height : window.innerHeight;
+      const trigLeft = pr ? r.left - pr.left : r.left;
+      const trigTop = pr ? r.top - pr.top : r.top;
+      const trigBottom = pr ? r.bottom - pr.top : r.bottom;
+      const ancho = Math.min(360, Math.max(240, contW - 16));
+      const leftDeseado = trigLeft + r.width - ancho;
+      const left = Math.max(8, Math.min(leftDeseado, contW - ancho - 8));
+      const espacioAbajo = contH - trigBottom - 12;
+      const espacioArriba = trigTop - 12;
+      if (espacioAbajo >= 200 || espacioAbajo >= espacioArriba) {
+        setPosEstilo({
+          width: ancho,
+          left,
+          top: Math.max(8, trigBottom + 6),
+          bottom: "auto",
+          maxHeight: Math.max(160, Math.min(420, espacioAbajo)),
+        });
+      } else {
+        setPosEstilo({
+          width: ancho,
+          left,
+          bottom: Math.max(8, contH - trigTop + 6),
+          top: "auto",
+          maxHeight: Math.max(160, Math.min(420, espacioArriba)),
+        });
+      }
+    };
+    calcular();
+    window.addEventListener("resize", calcular);
+    window.addEventListener("scroll", calcular, true);
+    return () => {
+      window.removeEventListener("resize", calcular);
+      window.removeEventListener("scroll", calcular, true);
+    };
+  }, [abierto]);
+
   useEffect(() => {
     if (!abierto) return;
     function onDocClick(ev: MouseEvent) {
-      if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
-        setAbierto(false);
-      }
+      if (itemAConfirmar !== null) return;
+      const target = ev.target as Node;
+      if (wrapRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      setAbierto(false);
     }
     document.addEventListener("mousedown", onDocClick);
     return () => {
       document.removeEventListener("mousedown", onDocClick);
     };
-  }, [abierto]);
+  }, [abierto, itemAConfirmar]);
 
   useModalAccesible({
     abierto,
@@ -313,6 +368,7 @@ export function PopoverAlertas({
   return (
     <div ref={wrapRef} className="popover-alertas-wrap">
       <button
+        ref={triggerRef}
         type="button"
         className={`btn btn-sm btn-alertas-trigger ${visibles.length > 0 ? `tono-${tonoMayor}` : "btn-ghost"}`}
         aria-expanded={abierto}
@@ -333,176 +389,180 @@ export function PopoverAlertas({
         )}
       </button>
 
-      {abierto && (
-        <div
-          ref={popoverRef}
-          id={popoverId}
-          className="popover-alertas"
-          role="dialog"
-          aria-label="Alertas operativas"
-        >
-          <div className="popover-alertas-head">
-            <strong>Avisos y alertas ({visibles.length})</strong>
-            <div className="acciones-fila" style={{ gap: 4 }}>
-              {onRefrescar && (
+      {abierto &&
+        destinoPortal &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            id={popoverId}
+            className="popover-alertas"
+            style={posEstilo}
+            role="dialog"
+            aria-label="Alertas operativas"
+          >
+            <div className="popover-alertas-head">
+              <strong>Avisos y alertas ({visibles.length})</strong>
+              <div className="acciones-fila" style={{ gap: 4 }}>
+                {onRefrescar && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon"
+                    aria-label="Refrescar alertas"
+                    title="Refrescar alertas"
+                    onClick={onRefrescar}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-ghost btn-icon"
-                  aria-label="Refrescar alertas"
-                  title="Refrescar alertas"
-                  onClick={onRefrescar}
+                  aria-label="Cerrar alertas"
+                  onClick={cerrar}
                 >
-                  <RefreshCw size={14} aria-hidden="true" />
+                  <X size={15} aria-hidden="true" />
                 </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon"
-                aria-label="Cerrar alertas"
-                onClick={cerrar}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
+              </div>
             </div>
-          </div>
-          {onDescartar && visibles.length > 0 && (
-            <div
-              className="popover-alertas-snooze"
-              style={{
-                padding: "6px 10px",
-                borderBottom: "1px solid var(--line)",
-                justifyContent: "space-between",
-              }}
-            >
-              <label htmlFor={`${popoverId}-snooze`} className="texto-suave" style={{ fontSize: "0.78rem" }}>
-                Aplazar al descartar
-              </label>
-              <select
-                id={`${popoverId}-snooze`}
-                value={snooze}
-                onChange={(e) => setSnooze(e.target.value as OpcionSnooze)}
+            {onDescartar && visibles.length > 0 && (
+              <div
+                className="popover-alertas-snooze"
+                style={{
+                  padding: "6px 10px",
+                  borderBottom: "1px solid var(--line)",
+                  justifyContent: "space-between",
+                }}
               >
-                <option value="1h">1 h</option>
-                <option value="hoy">Hoy</option>
-                <option value="24h">24 h</option>
-                <option value="7d">7 d</option>
-                <option value="indefinido">Indefinido</option>
-              </select>
-            </div>
-          )}
-          <div className="popover-alertas-body">
-            {visibles.length === 0 ? (
-              <p className="texto-suave" style={{ padding: "8px 4px" }}>
-                No hay alertas operativas activas.
-              </p>
-            ) : (
-              (() => {
-                let alertaPrincipalEmitida = false;
-                return visibles.map((it) => {
-                  const usarRoleAlert = it.tono === "err" && !alertaPrincipalEmitida;
-                  if (usarRoleAlert) alertaPrincipalEmitida = true;
-                  return (
-                    <div
-                      key={it.id}
-                      className={`alerta-popover-item tono-${it.tono}`}
-                      role={usarRoleAlert ? "alert" : "status"}
-                    >
-                  <div className="alerta-popover-texto">
-                    {it.tono === "info" ? (
-                      it.id === "actualizacion" ? (
-                        <Download size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
-                      ) : (
-                        <Info size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
-                      )
-                    ) : (
-                      <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
-                    )}
-                    <span>{it.texto}</span>
-                  </div>
-                  <div className="acciones-fila" style={{ gap: 6 }}>
-                    {it.accionLabel && it.onAccion && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={it.id === "actualizacion" && instalandoUpd}
-                        onClick={it.onAccion}
-                      >
-                        {it.accionLabel}
-                      </button>
-                    )}
-                    {it.accionSecundariaLabel && it.onAccionSecundaria && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        disabled={it.id === "actualizacion" && instalandoUpd}
-                        onClick={it.onAccionSecundaria}
-                      >
-                        {it.accionSecundariaLabel}
-                      </button>
-                    )}
-                    {onDescartar && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-icon"
-                        aria-label={`Descartar aviso: ${ETIQUETAS_DESCARTADAS[it.id] ?? it.texto}`}
-                        title={
-                          it.tono === "err"
-                            ? "Descartar aviso crítico (requiere confirmación)"
-                            : "Descartar aviso"
-                        }
-                        onClick={() => {
-                          if (it.tono === "err") {
-                            setItemAConfirmar(it);
-                          } else {
-                            onDescartar(it.id, it.claveEntidad, resolverHorasSnooze(snooze));
-                          }
-                        }}
-                      >
-                        <X size={14} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                    </div>
-                  );
-                });
-              })()
+                <label htmlFor={`${popoverId}-snooze`} className="texto-suave" style={{ fontSize: "0.78rem" }}>
+                  Aplazar al descartar
+                </label>
+                <select
+                  id={`${popoverId}-snooze`}
+                  value={snooze}
+                  onChange={(e) => setSnooze(e.target.value as OpcionSnooze)}
+                >
+                  <option value="1h">1 h</option>
+                  <option value="hoy">Hoy</option>
+                  <option value="24h">24 h</option>
+                  <option value="7d">7 d</option>
+                  <option value="indefinido">Indefinido</option>
+                </select>
+              </div>
             )}
-          </div>
-          {descartadasNorm.length > 0 && onRestaurar && (
-            <details className="popover-alertas-descartadas">
-              <summary>Avisos descartados ({descartadasNorm.length})</summary>
-              <ul className="lista-editable" aria-label="Avisos descartados">
-                {descartadasNorm.map((d) => {
-                  const baseLabel = obtenerEtiquetaAlerta(d.id) ?? d.id;
-                  const etiqueta = d.clave_entidad ? `${baseLabel} (${d.clave_entidad})` : baseLabel;
-                  return (
-                    <li key={`${d.id}:${d.clave_entidad}`} className="lista-editable-item">
-                      <span className="lista-editable-etiqueta" title={etiqueta}>
-                        {etiqueta}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => onRestaurar(d.id, d.clave_entidad)}
+            <div className="popover-alertas-body">
+              {visibles.length === 0 ? (
+                <p className="texto-suave" style={{ padding: "8px 4px" }}>
+                  No hay alertas operativas activas.
+                </p>
+              ) : (
+                (() => {
+                  let alertaPrincipalEmitida = false;
+                  return visibles.map((it) => {
+                    const usarRoleAlert = it.tono === "err" && !alertaPrincipalEmitida;
+                    if (usarRoleAlert) alertaPrincipalEmitida = true;
+                    return (
+                      <div
+                        key={it.id}
+                        className={`alerta-popover-item tono-${it.tono}`}
+                        role={usarRoleAlert ? "alert" : "status"}
                       >
-                        Restaurar
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => onRestaurar()}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                <span>{descartadasNorm.length > 1 ? "Restaurar todas" : "Restaurar avisos"}</span>
-              </button>
-            </details>
-          )}
-        </div>
-      )}
+                        <div className="alerta-popover-texto">
+                          {it.tono === "info" ? (
+                            it.id === "actualizacion" ? (
+                              <Download size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+                            ) : (
+                              <Info size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+                            )
+                          ) : (
+                            <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+                          )}
+                          <span>{it.texto}</span>
+                        </div>
+                        <div className="acciones-fila" style={{ gap: 6 }}>
+                          {it.accionLabel && it.onAccion && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={it.id === "actualizacion" && instalandoUpd}
+                              onClick={it.onAccion}
+                            >
+                              {it.accionLabel}
+                            </button>
+                          )}
+                          {it.accionSecundariaLabel && it.onAccionSecundaria && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={it.id === "actualizacion" && instalandoUpd}
+                              onClick={it.onAccionSecundaria}
+                            >
+                              {it.accionSecundariaLabel}
+                            </button>
+                          )}
+                          {onDescartar && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon"
+                              aria-label={`Descartar aviso: ${ETIQUETAS_DESCARTADAS[it.id] ?? it.texto}`}
+                              title={
+                                it.tono === "err"
+                                  ? "Descartar aviso crítico (requiere confirmación)"
+                                  : "Descartar aviso"
+                              }
+                              onClick={() => {
+                                if (it.tono === "err") {
+                                  setItemAConfirmar(it);
+                                } else {
+                                  onDescartar(it.id, it.claveEntidad, resolverHorasSnooze(snooze));
+                                }
+                              }}
+                            >
+                              <X size={14} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()
+              )}
+            </div>
+            {descartadasNorm.length > 0 && onRestaurar && (
+              <details className="popover-alertas-descartadas">
+                <summary>Avisos descartados ({descartadasNorm.length})</summary>
+                <ul className="lista-editable" aria-label="Avisos descartados">
+                  {descartadasNorm.map((d) => {
+                    const baseLabel = obtenerEtiquetaAlerta(d.id) ?? d.id;
+                    const etiqueta = d.clave_entidad ? `${baseLabel} (${d.clave_entidad})` : baseLabel;
+                    return (
+                      <li key={`${d.id}:${d.clave_entidad}`} className="lista-editable-item">
+                        <span className="lista-editable-etiqueta" title={etiqueta}>
+                          {etiqueta}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => onRestaurar(d.id, d.clave_entidad)}
+                        >
+                          Restaurar
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => onRestaurar()}
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  <span>{descartadasNorm.length > 1 ? "Restaurar todas" : "Restaurar avisos"}</span>
+                </button>
+              </details>
+            )}
+          </div>,
+          destinoPortal,
+        )}
 
       <DialogoConfirmacion
         abierto={itemAConfirmar !== null}

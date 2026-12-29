@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   ComprobanteImprimible,
@@ -7,6 +7,7 @@ import {
   type DatosComprobante,
   type ItemComprobante,
 } from "./ComprobanteImprimible";
+import { ModalComprobante } from "./ModalComprobante";
 
 const EMISOR_BASE: DatosComprobante["emisor"] = {
   nombre_comercial: "AlmacÃ©n Los Andes",
@@ -315,7 +316,59 @@ describe("ComprobanteImprimible (RG 1415, RG 5614, Ticket de cambio y A4 multipÃ
     imprimirConModo("comprobante-a4");
     window.dispatchEvent(new Event("afterprint"));
     expect(document.documentElement.dataset.printMode).toBeUndefined();
+    expect(document.documentElement.dataset.printModeManual).toBeUndefined();
     expect(modosEnPrint).toEqual(["ticket-80", "comprobante-a4"]);
     printSpy.mockRestore();
+  });
+
+  it("ModalComprobante se monta en document.body y sincroniza data-print-mode en beforeprint/afterprint", () => {
+    delete document.documentElement.dataset.printMode;
+    delete document.documentElement.dataset.printModeManual;
+    delete document.documentElement.dataset.comprobanteAbierto;
+
+    const { container, unmount } = render(
+      <div className="app-shell">
+        <ModalComprobante
+          abierto
+          datos={crearComprobanteBase()}
+          anchoInicial="80mm"
+          onCerrar={vi.fn()}
+        />
+      </div>,
+    );
+
+    const dlg = document.body.querySelector("dialog.modal-comprobante[open]");
+    expect(dlg).not.toBeNull();
+    expect(dlg?.parentElement).toBe(document.body);
+    expect(container.querySelector("dialog.modal-comprobante")).toBeNull();
+    expect(document.documentElement.dataset.comprobanteAbierto).toBe("1");
+
+    // Ctrl+P con formato 80mm.
+    window.dispatchEvent(new Event("beforeprint"));
+    expect(document.documentElement.dataset.printMode).toBe("ticket-80");
+    window.dispatchEvent(new Event("afterprint"));
+    expect(document.documentElement.dataset.printMode).toBeUndefined();
+
+    // Cambiar a A4 y verificar que beforeprint usa comprobante-a4.
+    fireEvent.click(screen.getByRole("button", { name: "A4" }));
+    document.documentElement.dataset.printMode = "reporte-a4";
+    window.dispatchEvent(new Event("beforeprint"));
+    expect(document.documentElement.dataset.printMode).toBe("comprobante-a4");
+    window.dispatchEvent(new Event("afterprint"));
+    expect(document.documentElement.dataset.printMode).toBe("reporte-a4");
+
+    // Con imprimirConModo activo, beforeprint/afterprint del modal no pisa el modo manual.
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {
+      window.dispatchEvent(new Event("beforeprint"));
+      expect(document.documentElement.dataset.printMode).toBe("comprobante-a4");
+    });
+    imprimirConModo("comprobante-a4");
+    window.dispatchEvent(new Event("afterprint"));
+    expect(document.documentElement.dataset.printMode).toBe("reporte-a4");
+    printSpy.mockRestore();
+
+    unmount();
+    expect(document.documentElement.dataset.comprobanteAbierto).toBeUndefined();
+    delete document.documentElement.dataset.printMode;
   });
 });

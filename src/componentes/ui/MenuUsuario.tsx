@@ -1,13 +1,39 @@
 /**
- * Menú compacto de usuario al pie del sidebar: tema, atajos, actualizaciones, bloqueo y sesión.
+ * Menú compacto y agrupado de usuario al pie del sidebar (`Eje 4`):
+ * identidad + versión, apariencia en controles horizontales y acciones de sesión.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 import { createPortal } from "react-dom";
-import { Keyboard, Lock, LogOut, Monitor, Moon, Palette, RefreshCw, Sun } from "lucide-react";
+import { Check, Keyboard, Lock, LogOut, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
 import { usePerfil } from "../../lib/ContextoPerfil";
 import type { DensidadUi, PaletaPreferida, TemaPreferencia, ToastPosicionUi } from "../../lib/perfil";
+import { VERSION_APP } from "../../lib/version";
 import { useModalAccesible } from "./useModalAccesible";
+
+const OPCIONES_TEMA: Array<{
+  valor: TemaPreferencia;
+  etiqueta: string;
+  aria: string;
+  Icono: typeof Sun;
+}> = [
+  { valor: "papel", etiqueta: "Papel", aria: "Tema Papel (claro)", Icono: Sun },
+  { valor: "obsidiana", etiqueta: "Obsidiana", aria: "Tema Obsidiana (oscuro)", Icono: Moon },
+  { valor: "sistema", etiqueta: "Sistema", aria: "Seguir sistema", Icono: Monitor },
+];
+
+const OPCIONES_DENSIDAD: Array<{ valor: DensidadUi; etiqueta: string; aria: string }> = [
+  { valor: "comoda", etiqueta: "Cómoda", aria: "Densidad cómoda" },
+  { valor: "compacta", etiqueta: "Compacta", aria: "Densidad compacta" },
+];
 
 const OPCIONES_POSICION_TOAST: Array<{ valor: ToastPosicionUi; etiqueta: string; aria: string }> = [
   { valor: "top-left", etiqueta: "Arriba a la izquierda", aria: "Avisos arriba a la izquierda" },
@@ -30,6 +56,7 @@ export function MenuUsuario({
   rol,
   hayActualizacion,
   seguridadActiva,
+  versionApp,
   onBuscarActualizaciones,
   onAbrirAtajos,
   onBloquear,
@@ -39,6 +66,7 @@ export function MenuUsuario({
   rol: string;
   hayActualizacion: boolean;
   seguridadActiva: boolean;
+  versionApp?: string | undefined;
   onBuscarActualizaciones: () => void;
   onAbrirAtajos: () => void;
   onBloquear: () => void;
@@ -46,6 +74,7 @@ export function MenuUsuario({
 }) {
   const {
     temaPreferido,
+    temaEfectivo,
     paletaPreferida,
     preferenciasUi,
     cambiarTema,
@@ -59,28 +88,75 @@ export function MenuUsuario({
   const menuRef = useRef<HTMLDivElement>(null);
 
   const cerrar = useCallback(() => setAbierto(false), []);
+  const esOscuro = temaEfectivo === "obsidiana";
+  const versionVisible = versionApp ?? VERSION_APP;
+
+  const opcionesPaleta: Array<{
+    valor: PaletaPreferida;
+    etiqueta: string;
+    etiquetaCorta: string;
+    aria: string;
+    claseSwatch: string;
+  }> = [
+    {
+      valor: "ninguna",
+      etiqueta: "Predeterminada",
+      etiquetaCorta: "Predet.",
+      aria: "Paleta Predeterminada",
+      claseSwatch: "menu-swatch-default",
+    },
+    {
+      valor: "lino",
+      etiqueta: esOscuro ? "Lino Noche" : "Lino",
+      etiquetaCorta: esOscuro ? "Lino Noche" : "Lino",
+      aria: esOscuro ? "Paleta Lino Noche" : "Paleta Lino",
+      claseSwatch: "menu-swatch-lino",
+    },
+    {
+      valor: "argenpos",
+      etiqueta: esOscuro ? "ArgenPOS Noche" : "ArgenPOS Cobalto",
+      etiquetaCorta: esOscuro ? "ArgenPOS N." : "ArgenPOS",
+      aria: esOscuro ? "Paleta ArgenPOS Noche" : "Paleta ArgenPOS Cobalto",
+      claseSwatch: "menu-swatch-argenpos",
+    },
+  ];
+
+  // Si vive dentro de un `<dialog open>` (p. ej. Drawer móvil), renderiza dentro de ese Top Layer.
+  const destinoPortal =
+    abierto && typeof document !== "undefined"
+      ? (wrapRef.current?.closest("dialog[open]") ?? document.body)
+      : null;
 
   useLayoutEffect(() => {
     if (!abierto) return;
     const calcular = () => {
       const trig = triggerRef.current;
       if (!trig) return;
+      const dialogo = wrapRef.current?.closest("dialog[open]") ?? null;
       const r = trig.getBoundingClientRect();
-      const ancho = 256;
-      const left = Math.max(8, Math.min(r.left, window.innerWidth - ancho - 8));
-      const espacioArriba = r.top - 12;
-      const espacioAbajo = window.innerHeight - r.bottom - 12;
-      if (espacioArriba >= 260 || espacioArriba >= espacioAbajo) {
+      const pr = dialogo ? dialogo.getBoundingClientRect() : null;
+      const contW = pr ? pr.width : window.innerWidth;
+      const contH = pr ? pr.height : window.innerHeight;
+      const trigLeft = pr ? r.left - pr.left : r.left;
+      const trigTop = pr ? r.top - pr.top : r.top;
+      const trigBottom = pr ? r.bottom - pr.top : r.bottom;
+      const ancho = Math.min(288, Math.max(220, contW - 8));
+      const left = Math.max(4, Math.min(trigLeft, contW - ancho - 4));
+      const espacioArriba = trigTop - 10;
+      const espacioAbajo = contH - trigBottom - 10;
+      if (espacioArriba >= 360 || espacioArriba >= espacioAbajo) {
         setPosEstilo({
+          width: ancho,
           left,
-          bottom: Math.max(8, window.innerHeight - r.top + 6),
+          bottom: Math.max(4, contH - trigTop + 6),
           top: "auto",
           maxHeight: Math.max(160, espacioArriba),
         });
       } else {
         setPosEstilo({
+          width: ancho,
           left,
-          top: Math.max(8, r.bottom + 6),
+          top: Math.max(4, trigBottom + 6),
           bottom: "auto",
           maxHeight: Math.max(160, espacioAbajo),
         });
@@ -117,16 +193,20 @@ export function MenuUsuario({
   });
 
   function onMenuKeyDown(ev: KeyboardEvent<HTMLDivElement>) {
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) return;
+    if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(ev.key)) {
+      return;
+    }
     ev.preventDefault();
     const items = Array.from(
-      menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]') ?? [],
+      menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]') ??
+        [],
     );
     if (items.length === 0) return;
     const idx = items.indexOf(document.activeElement as HTMLElement);
     let next = idx;
-    if (ev.key === "ArrowDown") next = (idx + 1) % items.length;
-    else if (ev.key === "ArrowUp") next = idx <= 0 ? items.length - 1 : idx - 1;
+    if (ev.key === "ArrowDown" || ev.key === "ArrowRight") next = (idx + 1) % items.length;
+    else if (ev.key === "ArrowUp" || ev.key === "ArrowLeft")
+      next = idx <= 0 ? items.length - 1 : idx - 1;
     else if (ev.key === "Home") next = 0;
     else if (ev.key === "End") next = items.length - 1;
     items[next]?.focus();
@@ -152,6 +232,8 @@ export function MenuUsuario({
     setAbierto(false);
   }
 
+  const iniciales = inicialesUsuario(nombre);
+
   return (
     <div className="menu-usuario-wrap" ref={wrapRef}>
       <button
@@ -164,7 +246,7 @@ export function MenuUsuario({
         onClick={() => setAbierto((v) => !v)}
       >
         <span className="avatar-usuario" aria-hidden="true">
-          {inicialesUsuario(nombre)}
+          {iniciales}
           {hayActualizacion && <span className="punto-actualizacion" />}
         </span>{" "}
         <span className="sr-only">Opciones de</span>{" "}
@@ -174,6 +256,7 @@ export function MenuUsuario({
       </button>
 
       {abierto &&
+        destinoPortal &&
         createPortal(
           <div
             ref={menuRef}
@@ -183,179 +266,197 @@ export function MenuUsuario({
             aria-label="Opciones de usuario"
             onKeyDown={onMenuKeyDown}
           >
-            <div className="paleta-grupo">Apariencia</div>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-label="Tema Papel (claro)"
-              aria-checked={temaPreferido === "papel"}
-              className="menu-popover-item"
-              onClick={() => elegirTema("papel")}
-            >
-              <Sun size={15} aria-hidden="true" />
-              <span>Tema Papel (claro)</span>
-            </button>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-label="Tema Obsidiana (oscuro)"
-              aria-checked={temaPreferido === "obsidiana"}
-              className="menu-popover-item"
-              onClick={() => elegirTema("obsidiana")}
-            >
-              <Moon size={15} aria-hidden="true" />
-              <span>Tema Obsidiana (oscuro)</span>
-            </button>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-label="Seguir sistema"
-              aria-checked={temaPreferido === "sistema"}
-              className="menu-popover-item"
-              onClick={() => elegirTema("sistema")}
-            >
-              <Monitor size={15} aria-hidden="true" />
-              <span>Seguir sistema</span>
-            </button>
-
-            <div className="menu-popover-sep" />
-            <div className="paleta-grupo">Paleta</div>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-label="Paleta Predeterminada"
-              aria-checked={paletaPreferida === "ninguna"}
-              className="menu-popover-item"
-              onClick={() => elegirPaleta("ninguna")}
-            >
-              <Palette size={15} aria-hidden="true" />
-              <span>Predeterminada</span>
-            </button>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-label={temaPreferido === "obsidiana" ? "Paleta Lino Noche" : "Paleta Lino"}
-              aria-checked={paletaPreferida === "lino"}
-              className="menu-popover-item"
-              onClick={() => elegirPaleta("lino")}
-            >
-              <Palette size={15} aria-hidden="true" />
-              <span>{temaPreferido === "obsidiana" ? "Lino Noche" : "Lino"}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-label={
-                temaPreferido === "obsidiana"
-                  ? "Paleta ArgenPOS Noche"
-                  : "Paleta ArgenPOS Cobalto"
-              }
-              aria-checked={paletaPreferida === "argenpos"}
-              className="menu-popover-item"
-              onClick={() => elegirPaleta("argenpos")}
-            >
-              <Palette size={15} aria-hidden="true" />
-              <span>
-                {temaPreferido === "obsidiana" ? "ArgenPOS Noche" : "ArgenPOS Cobalto"}
+            {/* Bloque A: Identidad y versión */}
+            <div className="menu-identidad">
+              <span className="avatar-usuario menu-identidad-avatar" aria-hidden="true">
+                {iniciales}
+                {hayActualizacion && <span className="punto-actualizacion" />}
               </span>
-            </button>
+              <div className="menu-identidad-datos">
+                <strong title={nombre}>{nombre}</strong>
+                <span>{rol}</span>
+              </div>
+              <span className="menu-version-badge mono">v{versionVisible}</span>
+            </div>
 
-            <div className="menu-popover-sep" />
-            <div className="paleta-grupo">Densidad</div>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-label="Densidad cómoda"
-              aria-checked={preferenciasUi.densidad === "comoda"}
-              className="menu-popover-item"
-              onClick={() => elegirDensidad("comoda")}
-            >
-              <span>Cómoda</span>
-            </button>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-label="Densidad compacta"
-              aria-checked={preferenciasUi.densidad === "compacta"}
-              className="menu-popover-item"
-              onClick={() => elegirDensidad("compacta")}
-            >
-              <span>Compacta</span>
-            </button>
+            <div className="menu-popover-sep" role="separator" />
 
-            <div className="menu-popover-sep" />
-            <div className="paleta-grupo">Posición de avisos</div>
-            {OPCIONES_POSICION_TOAST.map((op) => (
+            {/* Bloque B: Apariencia compacta horizontal */}
+            <div className="menu-apariencia">
+              <div className="menu-grupo-ctrl">
+                <span className="menu-ctrl-label" aria-hidden="true">
+                  Tema
+                </span>
+                <div className="segmented menu-segmented" role="none">
+                  {OPCIONES_TEMA.map(({ valor, etiqueta, aria, Icono }) => {
+                    const activo = temaPreferido === valor;
+                    return (
+                      <button
+                        key={valor}
+                        type="button"
+                        role="menuitemradio"
+                        aria-label={aria}
+                        aria-checked={activo}
+                        className="segmented-btn menu-seg-btn"
+                        onClick={() => elegirTema(valor)}
+                      >
+                        <Icono size={13} aria-hidden="true" />
+                        <span>{etiqueta}</span>
+                        {activo && <Check size={11} className="menu-check-activo" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="menu-grupo-ctrl">
+                <span className="menu-ctrl-label" aria-hidden="true">
+                  Paleta
+                </span>
+                <div className="menu-paleta-fila" role="none">
+                  {opcionesPaleta.map((op) => {
+                    const activo = paletaPreferida === op.valor;
+                    return (
+                      <button
+                        key={op.valor}
+                        type="button"
+                        role="menuitemradio"
+                        aria-label={op.aria}
+                        aria-checked={activo}
+                        title={op.etiqueta}
+                        className="menu-paleta-btn"
+                        onClick={() => elegirPaleta(op.valor)}
+                      >
+                        <span className={`menu-swatch ${op.claseSwatch}`} aria-hidden="true">
+                          {activo && (
+                            <span className="menu-swatch-check">
+                              <Check size={9} strokeWidth={3} />
+                            </span>
+                          )}
+                        </span>
+                        <span className="menu-paleta-nombre">{op.etiquetaCorta}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="menu-fila-inline">
+                <span className="menu-ctrl-label" aria-hidden="true">
+                  Densidad
+                </span>
+                <div className="segmented menu-segmented menu-segmented-compacto" role="none">
+                  {OPCIONES_DENSIDAD.map((op) => {
+                    const activo = preferenciasUi.densidad === op.valor;
+                    return (
+                      <button
+                        key={op.valor}
+                        type="button"
+                        role="menuitemradio"
+                        aria-label={op.aria}
+                        aria-checked={activo}
+                        className="segmented-btn menu-seg-btn"
+                        onClick={() => elegirDensidad(op.valor)}
+                      >
+                        {activo && <Check size={11} className="menu-check-activo" aria-hidden="true" />}
+                        <span>{op.etiqueta}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="menu-fila-inline">
+                <span className="menu-ctrl-label" aria-hidden="true">
+                  Avisos
+                </span>
+                <div className="menu-toast-grid" role="none">
+                  {OPCIONES_POSICION_TOAST.map((op) => {
+                    const activo = preferenciasUi.toast_posicion === op.valor;
+                    return (
+                      <button
+                        key={op.valor}
+                        type="button"
+                        role="menuitemradio"
+                        aria-label={op.aria}
+                        aria-checked={activo}
+                        title={op.etiqueta}
+                        className={`menu-toast-celda pos-${op.valor}`}
+                        onClick={() => elegirPosicionToast(op.valor)}
+                      >
+                        <span className="menu-toast-punto" aria-hidden="true" />
+                        {activo && <Check size={10} className="menu-toast-check" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="menu-popover-sep" role="separator" />
+
+            {/* Bloque C: Acciones */}
+            <div className="menu-acciones" role="none">
               <button
-                key={op.valor}
                 type="button"
-                role="menuitemradio"
-                aria-label={op.aria}
-                aria-checked={preferenciasUi.toast_posicion === op.valor}
+                role="menuitem"
                 className="menu-popover-item"
-                onClick={() => elegirPosicionToast(op.valor)}
+                onClick={() => {
+                  setAbierto(false);
+                  onBuscarActualizaciones();
+                }}
               >
-                <span>{op.etiqueta}</span>
+                <RefreshCw size={15} aria-hidden="true" />
+                <span className="menu-popover-item-texto">
+                  {hayActualizacion ? "Actualización disponible" : "Buscar actualizaciones"}
+                </span>
+                {hayActualizacion && <span className="menu-item-punto" aria-hidden="true" />}
               </button>
-            ))}
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-popover-item"
+                onClick={() => {
+                  setAbierto(false);
+                  onAbrirAtajos();
+                }}
+              >
+                <Keyboard size={15} aria-hidden="true" />
+                <span className="menu-popover-item-texto">Atajos de teclado (?)</span>
+              </button>
 
-            <div className="menu-popover-sep" />
-            <button
-              type="button"
-              role="menuitem"
-              className="menu-popover-item"
-              onClick={() => {
-                setAbierto(false);
-                onAbrirAtajos();
-              }}
-            >
-              <Keyboard size={15} aria-hidden="true" />
-              <span>Atajos de teclado (?)</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="menu-popover-item"
-              onClick={() => {
-                setAbierto(false);
-                onBuscarActualizaciones();
-              }}
-            >
-              <RefreshCw size={15} aria-hidden="true" />
-              <span>{hayActualizacion ? "Actualización disponible" : "Buscar actualizaciones"}</span>
-            </button>
-
-            {seguridadActiva && (
-              <>
-                <div className="menu-popover-sep" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="menu-popover-item"
-                  onClick={() => {
-                    setAbierto(false);
-                    onBloquear();
-                  }}
-                >
-                  <Lock size={15} aria-hidden="true" />
-                  <span>Bloquear pantalla (Ctrl+L)</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="menu-popover-item"
-                  onClick={() => {
-                    setAbierto(false);
-                    onSalir();
-                  }}
-                >
-                  <LogOut size={15} aria-hidden="true" />
-                  <span>Cerrar sesión</span>
-                </button>
-              </>
-            )}
+              {seguridadActiva && (
+                <>
+                  <div className="menu-popover-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-popover-item"
+                    onClick={() => {
+                      setAbierto(false);
+                      onBloquear();
+                    }}
+                  >
+                    <Lock size={15} aria-hidden="true" />
+                    <span className="menu-popover-item-texto">Bloquear pantalla (Ctrl+L)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-popover-item menu-popover-item-peligro"
+                    onClick={() => {
+                      setAbierto(false);
+                      onSalir();
+                    }}
+                  >
+                    <LogOut size={15} aria-hidden="true" />
+                    <span className="menu-popover-item-texto">Cerrar sesión</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>,
-          document.body,
+          destinoPortal,
         )}
     </div>
   );

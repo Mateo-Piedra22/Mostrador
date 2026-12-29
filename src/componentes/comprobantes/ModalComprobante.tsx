@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
 import {
   ComprobanteImprimible,
@@ -39,10 +40,14 @@ export function ModalComprobante({
   onImprimirDirecto?: ((ancho: AnchoComprobante, esCambio: boolean) => Promise<string>) | undefined;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const modoPrevioRef = useRef<string | undefined>(undefined);
+  const aplicoModoBeforePrintRef = useRef(false);
   const [ancho, setAncho] = useState<AnchoComprobante>(anchoInicial);
   const [verCambio, setVerCambio] = useState(false);
   const [imprimiendo, setImprimiendo] = useState(false);
   const [estado, setEstado] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
+
+  const visible = Boolean(abierto && datos);
 
   useEffect(() => {
     setAncho(anchoInicial);
@@ -53,7 +58,7 @@ export function ModalComprobante({
   useEffect(() => {
     const dlg = ref.current;
     if (!dlg) return;
-    if (abierto && datos) {
+    if (visible) {
       if (!dlg.open) {
         dlg.returnValue = "";
         dlg.showModal();
@@ -61,7 +66,40 @@ export function ModalComprobante({
     } else if (dlg.open) {
       dlg.close();
     }
-  }, [abierto, datos]);
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const root = document.documentElement;
+    root.dataset.comprobanteAbierto = "1";
+
+    // Sincroniza el formato al imprimir desde teclado (Ctrl+P) sin pisar imprimirConModo().
+    const alAntesDeImprimir = () => {
+      if (root.dataset.printModeManual) return;
+      modoPrevioRef.current = root.dataset.printMode;
+      root.dataset.printMode = anchoAModoPagina(ancho);
+      aplicoModoBeforePrintRef.current = true;
+    };
+    const alDespuesDeImprimir = () => {
+      if (!aplicoModoBeforePrintRef.current) return;
+      if (modoPrevioRef.current) {
+        root.dataset.printMode = modoPrevioRef.current;
+      } else {
+        delete root.dataset.printMode;
+      }
+      modoPrevioRef.current = undefined;
+      aplicoModoBeforePrintRef.current = false;
+    };
+
+    window.addEventListener("beforeprint", alAntesDeImprimir);
+    window.addEventListener("afterprint", alDespuesDeImprimir);
+    return () => {
+      window.removeEventListener("beforeprint", alAntesDeImprimir);
+      window.removeEventListener("afterprint", alDespuesDeImprimir);
+      alDespuesDeImprimir();
+      delete root.dataset.comprobanteAbierto;
+    };
+  }, [visible, ancho]);
 
   useEffect(() => {
     const dlg = ref.current;
@@ -71,7 +109,7 @@ export function ModalComprobante({
   }, []);
 
   useModalAccesible({
-    abierto: Boolean(abierto && datos),
+    abierto: visible,
     contenedor: ref,
     alEscape: onCerrar,
   });
@@ -98,7 +136,7 @@ export function ModalComprobante({
     }
   }
 
-  return (
+  const contenido = (
     <dialog
       ref={ref}
       className="modal modal-comprobante"
@@ -180,4 +218,7 @@ export function ModalComprobante({
       </div>
     </dialog>
   );
+
+  // Renderiza en `document.body` para que `@media print` oculte el fondo sin ocultar el comprobante.
+  return createPortal(contenido, document.body);
 }

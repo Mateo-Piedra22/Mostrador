@@ -22,6 +22,7 @@ export function Drawer({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const inicioEnBackdropRef = useRef(false);
 
   useEffect(() => {
     const dlg = ref.current;
@@ -48,8 +49,13 @@ export function Drawer({
         e.preventDefault();
         onCerrar();
       }}
+      onMouseDown={(e) => {
+        inicioEnBackdropRef.current = e.target === ref.current;
+      }}
       onClick={(e) => {
-        if (e.target === ref.current) onCerrar();
+        // Evita cerrar el panel al arrastrar una selección de texto desde adentro hacia el backdrop.
+        if (e.target === ref.current && inicioEnBackdropRef.current) onCerrar();
+        inicioEnBackdropRef.current = false;
       }}
     >
       <div className="modal-head">

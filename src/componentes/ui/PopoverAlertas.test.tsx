@@ -126,4 +126,71 @@ describe("PopoverAlertas", () => {
     fireEvent.click(screen.getByRole("button", { name: /Descartar aviso: Productos sin stock/i }));
     expect(onDescartar).toHaveBeenCalledWith("productos_sin_stock", "", 1);
   });
+
+  it("envía undefined al elegir snooze Indefinido y se renderiza fuera del contenedor en portal", () => {
+    const { onDescartar } = renderPopover();
+    const trigger = screen.getByRole("button", { name: /Alertas del sistema/i });
+    const wrap = trigger.closest(".popover-alertas-wrap");
+    fireEvent.click(trigger);
+
+    const popover = screen.getByRole("dialog", { name: /Alertas operativas/i });
+    expect(wrap?.contains(popover)).toBe(false);
+    expect(document.body.lastElementChild === popover || document.body.contains(popover)).toBe(true);
+
+    // Clic interno no cierra el popover; clic afuera sí lo cierra.
+    fireEvent.mouseDown(popover);
+    expect(screen.getByRole("dialog", { name: /Alertas operativas/i })).toBeInTheDocument();
+
+    const selSnooze = screen.getByLabelText(/Aplazar al descartar/i);
+    fireEvent.change(selSnooze, { target: { value: "indefinido" } });
+    fireEvent.click(screen.getByRole("button", { name: /Descartar aviso: Productos sin stock/i }));
+    expect(onDescartar).toHaveBeenCalledWith("productos_sin_stock", "", undefined);
+
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("dialog", { name: /Alertas operativas/i })).not.toBeInTheDocument();
+  });
+
+  it("clampea la posición dentro del viewport en pantallas angostas y convive con DialogoConfirmacion", () => {
+    const widthOrig = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 360 });
+    const getRectOrig = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains("btn-alertas-trigger")) {
+        return {
+          left: 4,
+          top: 8,
+          right: 42,
+          bottom: 42,
+          width: 38,
+          height: 34,
+          x: 4,
+          y: 8,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return getRectOrig.call(this);
+    };
+
+    try {
+      renderPopover();
+      fireEvent.click(screen.getByRole("button", { name: /Alertas del sistema/i }));
+      const popover = screen.getByRole("dialog", { name: /Alertas operativas/i });
+      expect(Number.parseFloat(popover.style.left)).toBeGreaterThanOrEqual(8);
+
+      fireEvent.click(screen.getByRole("button", { name: /Descartar aviso: Lotes vencidos/i }));
+      expect(screen.getByRole("heading", { name: /Descartar aviso crítico/i })).toBeInTheDocument();
+
+      // Clic afuera mientras la confirmación crítica está abierta no cierra el popover.
+      fireEvent.mouseDown(document.body);
+      expect(screen.getByRole("dialog", { name: /Alertas operativas/i })).toBeInTheDocument();
+
+      // Escape cierra primero la confirmación crítica y deja abierto el popover.
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("heading", { name: /Descartar aviso crítico/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: /Alertas operativas/i })).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: widthOrig });
+      HTMLElement.prototype.getBoundingClientRect = getRectOrig;
+    }
+  });
 });

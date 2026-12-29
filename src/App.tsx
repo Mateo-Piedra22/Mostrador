@@ -99,6 +99,7 @@ import {
   EVENTO_DATOS_ACTUALIZADOS,
   leerVistaDesdeHash,
   limpiarDeepLinksPendientes,
+  primeraVistaPermitida,
   RUTAS_VALIDAS,
   solicitarFiltroVista,
   solicitarSeleccionEntidad,
@@ -108,6 +109,7 @@ import {
 import {
   cerrarSesion,
   obtenerSesionActual,
+  tienePermiso,
   type ContextoSesion,
 } from "./lib/seguridad";
 import {
@@ -126,6 +128,11 @@ import {
 } from "./lib/tauri";
 
 const INTERVALO_ALERTAS_MS = 5 * 60 * 1000;
+
+function esHashVacio(): boolean {
+  if (typeof window === "undefined") return true;
+  return !window.location.hash || window.location.hash === "#" || window.location.hash === "#/";
+}
 
 function etiquetaAtajo(clave: string): string {
   return ATAJOS.find((a) => a.clave === clave)?.etiqueta ?? clave;
@@ -160,9 +167,12 @@ function AppInterna() {
   } = usePerfil();
 
   const sidebarColapsada = preferenciasUi.sidebar_colapsada;
+  const hashInicialVacioRef = useRef<boolean>(esHashVacio());
+  const preferenciaVistaRestauradaRef = useRef(false);
   const [vista, setVista] = useState<VistaApp>(() => leerVistaDesdeHash(moduloActivo));
   const [drawerMovil, setDrawerMovil] = useState(false);
   const [sesion, setSesion] = useState<ContextoSesion | null>(null);
+  const [cargandoSesion, setCargandoSesion] = useState(true);
   const [requiereLogin, setRequiereLogin] = useState(false);
   const [reauthMotivo, setReauthMotivo] = useState<string | null>(null);
   const [paletaAbierta, setPaletaAbierta] = useState(false);
@@ -197,51 +207,96 @@ function AppInterna() {
     };
   }, []);
 
+  const puedeEnSesion = useCallback(
+    (permiso: string) => tienePermiso(sesion, permiso),
+    [sesion],
+  );
+
+  const vistaFallback = useMemo(
+    () => (sesion ? primeraVistaPermitida(moduloActivo, puedeEnSesion) : null),
+    [sesion, moduloActivo, puedeEnSesion],
+  );
+
+  // Evita montar un panel restringido ni siquiera durante un frame antes de redirigir.
+  const vistaEfectiva: VistaApp | null = useMemo(() => {
+    if (!sesion) return null;
+    if (esVistaPermitida(vista, moduloActivo, puedeEnSesion)) return vista;
+    return vistaFallback;
+  }, [sesion, vista, moduloActivo, puedeEnSesion, vistaFallback]);
+
   const irAVista = useCallback(
     (next: VistaApp) => {
+      if (!sesion || !esVistaPermitida(next, moduloActivo, puedeEnSesion)) {
+        setDrawerMovil(false);
+        notificar({
+          id: "navegacion-sin-permiso",
+          tono: "aviso",
+          texto: "No tenés permiso para acceder a esa sección.",
+        });
+        return;
+      }
+      preferenciaVistaRestauradaRef.current = true;
       setVista(next);
       escribirVistaEnHash(next);
       setDrawerMovil(false);
       void guardarPreferenciasUi({ tabs: { ...preferenciasUi.tabs, vista: next } });
     },
-    [guardarPreferenciasUi, preferenciasUi.tabs],
+    [sesion, moduloActivo, puedeEnSesion, guardarPreferenciasUi, preferenciasUi.tabs],
   );
 
   useEffect(() => {
-    const onHash = () => {
-      const destino = leerVistaDesdeHash(moduloActivo);
-      setVista(destino);
-      if (destino === "pos" && window.location.hash !== "#/pos") {
-        escribirVistaEnHash("pos");
+    if (cargandoSesion || requiereLogin || !sesion || cargandoPerfil) return;
+
+    // Restaura `preferenciasUi.tabs.vista` una sola vez cuando el hash inicial estaba vacío.
+    if (!preferenciaVistaRestauradaRef.current) {
+      preferenciaVistaRestauradaRef.current = true;
+      if (hashInicialVacioRef.current) {
+        const tabGuardada = preferenciasUi.tabs.vista;
+        if (
+          typeof tabGuardada === "string" &&
+          RUTAS_VALIDAS.has(tabGuardada as VistaApp) &&
+          esVistaPermitida(tabGuardada as VistaApp, moduloActivo, puedeEnSesion)
+        ) {
+          const destinoGuardado = tabGuardada as VistaApp;
+          setVista(destinoGuardado);
+          escribirVistaEnHash(destinoGuardado);
+        }
+      }
+    }
+
+    const sincronizarDesdeHash = () => {
+      if (!vistaFallback) return;
+      const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0] ?? "";
+      if (
+        RUTAS_VALIDAS.has(raw as VistaApp) &&
+        esVistaPermitida(raw as VistaApp, moduloActivo, puedeEnSesion)
+      ) {
+        const candidata = raw as VistaApp;
+        setVista(candidata);
+        if (window.location.hash !== `#/${candidata}`) {
+          escribirVistaEnHash(candidata);
+        }
+        return;
+      }
+      setVista(vistaFallback);
+      if (window.location.hash !== `#/${vistaFallback}`) {
+        escribirVistaEnHash(vistaFallback);
       }
     };
-    onHash();
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, [moduloActivo]);
 
-  useEffect(() => {
-    const hashVacio = !window.location.hash || window.location.hash === "#" || window.location.hash === "#/";
-    const tabGuardada = preferenciasUi.tabs.vista;
-    if (
-      hashVacio &&
-      typeof tabGuardada === "string" &&
-      RUTAS_VALIDAS.has(tabGuardada as VistaApp) &&
-      esVistaPermitida(tabGuardada as VistaApp, moduloActivo)
-    ) {
-      setVista(tabGuardada as VistaApp);
-      escribirVistaEnHash(tabGuardada as VistaApp);
-    }
-    // Solo se evalúa cuando termina de cargar el perfil inicial o cambian las preferencias.
-  }, [preferenciasUi.tabs.vista, moduloActivo]);
-
-  useEffect(() => {
-    setVista((actual) => {
-      if (esVistaPermitida(actual, moduloActivo)) return actual;
-      escribirVistaEnHash("pos");
-      return "pos";
-    });
-  }, [moduloActivo]);
+    sincronizarDesdeHash();
+    window.addEventListener("hashchange", sincronizarDesdeHash);
+    return () => window.removeEventListener("hashchange", sincronizarDesdeHash);
+  }, [
+    cargandoSesion,
+    requiereLogin,
+    sesion,
+    cargandoPerfil,
+    preferenciasUi.tabs.vista,
+    moduloActivo,
+    puedeEnSesion,
+    vistaFallback,
+  ]);
 
   useEffect(() => {
     registrarManejadorSesionInvalida((_codigo, msg) => {
@@ -268,12 +323,14 @@ function AppInterna() {
         if (!activo) return;
         setSesion(ctx);
         setRequiereLogin(false);
+        setCargandoSesion(false);
         void cargarAlertas();
       })
       .catch(() => {
         if (!activo) return;
         setSesion(null);
         setRequiereLogin(true);
+        setCargandoSesion(false);
       });
 
     return () => {
@@ -454,6 +511,7 @@ function AppInterna() {
   // Atajos globales: tabla única en `src/lib/atajos.ts` con guard de modales y feedback de foco.
   useEffect(() => {
     function onKeyDown(ev: KeyboardEvent) {
+      if (cargandoSesion || requiereLogin || !sesion) return;
       const ctrlK = (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k";
       const ctrlL = (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "l";
       const ayuda = ev.key === "?";
@@ -481,7 +539,7 @@ function AppInterna() {
       }
 
       if (ctrlL) {
-        if (hayModal || !sesion?.seguridad_activa) return;
+        if (hayModal || !sesion.seguridad_activa) return;
         setReauthMotivo("Pantalla bloqueada por el usuario.");
         anunciarFoco(etiquetaAtajo("Ctrl+L"));
         return;
@@ -494,40 +552,24 @@ function AppInterna() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [sesion?.seguridad_activa, anunciarFoco]);
+  }, [cargandoSesion, requiereLogin, sesion, anunciarFoco]);
 
   const itemsNav = useMemo<ItemNav[]>(() => {
-    const lista: ItemNav[] = [
+    const candidatos: ItemNav[] = [
       { vista: "pos", etiqueta: "Vender", grupo: "Operar", icono: ShoppingCart },
       { vista: "ventas", etiqueta: "Ventas", grupo: "Operar", icono: Receipt },
       { vista: "caja", etiqueta: "Caja", grupo: "Operar", icono: Wallet },
-    ];
-    if (moduloActivo("mod_cuentas_corrientes")) {
-      lista.push({ vista: "clientes", etiqueta: "Clientes", grupo: "Operar", icono: Users });
-    }
-    lista.push(
+      { vista: "clientes", etiqueta: "Clientes", grupo: "Operar", icono: Users },
       { vista: "presupuestos", etiqueta: "Presupuestos", grupo: "Operar", icono: FileText },
       { vista: "productos", etiqueta: "Productos", grupo: "Negocio", icono: Tag },
       { vista: "compras", etiqueta: "Compras", grupo: "Negocio", icono: Truck },
       { vista: "reportes", etiqueta: "Reportes", grupo: "Negocio", icono: BarChart3 },
       { vista: "etiquetas", etiqueta: "Etiquetas", grupo: "Gestión", icono: Printer },
-    );
-    if (moduloActivo("mod_arca_fiscal")) {
-      lista.push({
-        vista: "facturacion",
-        etiqueta: "Facturación",
-        grupo: "Gestión",
-        icono: Landmark,
-      });
-    }
-    lista.push({
-      vista: "configuracion",
-      etiqueta: "Configuración",
-      grupo: "Gestión",
-      icono: Settings,
-    });
-    return lista;
-  }, [moduloActivo]);
+      { vista: "facturacion", etiqueta: "Facturación", grupo: "Gestión", icono: Landmark },
+      { vista: "configuracion", etiqueta: "Configuración", grupo: "Gestión", icono: Settings },
+    ];
+    return candidatos.filter((it) => esVistaPermitida(it.vista, moduloActivo, puedeEnSesion));
+  }, [moduloActivo, puedeEnSesion]);
 
   const rutasPaleta = useMemo<ItemNavPaleta[]>(
     () => itemsNav.map((it) => ({ vista: it.vista, titulo: it.etiqueta, grupo: it.grupo })),
@@ -557,7 +599,7 @@ function AppInterna() {
   }, [alertas?.descartadas, descartadasLocales]);
 
   const descartarAlerta = useCallback(
-    async (id: string, claveEntidad?: string, horas = 24) => {
+    async (id: string, claveEntidad?: string, horas?: number) => {
       if (esAlertaIdSoloUi(id)) {
         if (descartadasLocales.includes(id)) return;
         await guardarPreferenciasUi({
@@ -790,7 +832,26 @@ function AppInterna() {
     }
   }
 
-  if (requiereLogin) {
+  if (cargandoSesion) {
+    return (
+      <main className="login-wrap" aria-label="Cargando Mostrador">
+        <div className="login-card" role="status" aria-live="polite" aria-busy="true">
+          <div className="login-brand">
+            <LogoMostrador size={40} />
+            <div>
+              <h1>Mostrador</h1>
+              <p>Verificando sesión…</p>
+            </div>
+          </div>
+          <div aria-hidden="true">
+            <Skeleton filas={3} />
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  if (requiereLogin || !sesion) {
     return (
       <>
         <div className="foco-atajo sr-only" role="status" aria-live="polite">
@@ -800,6 +861,7 @@ function AppInterna() {
           onExito={(ctx) => {
             setSesion(ctx);
             setRequiereLogin(false);
+            setCargandoSesion(false);
             setReauthMotivo(null);
             void recargarPerfil();
             void cargarAlertas();
@@ -838,7 +900,7 @@ function AppInterna() {
             <div className="sb-grupo-titulo">{grupo}</div>
             {sub.map((it) => {
               const Icono = it.icono;
-              const activo = vista === it.vista;
+              const activo = vistaEfectiva === it.vista;
               return (
                 <button
                   key={it.vista}
@@ -913,7 +975,7 @@ function AppInterna() {
           </div>
         </aside>
 
-        <div className={`workspace ${vista === "pos" ? "workspace-pos" : ""}`}>
+        <div className={`workspace ${vistaEfectiva === "pos" ? "workspace-pos" : ""}`}>
           <header className="vista-header no-print">
             <div className="vista-header-izq">
               <button
@@ -924,7 +986,9 @@ function AppInterna() {
               >
                 <Menu size={20} aria-hidden="true" />
               </button>
-              <span className="vista-header-titulo">{TITULOS_VISTA[vista]}</span>
+              <span className="vista-header-titulo">
+                {vistaEfectiva ? TITULOS_VISTA[vistaEfectiva] : "Sin acceso"}
+              </span>
             </div>
             <div className="vista-header-der">
               <PopoverAlertas
@@ -993,10 +1057,21 @@ function AppInterna() {
 
           <main
             id="main-area"
-            className={`contenido ${vista === "pos" ? "contenido-pos" : ""}`}
+            className={`contenido ${vistaEfectiva === "pos" ? "contenido-pos" : ""}`}
             tabIndex={-1}
           >
-            {vista === "pos" ? (
+            {vistaEfectiva === null ? (
+              <div className="card" role="alert">
+                <h1>Sin secciones habilitadas</h1>
+                <p className="texto-suave">
+                  Tu rol actual no tiene permisos para abrir ninguna sección. Consultá con un
+                  administrador o cerrá sesión.
+                </p>
+                <button type="button" className="btn btn-primario" onClick={() => void manejarSalir()}>
+                  Cerrar sesión
+                </button>
+              </div>
+            ) : vistaEfectiva === "pos" ? (
               <PanelPos />
             ) : (
               <Suspense
@@ -1006,27 +1081,27 @@ function AppInterna() {
                   </div>
                 }
               >
-                {vista === "ventas" ? (
+                {vistaEfectiva === "ventas" ? (
                   <PanelVentas />
-                ) : vista === "caja" ? (
+                ) : vistaEfectiva === "caja" ? (
                   <PanelCaja />
-                ) : vista === "clientes" ? (
+                ) : vistaEfectiva === "clientes" ? (
                   <PanelClientes />
-                ) : vista === "presupuestos" ? (
+                ) : vistaEfectiva === "presupuestos" ? (
                   <PanelPresupuestos onCargadoEnPos={() => irAVista("pos")} />
-                ) : vista === "productos" ? (
+                ) : vistaEfectiva === "productos" ? (
                   <PanelCatalogo />
-                ) : vista === "compras" ? (
+                ) : vistaEfectiva === "compras" ? (
                   <PanelCompras />
-                ) : vista === "reportes" ? (
+                ) : vistaEfectiva === "reportes" ? (
                   <PanelReportes />
-                ) : vista === "etiquetas" ? (
+                ) : vistaEfectiva === "etiquetas" ? (
                   <PanelImpresionEtiquetas />
-                ) : vista === "facturacion" ? (
+                ) : vistaEfectiva === "facturacion" ? (
                   <PanelArcaCobros />
-                ) : (
+                ) : vistaEfectiva === "configuracion" ? (
                   <PanelConfiguracionComercio />
-                )}
+                ) : null}
               </Suspense>
             )}
           </main>

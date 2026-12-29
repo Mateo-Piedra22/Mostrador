@@ -381,9 +381,14 @@ dialog.modal-comprobante {
     margin: 0 !important;
     padding: 0 !important;
     min-height: 0 !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
 
   .no-print,
+  .capa-toasts,
+  .capa-toasts:popover-open,
   .sidebar,
   .vista-header,
   .topbar,
@@ -391,6 +396,12 @@ dialog.modal-comprobante {
   .modal-head,
   .modal-foot,
   .pos-shortcuts {
+    display: none !important;
+  }
+
+  /* Con ModalComprobante abierto se oculta todo el panel de fondo para imprimir solo el comprobante. */
+  html[data-comprobante-abierto] body > :not(dialog.modal-comprobante[open]),
+  body:has(> dialog.modal-comprobante[open]) > :not(dialog.modal-comprobante[open]) {
     display: none !important;
   }
 
@@ -458,12 +469,26 @@ dialog.modal-comprobante {
 
   dialog.modal-comprobante[open] {
     position: static !important;
+    display: block !important;
     border: 0 !important;
+    box-shadow: none !important;
+    transform: none !important;
+    opacity: 1 !important;
     max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
     width: auto !important;
     margin: 0 !important;
     padding: 0 !important;
     overflow: visible !important;
+  }
+
+  dialog.modal-comprobante[open] .modal-body {
+    flex: none !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
   }
 
   dialog.modal-comprobante::backdrop {

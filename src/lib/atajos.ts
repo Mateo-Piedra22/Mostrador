@@ -3,6 +3,8 @@
  * La usan la guía visual, la documentación y los manejadores globales.
  */
 
+import { hayCapaModalAbierta } from "../componentes/ui/useModalAccesible";
+
 export type GrupoAtajo = "Globales" | "Vender";
 
 export interface Atajo {
@@ -81,9 +83,12 @@ export const ATAJOS: readonly Atajo[] = [
   },
 ];
 
-/** Devuelve `true` si hay algún diálogo modal nativo abierto en la página. */
+/** Devuelve `true` si hay algún diálogo modal nativo o una capa modal/popover registrada abierta. */
 export function esModalActivo(): boolean {
-  return typeof document !== "undefined" && document.querySelector("dialog[open]") !== null;
+  if (typeof document !== "undefined" && document.querySelector("dialog[open]") !== null) {
+    return true;
+  }
+  return hayCapaModalAbierta();
 }
 
 /** Devuelve `true` si el evento se originó en un campo de texto editable. */
@@ -93,6 +98,6 @@ export function esCampoTexto(objetivo: EventTarget | null): boolean {
     (objetivo.tagName === "INPUT" ||
       objetivo.tagName === "TEXTAREA" ||
       objetivo.tagName === "SELECT" ||
-      objetivo.isContentEditable)
+      Boolean(objetivo.isContentEditable))
   );
 }

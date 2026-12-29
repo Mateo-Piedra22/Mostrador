@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProveedorPerfil, MODULOS_DEFAULT } from "../../lib/ContextoPerfil";
 import { PERFIL_PREVIEW_DEFAULT } from "../../lib/perfil";
@@ -9,6 +9,7 @@ import { AvisosToast } from "./AvisosToast";
 import { Drawer } from "./Drawer";
 import { PaletaComandos } from "./PaletaComandos";
 import { PopoverAlertas } from "./PopoverAlertas";
+import { hayCapaModalAbierta, useModalAccesible } from "./useModalAccesible";
 
 vi.mock("../../lib/soporte", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../lib/soporte")>();
@@ -194,5 +195,135 @@ describe("Accesibilidad de componentes de interfaz", () => {
     await screen.findByText("Preferencia aplicada.");
     const toaster = document.querySelector("[data-sonner-toaster]");
     expect(toaster).toHaveAttribute("data-y-position", "bottom");
+  });
+
+  it("AvisosToast promueve el popover manual y lo re-promueve al abrir un <dialog>", async () => {
+    let abiertoPopover = false;
+    const showSpy = vi.fn(() => {
+      abiertoPopover = true;
+    });
+    const hideSpy = vi.fn(() => {
+      abiertoPopover = false;
+    });
+    const origShow = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
+    const origHide = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "hidePopover");
+    const origMatches = HTMLElement.prototype.matches;
+
+    Object.defineProperty(HTMLElement.prototype, "showPopover", {
+      configurable: true,
+      value: showSpy,
+    });
+    Object.defineProperty(HTMLElement.prototype, "hidePopover", {
+      configurable: true,
+      value: hideSpy,
+    });
+    HTMLElement.prototype.matches = function (selector: string) {
+      if (selector === ":popover-open") return abiertoPopover;
+      return origMatches.call(this, selector);
+    };
+
+    try {
+      const { unmount } = render(
+        <ProveedorPerfil perfilInicial={PERFIL_PREVIEW_DEFAULT} modulosIniciales={MODULOS_DEFAULT}>
+          <AvisosToast />
+        </ProveedorPerfil>,
+      );
+
+      expect(showSpy).toHaveBeenCalledTimes(1);
+      const dlg = document.createElement("dialog");
+      document.body.appendChild(dlg);
+      act(() => {
+        dlg.setAttribute("open", "");
+      });
+
+      await waitFor(() => {
+        expect(hideSpy).toHaveBeenCalledTimes(1);
+        expect(showSpy).toHaveBeenCalledTimes(2);
+      });
+
+      dlg.remove();
+      unmount();
+    } finally {
+      if (origShow) Object.defineProperty(HTMLElement.prototype, "showPopover", origShow);
+      else delete (HTMLElement.prototype as { showPopover?: unknown }).showPopover;
+      if (origHide) Object.defineProperty(HTMLElement.prototype, "hidePopover", origHide);
+      else delete (HTMLElement.prototype as { hidePopover?: unknown }).hidePopover;
+      HTMLElement.prototype.matches = origMatches;
+    }
+  });
+
+  it("Drawer no se cierra al arrastrar selección desde adentro hacia el backdrop", () => {
+    render(<ArnésDrawer />);
+    fireEvent.click(screen.getByRole("button", { name: "Abrir panel" }));
+    const dlg = document.querySelector("dialog.drawer[open]");
+    expect(dlg).not.toBeNull();
+    const interna = screen.getByRole("button", { name: "Acción interna" });
+
+    // Arrastre iniciado adentro y soltado sobre el backdrop: permanece abierto.
+    fireEvent.mouseDown(interna);
+    if (dlg) fireEvent.click(dlg);
+    expect(document.querySelector("dialog.drawer[open]")).not.toBeNull();
+
+    // Clic directo sobre el backdrop: cierra normalmente.
+    if (dlg) {
+      fireEvent.mouseDown(dlg);
+      fireEvent.click(dlg);
+    }
+    expect(document.querySelector("dialog.drawer[open]")).toBeNull();
+  });
+
+  it("useModalAccesible expone hayCapaModalAbierta, filtra ocultos y no restaura foco en disabled o dialog cerrado", () => {
+    function ArnésFoco() {
+      const [abierto, setAbierto] = useState(false);
+      const ref = useRef<HTMLDivElement>(null);
+      useModalAccesible({ abierto, contenedor: ref, alEscape: () => setAbierto(false) });
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.disabled = true;
+              setAbierto(true);
+            }}
+          >
+            Disparador que se deshabilita
+          </button>
+          {abierto && (
+            <div ref={ref} role="dialog" aria-label="Prueba foco">
+              <button type="button" hidden>
+                Oculto attr
+              </button>
+              <details>
+                <summary>Resumen</summary>
+                <button type="button">Dentro de details cerrado</button>
+              </details>
+              <button type="button" style={{ display: "none" }}>
+                Oculto display
+              </button>
+              <button type="button" style={{ visibility: "hidden" }}>
+                Oculto visibility
+              </button>
+              <button type="button">Visible único</button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    render(<ArnésFoco />);
+    expect(hayCapaModalAbierta()).toBe(false);
+    const trig = screen.getByRole("button", { name: "Disparador que se deshabilita" });
+    trig.focus();
+    fireEvent.click(trig);
+
+    expect(hayCapaModalAbierta()).toBe(true);
+    expect(screen.getByRole("button", { name: "Visible único" })).toHaveFocus();
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(screen.getByRole("button", { name: "Visible único" })).toHaveFocus();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(hayCapaModalAbierta()).toBe(false);
+    expect(trig).not.toHaveFocus();
   });
 });

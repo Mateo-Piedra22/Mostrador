@@ -69,12 +69,14 @@ h2 {
   background: var(--scrollbar-track);
 }
 
-/* Bloqueo de scroll de fondo solo para modales reales (no popovers noModal) (P1-18 / N-P1-04) */
-html:has(dialog[open]),
-body:has(dialog[open]),
-html[data-modal-abierto],
-body[data-modal-abierto] {
-  overflow: hidden;
+/* Bloqueo de scroll de fondo solo en pantalla para modales reales (no en impresión ni popovers noModal) */
+@media screen {
+  html:has(dialog[open]),
+  body:has(dialog[open]),
+  html[data-modal-abierto],
+  body[data-modal-abierto] {
+    overflow: hidden;
+  }
 }
 
 button,

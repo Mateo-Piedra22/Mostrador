@@ -247,12 +247,24 @@ test.describe("Estrés break-ui worst-case y RBAC Cajero", () => {
       fullPage: false,
     });
 
-    // Reportes con pérdida millonaria -$65.882.100,50 y 1 ticket (como admin, tema obsidiana)
+    // Cajero no tiene reports.view: el acceso directo a /#/reportes redirige a Vender.
+    await page.goto("/#/reportes");
+    await esperarVistaLista(page);
+    await expect(page).toHaveURL(/#\/pos$/);
+    await expect(page.locator(".vista-header-titulo")).toHaveText("Vender");
+    await expect(page.getByText("-$65.882.100,50")).toHaveCount(0);
+
+    const xss = await page.evaluate(
+      () => Boolean((window as unknown as Record<string, unknown>).__xss_disparado),
+    );
+    expect(xss, "Se ejecutó payload XSS en break-ui").toBe(false);
+  });
+
+  test("Reportes worst-case con pérdida millonaria como admin en tema obsidiana sin overflow ni XSS", async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 1366, height: 768 });
-    await page.evaluate(() => {
-      window.localStorage.setItem("mostrador_tema", "obsidiana");
-      document.documentElement.dataset.theme = "obsidiana";
-    });
+    await instalarMockTauriEnPagina(page, { escenario: "worst", rol: "admin", tema: "obsidiana" });
     await page.goto("/#/reportes");
     await esperarVistaLista(page);
     await expect(page.locator("body")).not.toContainText("Algo salió mal");
@@ -266,7 +278,7 @@ test.describe("Estrés break-ui worst-case y RBAC Cajero", () => {
     const xss = await page.evaluate(
       () => Boolean((window as unknown as Record<string, unknown>).__xss_disparado),
     );
-    expect(xss, "Se ejecutó payload XSS en break-ui").toBe(false);
+    expect(xss, "Se ejecutó payload XSS en break-ui (admin reportes)").toBe(false);
   });
 });
 
