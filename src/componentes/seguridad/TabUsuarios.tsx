@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Plus } from "lucide-react";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { Drawer } from "../ui/Drawer";
 import { SeccionCard } from "../ui/SeccionCard";
@@ -27,6 +28,7 @@ export function TabUsuarios({
   const [uPin, setUPin] = useState("");
   const [uActivo, setUActivo] = useState(true);
   const [guardando, setGuardando] = useState(false);
+  const [errorDrawer, setErrorDrawer] = useState<string | null>(null);
 
   function abrirNuevo() {
     setUId(null);
@@ -34,6 +36,7 @@ export function TabUsuarios({
     setURolId(roles[0]?.id ?? 1);
     setUPin("");
     setUActivo(true);
+    setErrorDrawer(null);
     setAbierto(true);
   }
 
@@ -43,32 +46,48 @@ export function TabUsuarios({
     setURolId(u.rol_id);
     setUPin("");
     setUActivo(u.activo);
+    setErrorDrawer(null);
     setAbierto(true);
+  }
+
+  function cerrarDrawer() {
+    if (guardando) return;
+    setErrorDrawer(null);
+    setAbierto(false);
   }
 
   async function manejarGuardar(ev: FormEvent) {
     ev.preventDefault();
-    if (!enEntornoTauri()) {
-      onAviso({
-        tipo: "info",
-        texto: "El alta y edición de usuarios requiere aplicación de escritorio.",
-      });
+    if (guardando) return;
+    const nombreLimpio = uNombre.trim();
+    const pinLimpio = uPin.trim();
+    if (!nombreLimpio) {
+      setErrorDrawer("Ingresá el nombre del usuario.");
       return;
     }
+    if (pinLimpio && !/^\d{4,12}$/.test(pinLimpio)) {
+      setErrorDrawer("El PIN debe contener entre 4 y 12 dígitos numéricos.");
+      return;
+    }
+    if (!enEntornoTauri()) {
+      setErrorDrawer("El alta y edición de usuarios requiere aplicación de escritorio.");
+      return;
+    }
+    setErrorDrawer(null);
     setGuardando(true);
     try {
       await guardarUsuario({
         id: uId,
-        nombre: uNombre,
+        nombre: nombreLimpio,
         rol_id: uRolId,
-        pin: uPin.trim() ? uPin.trim() : null,
+        pin: pinLimpio ? pinLimpio : null,
         activo: uActivo,
       });
       setAbierto(false);
       await onRecargar();
       onAviso({ tipo: "ok", texto: "Usuario guardado correctamente." });
     } catch (err) {
-      onAviso({ tipo: "err", texto: extraerMensajeError(err, "Error al guardar usuario.") });
+      setErrorDrawer(extraerMensajeError(err, "Error al guardar usuario."));
     } finally {
       setGuardando(false);
     }
@@ -129,17 +148,30 @@ export function TabUsuarios({
         abierto={abierto}
         lado="derecha"
         titulo={uId ? "Editar usuario" : "Nuevo usuario"}
-        onCerrar={() => setAbierto(false)}
+        onCerrar={cerrarDrawer}
       >
-        <form onSubmit={(e) => void manejarGuardar(e)} className="form-stack">
+        <form onSubmit={(e) => void manejarGuardar(e)} className="form-stack" noValidate>
+          {errorDrawer && (
+            <AvisoEnLinea
+              tono="err"
+              descartable
+              onDescartar={() => setErrorDrawer(null)}
+            >
+              {errorDrawer}
+            </AvisoEnLinea>
+          )}
           <div className="campo">
             <label htmlFor="u-nombre">Nombre</label>
             <input
               id="u-nombre"
               type="text"
               maxLength={60}
+              disabled={guardando}
               value={uNombre}
-              onChange={(e) => setUNombre(e.target.value)}
+              onChange={(e) => {
+                setUNombre(e.target.value);
+                if (errorDrawer) setErrorDrawer(null);
+              }}
               required
               placeholder="Ej.: Lucía"
             />
@@ -148,6 +180,7 @@ export function TabUsuarios({
             <label htmlFor="u-rol">Rol</label>
             <select
               id="u-rol"
+              disabled={guardando}
               value={uRolId}
               onChange={(e) => setURolId(parsearEnteroNoNegativo(e.target.value) ?? 1)}
             >
@@ -169,25 +202,35 @@ export function TabUsuarios({
               autoComplete="new-password"
               minLength={4}
               maxLength={12}
+              disabled={guardando}
               value={uPin}
-              onChange={(e) => setUPin(e.target.value)}
+              onChange={(e) => {
+                setUPin(e.target.value);
+                if (errorDrawer) setErrorDrawer(null);
+              }}
               placeholder="••••"
             />
           </div>
           <label className="check-inline">
             <input
               type="checkbox"
+              disabled={guardando}
               checked={uActivo}
               onChange={(e) => setUActivo(e.target.checked)}
             />
             <span>Usuario activo</span>
           </label>
           <div className="drawer-footer">
-            <button type="button" className="btn" onClick={() => setAbierto(false)}>
+            <button
+              type="button"
+              className="btn"
+              disabled={guardando}
+              onClick={cerrarDrawer}
+            >
               Cancelar
             </button>
             <button type="submit" className="btn btn-primario" disabled={guardando}>
-              {uId ? "Actualizar usuario" : "Agregar usuario"}
+              {guardando ? "Guardando…" : uId ? "Actualizar usuario" : "Agregar usuario"}
             </button>
           </div>
         </form>

@@ -12,6 +12,7 @@ import { TablaDatos } from "../ui/TablaDatos";
 import {
   importarProductosCsv,
   previsualizarImportacionCsv,
+  type ErrorLineaCsv,
   type PreviewImportacionCsv,
 } from "../../lib/catalogo";
 import { formatearCentavosEs, formatearEnteroEs } from "../../lib/dinero";
@@ -31,6 +32,7 @@ export function TabImportacionCsv({
 }) {
   const [csvTexto, setCsvTexto] = useState("");
   const [csvPreview, setCsvPreview] = useState<PreviewImportacionCsv | null>(null);
+  const [erroresResultado, setErroresResultado] = useState<ErrorLineaCsv[]>([]);
   const [csvActualizar, setCsvActualizar] = useState(false);
   const [importandoCsv, setImportandoCsv] = useState(false);
   const [confirmarCsvAbierto, setConfirmarCsvAbierto] = useState(false);
@@ -51,6 +53,7 @@ export function TabImportacionCsv({
       const text = await file.text();
       setCsvTexto(text);
       setCsvPreview(null);
+      setErroresResultado([]);
     } catch (err) {
       onMensaje({
         tipo: "err",
@@ -65,12 +68,20 @@ export function TabImportacionCsv({
     try {
       const res = await importarProductosCsv(csvTexto, csvActualizar);
       setCsvPreview(null);
-      setCsvTexto("");
       setConfirmarCsvAbierto(false);
+      setErroresResultado(res.errores);
+      const tuvoErrores = res.errores.length > 0;
+      if (!tuvoErrores) {
+        setCsvTexto("");
+      }
       emitirDatosActualizados();
       onMensaje({
-        tipo: "ok",
-        texto: `Importación completada: ${res.creados} creados, ${res.actualizados} actualizados, ${res.omitidos} omitidos.`,
+        tipo: tuvoErrores ? "info" : "ok",
+        texto: `Importación completada: ${res.creados} creados, ${res.actualizados} actualizados, ${res.omitidos} omitidos${
+          tuvoErrores
+            ? `, ${res.errores.length} error(es). Se conservó el texto CSV para que puedas corregirlo.`
+            : "."
+        }`,
       });
       await onRecargarTodo();
     } catch (err) {
@@ -108,6 +119,7 @@ export function TabImportacionCsv({
         onChange={(e) => {
           setCsvTexto(e.target.value);
           setCsvPreview(null);
+          if (erroresResultado.length > 0) setErroresResultado([]);
         }}
       />
       <div className="toolbar-inline">
@@ -170,10 +182,21 @@ export function TabImportacionCsv({
           </div>
           {csvPreview.errores.length > 0 && (
             <AvisoEnLinea tono="err">
-              {csvPreview.errores
-                .slice(0, 5)
-                .map((er) => `Línea ${er.linea}: ${er.mensaje}`)
-                .join(" · ")}
+              <div className="form-stack">
+                <strong>Errores detectados en la vista previa ({csvPreview.errores.length}):</strong>
+                <ul className="lista-editable">
+                  {csvPreview.errores.slice(0, 20).map((er, idx) => (
+                    <li key={`${er.linea}-${idx}`}>
+                      Línea {er.linea}: {er.mensaje}
+                    </li>
+                  ))}
+                </ul>
+                {csvPreview.errores.length > 20 && (
+                  <small className="texto-suave">
+                    Y {csvPreview.errores.length - 20} error(es) más.
+                  </small>
+                )}
+              </div>
             </AvisoEnLinea>
           )}
           {csvPreview.muestra.length > 0 && (
@@ -198,6 +221,33 @@ export function TabImportacionCsv({
             />
           )}
         </div>
+      )}
+
+      {erroresResultado.length > 0 && (
+        <AvisoEnLinea
+          tono="err"
+          descartable
+          onDescartar={() => setErroresResultado([])}
+        >
+          <div className="form-stack">
+            <strong>
+              Errores al importar ({erroresResultado.length}). El CSV pegado se conservó para que
+              puedas corregirlo:
+            </strong>
+            <ul className="lista-editable">
+              {erroresResultado.slice(0, 30).map((er, idx) => (
+                <li key={`${er.linea}-${idx}`}>
+                  Línea {er.linea}: {er.mensaje}
+                </li>
+              ))}
+            </ul>
+            {erroresResultado.length > 30 && (
+              <small className="texto-suave">
+                Y {erroresResultado.length - 30} error(es) más.
+              </small>
+            )}
+          </div>
+        </AvisoEnLinea>
       )}
 
       <DialogoConfirmacion

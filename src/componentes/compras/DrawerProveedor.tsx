@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { AvisoEnLinea } from "../ui/AvisoEnLinea";
+import { BadgeEstado } from "../ui/BadgeEstado";
 import { Drawer } from "../ui/Drawer";
 import { guardarProveedor, type Proveedor } from "../../lib/catalogo";
+import { formatearCentavosEs } from "../../lib/dinero";
 import { extraerMensajeError } from "../../lib/ipc";
 import { emitirDatosActualizados } from "../../lib/navegacion";
 import { formatearCuitEnVivo, validarCuitArgentino, validarEmail } from "../../lib/validacion";
@@ -89,6 +91,17 @@ export function DrawerProveedor({
     >
       <form className="form-stack" onSubmit={(e) => void manejarSubmit(e)}>
         {error && <AvisoEnLinea tono="err">{error}</AvisoEnLinea>}
+
+        {proveedorInicial && (
+          <div className="drawer-acciones-split">
+            <span className="texto-suave">Saldo actual en cuenta corriente</span>
+            <BadgeEstado tono={proveedorInicial.saldo_centavos > 0 ? "err" : "ok"}>
+              <span className="mono">
+                {formatearCentavosEs(proveedorInicial.saldo_centavos)}
+              </span>
+            </BadgeEstado>
+          </div>
+        )}
 
         <div className="drawer-seccion">
           <h3 className="drawer-seccion-titulo">Identidad</h3>

@@ -189,4 +189,71 @@ describe("Presupuestos reales y Reporte Z honesto", () => {
     expect(compLegacy.reporte_z?.devoluciones_efectivo_centavos).toBeNull();
     expect(compLegacy.reporte_z?.por_medio[0]?.cantidad).toBeNull();
   });
+
+  it("no refresca precios de presupuestos vigentes y permite aparcar el carrito activo", async () => {
+    const onCargadoEnPos = vi.fn();
+    const ctrl = instalarMockTauri(
+      {
+        listar_presupuestos: () => [RESUMEN_DEMO],
+        obtener_carrito_y_esperas: () => ({
+          activo: {
+            lineas: [
+              {
+                linea_id: "l1",
+                producto_id: 99,
+                sku: "OTR-1",
+                nombre: "Gaseosa",
+                variante: "",
+                unidad: "u.",
+                cantidad_milli: 1000,
+                precio_unit_centavos: 100_000,
+                precio_orig_centavos: 100_000,
+                costo_unit_centavos: null,
+                alicuota_iva_bps: 2100,
+                nota: "",
+              },
+            ],
+            descuento_bps: 0,
+            cliente_id: null,
+            nota: "",
+            presupuesto_origen_id: null,
+          },
+          esperas: [],
+        }),
+        aparcar_carrito: () => ({
+          activo: {
+            lineas: [],
+            descuento_bps: 0,
+            cliente_id: null,
+            nota: "",
+            presupuesto_origen_id: null,
+          },
+          esperas: [],
+        }),
+        preparar_conversion_presupuesto: () => ({
+          lineas: [],
+          descuento_bps: 0,
+          cliente_id: 12,
+          nota: "",
+          presupuesto_origen_id: 7,
+        }),
+        guardar_carrito_activo: () => null,
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(<PanelPresupuestos onCargadoEnPos={onCargadoEnPos} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Cargar en POS/i }));
+
+    const dlg = await screen.findByRole("dialog", { name: /Hay una venta en curso/i });
+    fireEvent.click(within(dlg).getByRole("button", { name: /Aparcar actual y cargar/i }));
+
+    await waitFor(() => expect(onCargadoEnPos).toHaveBeenCalledTimes(1));
+    expect(ctrl.llamadasDe("aparcar_carrito")).toHaveLength(1);
+    expect(ctrl.llamadasDe("preparar_conversion_presupuesto")[0]?.args).toMatchObject({
+      presupuestoId: 7,
+      refrescarPrecios: false,
+      forzarVencido: false,
+    });
+  });
 });

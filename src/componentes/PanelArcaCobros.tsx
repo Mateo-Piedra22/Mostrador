@@ -101,6 +101,9 @@ export function PanelArcaCobros({
   const qrDlgRef = useRef<HTMLDialogElement>(null);
   const [errorTransferencia, setErrorTransferencia] = useState<string | null>(null);
   const [procesando, setProcesando] = useState(false);
+  const [confirmacionCola, setConfirmacionCola] = useState<
+    { tipo: "procesar_cola" } | { tipo: "reintentar"; item: ItemColaArca } | null
+  >(null);
 
   useEffect(() => {
     const dlg = qrDlgRef.current;
@@ -127,19 +130,33 @@ export function PanelArcaCobros({
     if (cfgCRes.status === "fulfilled") setCobrosCfg(cfgCRes.value);
     if (cobrosRes.status === "fulfilled") setHistorialCobros(cobrosRes.value);
 
-    const falloTotal =
-      cfgARes.status === "rejected" &&
-      itemsRes.status === "rejected" &&
-      cfgCRes.status === "rejected" &&
-      cobrosRes.status === "rejected";
-    if (falloTotal) {
+    const secciones: Array<[string, PromiseSettledResult<unknown>]> = [
+      ["configuración fiscal", cfgARes],
+      ["cola de comprobantes", itemsRes],
+      ["configuración de cobros digitales", cfgCRes],
+      ["historial de cobros", cobrosRes],
+    ];
+    const fallos = secciones.filter(
+      (entrada): entrada is [string, PromiseRejectedResult] => entrada[1].status === "rejected",
+    );
+    if (fallos.length === secciones.length) {
       notificar({
         id: "arca-cargar-err",
         tono: "error",
         texto: extraerMensajeError(
-          cfgARes.reason,
+          fallos[0]?.[1].reason,
           "No se pudo cargar la configuración fiscal y de cobros.",
         ),
+      });
+    } else if (fallos.length > 0) {
+      const nombres = fallos.map(([nombre]) => nombre).join(", ");
+      const detalle = extraerMensajeError(fallos[0]?.[1].reason, "");
+      notificar({
+        id: "arca-cargar-parcial-err",
+        tono: "aviso",
+        texto: detalle
+          ? `No se pudo cargar: ${nombres}. ${detalle}`
+          : `No se pudo cargar: ${nombres}.`,
       });
     }
   }, []);
@@ -186,7 +203,8 @@ export function PanelArcaCobros({
   ) {
     const file = ev.target.files?.[0];
     ev.target.value = "";
-    if (!file) return;
+    if (!file || procesando) return;
+    setProcesando(true);
     try {
       const contenido = await file.text();
       const saved = await cargarCredencialArca(tipo, contenido);
@@ -206,6 +224,8 @@ export function PanelArcaCobros({
         tono: "error",
         texto: extraerMensajeError(err, "El archivo seleccionado no es válido."),
       });
+    } finally {
+      setProcesando(false);
     }
   }
 
@@ -214,6 +234,7 @@ export function PanelArcaCobros({
     setProcesando(true);
     try {
       const n = await procesarColaArca();
+      setConfirmacionCola(null);
       notificar({
         id: "arca-cola-ok",
         tono: "exito",
@@ -237,6 +258,7 @@ export function PanelArcaCobros({
     setProcesando(true);
     try {
       await reintentarItemArca(id);
+      setConfirmacionCola(null);
       notificar({
         id: `arca-reintentar-${id}-ok`,
         tono: "exito",
@@ -291,6 +313,7 @@ export function PanelArcaCobros({
   }
 
   async function manejarGenerarQr() {
+    if (procesando) return;
     setErrorTransferencia(null);
     if (cobrosCfg.cuit_comercio?.trim() && !validarCuitArgentino(cobrosCfg.cuit_comercio)) {
       setErrorTransferencia("El CUIT del comercio no es válido.");
@@ -305,6 +328,7 @@ export function PanelArcaCobros({
       setErrorTransferencia("Ingresá un monto positivo válido.");
       return;
     }
+    setProcesando(true);
     try {
       const res = await generarQrCobro(cents, "PRUEBA-POS");
       setQrPreview({ payload: res.payload, geo: res.qr_geometria });
@@ -315,6 +339,8 @@ export function PanelArcaCobros({
       });
     } catch (err) {
       setErrorTransferencia(extraerMensajeError(err, "No se pudo generar el QR de cobro."));
+    } finally {
+      setProcesando(false);
     }
   }
 
@@ -456,8 +482,8 @@ export function PanelArcaCobros({
           cola={cola}
           puedeConfig={puedeConfig}
           procesando={procesando}
-          onProcesarCola={() => void manejarProcesarCola()}
-          onReintentar={(id) => void manejarReintentar(id)}
+          onProcesarCola={() => setConfirmacionCola({ tipo: "procesar_cola" })}
+          onReintentar={(item) => setConfirmacionCola({ tipo: "reintentar", item })}
           onVerQr={setQrModal}
         />
       </TabPanel>
@@ -484,6 +510,7 @@ export function PanelArcaCobros({
         <TabCertificados
           arca={arca}
           puedeConfig={puedeConfig}
+          procesando={procesando}
           onSubirPem={(tipo, e) => void manejarSubirPem(tipo, e)}
         />
       </TabPanel>
@@ -574,6 +601,39 @@ export function PanelArcaCobros({
           </>
         )}
       </dialog>
+
+      <DialogoConfirmacion
+        abierto={confirmacionCola !== null}
+        titulo={
+          confirmacionCola?.tipo === "procesar_cola"
+            ? "Procesar comprobantes pendientes"
+            : confirmacionCola
+              ? `Reintentar comprobante #${confirmacionCola.item.id}`
+              : "Confirmar envío fiscal"
+        }
+        descripcion={
+          confirmacionCola?.tipo === "procesar_cola"
+            ? `Se enviarán los comprobantes pendientes en la cola fiscal hacia ARCA (${arca.ambiente === "produccion" ? "producción real" : "homologación"}). ¿Querés continuar?`
+            : confirmacionCola
+              ? `Se reenviará el comprobante #${confirmacionCola.item.id} hacia ARCA (${arca.ambiente === "produccion" ? "producción real" : "homologación"}). ¿Querés continuar?`
+              : ""
+        }
+        etiquetaConfirmar={
+          confirmacionCola?.tipo === "procesar_cola" ? "Procesar pendientes" : "Reintentar envío"
+        }
+        procesando={procesando}
+        onConfirmar={() => {
+          if (!confirmacionCola) return;
+          if (confirmacionCola.tipo === "procesar_cola") {
+            void manejarProcesarCola();
+          } else {
+            void manejarReintentar(confirmacionCola.item.id);
+          }
+        }}
+        onCancelar={() => {
+          if (!procesando) setConfirmacionCola(null);
+        }}
+      />
 
       <DialogoConfirmacion
         abierto={confirmarBorrarToken}

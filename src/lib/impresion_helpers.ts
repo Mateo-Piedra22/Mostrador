@@ -14,14 +14,22 @@ import type { PresupuestoDetalle, TurnoCaja, VentaDetalle } from "./transaccione
 
 const ETIQUETAS_CONDICION_IVA: Record<string, string> = {
   consumidor_final: "Consumidor Final",
+  cf: "Consumidor Final",
   responsable_inscripto: "Responsable Inscripto",
+  ri: "Responsable Inscripto",
   monotributo: "Responsable Monotributo",
   responsable_monotributo: "Responsable Monotributo",
   exento: "IVA Sujeto Exento",
+  sujeto_exento: "IVA Sujeto Exento",
   no_responsable: "No Responsable",
+  no_categorizado: "Sujeto No Categorizado",
+  proveedor_exterior: "Proveedor del Exterior",
+  cliente_exterior: "Cliente del Exterior",
+  iva_no_alcanzado: "IVA No Alcanzado",
 };
 
-function formatearCondicionIva(raw: string): string | undefined {
+/** Convierte un código de condición frente al IVA del backend en etiqueta legible `es-AR`. */
+export function formatearCondicionIva(raw: string): string | undefined {
   const limpio = raw.trim();
   if (!limpio) return undefined;
   return ETIQUETAS_CONDICION_IVA[limpio.toLowerCase()] ?? limpio;
@@ -48,7 +56,7 @@ function emisorDesdePerfil(perfil: PerfilComercio): DatosComprobante["emisor"] {
     nombre_comercial: perfil.nombre_comercio,
     razon_social: perfil.razon_social,
     cuit: perfil.cuit,
-    condicion_iva: perfil.condicion_iva,
+    condicion_iva: formatearCondicionIva(perfil.condicion_iva) ?? "",
     ingresos_brutos: perfil.ingresos_brutos,
     inicio_actividades: perfil.inicio_actividades,
     direccion: perfil.direccion,
@@ -112,7 +120,7 @@ export function comprobanteDtoADatos(
       nombre_comercial: dto.emisor.nombre_comercio,
       razon_social: dto.emisor.razon_social,
       cuit: dto.emisor.cuit,
-      condicion_iva: dto.emisor.condicion_iva,
+      condicion_iva: formatearCondicionIva(dto.emisor.condicion_iva) ?? "",
       ingresos_brutos: dto.emisor.ingresos_brutos,
       inicio_actividades: dto.emisor.inicio_actividades,
       direccion: dto.emisor.direccion,
@@ -125,7 +133,7 @@ export function comprobanteDtoADatos(
     receptor: {
       nombre: dto.cliente.nombre || "Consumidor Final",
       documento: dto.cliente.documento || undefined,
-      condicion_iva: dto.cliente.condicion_iva || undefined,
+      condicion_iva: formatearCondicionIva(dto.cliente.condicion_iva),
       direccion: dto.cliente.direccion || undefined,
     },
     items,
@@ -158,7 +166,7 @@ export function comprobanteDtoADatos(
           vto_cae: dto.cae_vencimiento,
           qr_url: dto.qr_url,
           qr_geometria: dto.qr_geometria ?? undefined,
-          condicion_iva_receptor_etiqueta: dto.cliente.condicion_iva || undefined,
+          condicion_iva_receptor_etiqueta: formatearCondicionIva(dto.cliente.condicion_iva),
           otros_impuestos_indirectos_centavos: dto.otros_impuestos_indirectos_centavos ?? 0,
         }
       : undefined,

@@ -311,7 +311,7 @@ describe("PanelVentas (pruebas reales con mock IPC y RBAC)", () => {
         listar_ventas: () => [VENTA_RESUMEN_BASE],
         listar_devoluciones: () => [],
         listar_medios_pago: () => MEDIOS_BASE,
-        obtener_venta_detalle: () => crearDetalle(true),
+        obtener_venta_detalle: () => ({ ...crearDetalle(true), ya_devuelto_centavos: 40_000 }),
         registrar_devolucion: () => ({
           ...DEVOLUCION_INICIAL,
           id: 9,
@@ -343,6 +343,11 @@ describe("PanelVentas (pruebas reales con mock IPC y RBAC)", () => {
       target: { value: "Producto vencido" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Registrar devolución/i }));
+    // Antes de confirmar no debe invocar IPC
+    expect(mock.llamadasDe("registrar_devolucion")).toHaveLength(0);
+    const dlgDev = await screen.findByRole("dialog", { name: /Confirmar devolución de venta #42/i });
+    expect(dlgDev).toHaveTextContent("$800,00");
+    fireEvent.click(within(dlgDev).getByRole("button", { name: /Confirmar devolución/i }));
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent(/Devolución #9 registrada por \$800,00/i);
@@ -362,6 +367,99 @@ describe("PanelVentas (pruebas reales con mock IPC y RBAC)", () => {
         },
       },
     ]);
+  });
+
+  it("permite devolución parcial editable, preselecciona medio original y oculta Reintentar en anuladas", async () => {
+    const detalleTransf: VentaDetalle = {
+      ...crearDetalle(true, false),
+      pagos: [
+        {
+          id: 9,
+          medio_pago_codigo: "transferencia",
+          medio_pago_nombre: "Transferencia",
+          monto_centavos: 120_000,
+          cuotas: 1,
+          referencia: "",
+        },
+      ],
+    };
+    const mock = instalarMockTauri(
+      {
+        listar_ventas: () => [
+          VENTA_RESUMEN_BASE,
+          { ...VENTA_RESUMEN_BASE, id: 99, anulada: true },
+        ],
+        listar_devoluciones: () => [],
+        listar_medios_pago: () => MEDIOS_BASE,
+        obtener_venta_detalle: (args) =>
+          args?.["ventaId"] === 99 ? { ...crearDetalle(true, true), id: 99 } : detalleTransf,
+        listar_cola_arca: () => [
+          {
+            id: 55,
+            venta_id: 99,
+            devolucion_id: null,
+            tipo_comprobante: 6,
+            punto_venta: 1,
+            numero_comprobante: 20,
+            estado: "error",
+            cae: "",
+            cae_vencimiento: "",
+            qr_payload: "",
+            error_ultimo: "Error",
+            intentos: 1,
+            creado_en: "2026-12-28 10:01",
+          },
+        ],
+        registrar_devolucion: () => ({
+          ...DEVOLUCION_INICIAL,
+          id: 12,
+          reembolso_centavos: 60_000,
+          total_milli: 1_500,
+        }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorPerfil modulosIniciales={{ ...MODULOS_DEFAULT, mod_arca_fiscal: true }}>
+        <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+          <PanelVentas />
+        </ProveedorSesion>
+      </ProveedorPerfil>,
+    );
+
+    const botonesVer = await screen.findAllByRole("button", { name: /^Ver$/i });
+    const btnVer42 = botonesVer[0];
+    if (btnVer42) fireEvent.click(btnVer42);
+    const seccion42 = await screen.findByRole("region", { name: /Detalle de venta #42/i });
+    expect(within(seccion42).getByLabelText(/Medio de reembolso/i)).toHaveValue("transferencia");
+
+    fireEvent.click(within(seccion42).getByLabelText(/Seleccionar Café Molido 500g para devolución/i));
+    fireEvent.change(within(seccion42).getByLabelText(/Cantidad a devolver de Café Molido 500g/i), {
+      target: { value: "1,5" },
+    });
+    expect(within(seccion42).getByText("$600,00")).toBeInTheDocument();
+    fireEvent.click(within(seccion42).getByRole("button", { name: /Registrar devolución/i }));
+    const dlg = await screen.findByRole("dialog", { name: /Confirmar devolución de venta #42/i });
+    expect(dlg).toHaveTextContent("$600,00");
+    fireEvent.click(within(dlg).getByRole("button", { name: /Confirmar devolución/i }));
+
+    await waitFor(() => expect(mock.llamadasDe("registrar_devolucion")).toHaveLength(1));
+    expect(mock.llamadasDe("registrar_devolucion")[0]?.args).toMatchObject({
+      entrada: {
+        items: [{ venta_item_id: 101, cantidad_milli: 1_500 }],
+        medio_pago_codigo: "transferencia",
+      },
+    });
+
+    // Cerrar y abrir la venta anulada #99: no debe ofrecer Reintentar fiscal.
+    fireEvent.click(within(seccion42).getByRole("button", { name: /^Cerrar$/i }));
+    const botonesVer2 = await screen.findAllByRole("button", { name: /^Ver$/i });
+    const btnVer99 = botonesVer2[1];
+    if (btnVer99) fireEvent.click(btnVer99);
+    const seccion99 = await screen.findByRole("region", { name: /Detalle de venta #99/i });
+    expect(within(seccion99).getByText(/Fiscal: error/i)).toBeInTheDocument();
+    expect(within(seccion99).queryByRole("button", { name: /Reintentar/i })).not.toBeInTheDocument();
   });
 
   it("muestra estado fiscal en venta, permite reintentar y abre/cierra modal de QR", async () => {

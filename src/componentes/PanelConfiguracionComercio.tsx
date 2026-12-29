@@ -97,6 +97,7 @@ export function PanelConfiguracionComercio({
     perfil: perfilCtx,
     modulos: modulosCtx,
     moduloActivo,
+    temaPreferido,
     paletaPreferida,
     preferenciasUi,
     actualizarPerfilLocal,
@@ -210,6 +211,13 @@ export function PanelConfiguracionComercio({
     void cargarEstadoSistema();
   }, [cargarEstadoSistema]);
 
+  const skuTieneCambios =
+    form.formato_sku_modo !== perfilCtx.formato_sku_modo ||
+    form.formato_sku_prefijo !== perfilCtx.formato_sku_prefijo ||
+    form.formato_sku_separador !== perfilCtx.formato_sku_separador ||
+    form.formato_sku_ancho !== perfilCtx.formato_sku_ancho ||
+    form.formato_sku_plantilla !== perfilCtx.formato_sku_plantilla;
+
   useEffect(() => {
     if (tab !== "sku") return;
     let activo = true;
@@ -230,11 +238,12 @@ export function PanelConfiguracionComercio({
     };
   }, [
     tab,
-    form.formato_sku_modo,
-    form.formato_sku_prefijo,
-    form.formato_sku_separador,
-    form.formato_sku_ancho,
-    form.formato_sku_plantilla,
+    perfilCtx.formato_sku_modo,
+    perfilCtx.formato_sku_prefijo,
+    perfilCtx.formato_sku_separador,
+    perfilCtx.formato_sku_ancho,
+    perfilCtx.formato_sku_plantilla,
+    perfilCtx.sku_secuencia,
   ]);
 
   async function manejarGuardarPerfil(ev: FormEvent) {
@@ -258,28 +267,12 @@ export function PanelConfiguracionComercio({
     }
     setProcesando(true);
     try {
-      let prefsBase: Record<string, unknown> = {};
-      if (perfilCtx.preferencias_json) {
-        try {
-          const parsed: unknown = JSON.parse(perfilCtx.preferencias_json);
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            prefsBase = parsed as Record<string, unknown>;
-          }
-        } catch {
-          prefsBase = {};
-        }
-      }
-      const preferenciasActualizadas = JSON.stringify({
-        ...prefsBase,
-        tema: form.tema,
-        paleta: paletaPreferida,
-        densidad: preferenciasUi.densidad,
-        toast_posicion: preferenciasUi.toast_posicion,
-      });
+      // No pisar `perfil_comercio.preferencias_json` ni `tema` con preferencias personales del usuario.
       const guardado = await guardarPerfilComercio({
         ...form,
+        tema: perfilCtx.tema,
         alerta_suba_costo_bps: bpsAlerta,
-        preferencias_json: preferenciasActualizadas,
+        preferencias_json: perfilCtx.preferencias_json,
       });
       actualizarPerfilLocal(guardado);
       emitirDatosActualizados();
@@ -431,6 +424,7 @@ export function PanelConfiguracionComercio({
               skuPreview={skuPreview}
               puedeConfig={puedeConfig}
               procesando={procesando}
+              tema={temaPreferido}
               paleta={paletaPreferida}
               densidad={preferenciasUi.densidad}
               toastPosicion={preferenciasUi.toast_posicion}
@@ -464,6 +458,7 @@ export function PanelConfiguracionComercio({
               form={form}
               setForm={setForm}
               skuPreview={skuPreview}
+              tieneCambiosSinGuardar={skuTieneCambios}
               puedeConfig={puedeConfig}
               puedeEditarCatalogo={puede("catalog.edit")}
               procesando={procesando}

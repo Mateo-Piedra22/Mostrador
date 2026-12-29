@@ -65,18 +65,34 @@ export function PanelSeguridad({
 
   const [modalSup, setModalSup] = useState(false);
   const [rolAEliminar, setRolAEliminar] = useState<RolDetalle | null>(null);
+  const [accionRolPendiente, setAccionRolPendiente] = useState<
+    { tipo: "seleccionar"; rol: RolDetalle } | { tipo: "nuevo" } | null
+  >(null);
   const [eliminandoRol, setEliminandoRol] = useState(false);
   const [guardandoPoliticas, setGuardandoPoliticas] = useState(false);
   const [guardandoRol, setGuardandoRol] = useState(false);
+  const [filtrandoAuditoria, setFiltrandoAuditoria] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
 
-  const seleccionarRol = useCallback((rol: RolDetalle) => {
+  const seleccionarRolDirecto = useCallback((rol: RolDetalle) => {
     setRolSelId(rol.id);
     setRCodigo(rol.codigo);
     setRNombre(rol.nombre);
     setRDesc(rol.descripcion);
     setRPermisos([...rol.permisos]);
   }, []);
+
+  const permisosOrdenados = (lista: string[]) => [...lista].sort().join("|");
+  const rolActual = roles.find((r) => r.id === rolSelId) ?? null;
+  const rolSucio = rolActual
+    ? rCodigo !== rolActual.codigo ||
+      rNombre !== rolActual.nombre ||
+      rDesc !== rolActual.descripcion ||
+      permisosOrdenados(rPermisos) !== permisosOrdenados(rolActual.permisos)
+    : rCodigo.trim() !== "" ||
+      rNombre.trim() !== "" ||
+      rDesc.trim() !== "" ||
+      permisosOrdenados(rPermisos) !== "pos.sell";
 
   const cargarTodo = useCallback(async () => {
     const [cfgRes, catRes, rsRes, usRes, audRes] = await Promise.allSettled([
@@ -94,37 +110,71 @@ export function PanelSeguridad({
       const primero = rsRes.value[0];
       if (primero && !rolInicializadoRef.current) {
         rolInicializadoRef.current = true;
-        seleccionarRol(primero);
+        seleccionarRolDirecto(primero);
       }
     }
     if (usRes.status === "fulfilled") setUsuarios(usRes.value);
     if (audRes.status === "fulfilled") setAuditoria(audRes.value);
 
-    const falloTotal =
-      cfgRes.status === "rejected" &&
-      catRes.status === "rejected" &&
-      rsRes.status === "rejected" &&
-      usRes.status === "rejected" &&
-      audRes.status === "rejected";
-    if (falloTotal) {
+    const secciones: Array<[string, PromiseSettledResult<unknown>]> = [
+      ["políticas de seguridad", cfgRes],
+      ["catálogo de permisos", catRes],
+      ["roles", rsRes],
+      ["usuarios", usRes],
+      ["auditoría", audRes],
+    ];
+    const fallos = secciones.filter(
+      (entrada): entrada is [string, PromiseRejectedResult] => entrada[1].status === "rejected",
+    );
+    if (fallos.length === secciones.length) {
       setAviso({
         tipo: "err",
-        texto: extraerMensajeError(cfgRes.reason, "No se pudieron cargar los datos de seguridad."),
+        texto: extraerMensajeError(
+          fallos[0]?.[1].reason,
+          "No se pudieron cargar los datos de seguridad.",
+        ),
+      });
+    } else if (fallos.length > 0) {
+      const nombres = fallos.map(([nombre]) => nombre).join(", ");
+      const detalle = extraerMensajeError(fallos[0]?.[1].reason, "");
+      setAviso({
+        tipo: "err",
+        texto: detalle
+          ? `No se pudieron cargar: ${nombres}. ${detalle}`
+          : `No se pudieron cargar: ${nombres}.`,
       });
     }
-  }, [seleccionarRol]);
+  }, [seleccionarRolDirecto]);
 
   useEffect(() => {
     void cargarTodo();
   }, [cargarTodo]);
 
-  function prepararNuevoRol() {
+  function prepararNuevoRolDirecto() {
     rolInicializadoRef.current = true;
     setRolSelId(null);
     setRCodigo("");
     setRNombre("");
     setRDesc("");
     setRPermisos(["pos.sell"]);
+  }
+
+  function solicitarSeleccionRol(rol: RolDetalle) {
+    if (guardandoRol || eliminandoRol || rol.id === rolSelId) return;
+    if (rolSucio) {
+      setAccionRolPendiente({ tipo: "seleccionar", rol });
+      return;
+    }
+    seleccionarRolDirecto(rol);
+  }
+
+  function solicitarNuevoRol() {
+    if (guardandoRol || eliminandoRol) return;
+    if (rolSucio) {
+      setAccionRolPendiente({ tipo: "nuevo" });
+      return;
+    }
+    prepararNuevoRolDirecto();
   }
 
   async function manejarGuardarPoliticas(ev: FormEvent) {
@@ -148,7 +198,7 @@ export function PanelSeguridad({
 
   async function manejarGuardarRol(ev: FormEvent) {
     ev.preventDefault();
-    if (guardandoRol) return;
+    if (guardandoRol || eliminandoRol) return;
     if (!enEntornoTauri()) {
       setAviso({ tipo: "info", texto: "La edición de roles requiere aplicación de escritorio." });
       return;
@@ -163,7 +213,7 @@ export function PanelSeguridad({
         permisos: rPermisos,
       });
       await cargarTodo();
-      seleccionarRol(res);
+      seleccionarRolDirecto(res);
       emitirDatosActualizados();
       setAviso({ tipo: "ok", texto: `Rol '${res.nombre}' guardado.` });
     } catch (err) {
@@ -177,12 +227,12 @@ export function PanelSeguridad({
   }
 
   async function confirmarEliminarRol() {
-    if (!rolAEliminar || !enEntornoTauri() || eliminandoRol) return;
+    if (!rolAEliminar || !enEntornoTauri() || eliminandoRol || guardandoRol) return;
     setEliminandoRol(true);
     try {
       await eliminarRol(rolAEliminar.id);
       setRolAEliminar(null);
-      prepararNuevoRol();
+      prepararNuevoRolDirecto();
       await cargarTodo();
       emitirDatosActualizados();
       setAviso({ tipo: "ok", texto: "Rol personalizado eliminado." });
@@ -198,6 +248,8 @@ export function PanelSeguridad({
 
   async function manejarFiltrarAuditoria(ev: FormEvent) {
     ev.preventDefault();
+    if (filtrandoAuditoria) return;
+    setFiltrandoAuditoria(true);
     try {
       const filas = await listarAuditoria({
         accion: filtroAccion.trim() || undefined,
@@ -210,12 +262,16 @@ export function PanelSeguridad({
         tipo: "err",
         texto: extraerMensajeError(err, "Error al filtrar auditoría."),
       });
+    } finally {
+      setFiltrandoAuditoria(false);
     }
   }
 
   async function manejarLimpiarAuditoria() {
+    if (filtrandoAuditoria) return;
     setFiltroAccion("");
     setFiltroUsuario("");
+    setFiltrandoAuditoria(true);
     try {
       const filas = await listarAuditoria({ limite: 50 });
       setAuditoria(filas);
@@ -224,6 +280,8 @@ export function PanelSeguridad({
         tipo: "err",
         texto: extraerMensajeError(err, "Error al limpiar filtro de auditoría."),
       });
+    } finally {
+      setFiltrandoAuditoria(false);
     }
   }
 
@@ -382,9 +440,10 @@ export function PanelSeguridad({
           rNombre={rNombre}
           rDesc={rDesc}
           rPermisos={rPermisos}
-          guardando={guardandoRol}
-          onSeleccionarRol={seleccionarRol}
-          onNuevoRol={prepararNuevoRol}
+          guardando={guardandoRol || eliminandoRol}
+          hayCambiosSinGuardar={rolSucio}
+          onSeleccionarRol={solicitarSeleccionRol}
+          onNuevoRol={solicitarNuevoRol}
           onChangeCodigo={setRCodigo}
           onChangeNombre={setRNombre}
           onChangeDesc={setRDesc}
@@ -427,6 +486,25 @@ export function PanelSeguridad({
           });
         }}
         onCerrar={() => setModalSup(false)}
+      />
+
+      <DialogoConfirmacion
+        abierto={accionRolPendiente !== null}
+        titulo="Descartar cambios del rol"
+        descripcion="Tenés cambios sin guardar en el rol actual. Si continuás se perderán."
+        etiquetaConfirmar="Descartar cambios"
+        etiquetaCancelar="Seguir editando"
+        peligroso
+        onConfirmar={() => {
+          if (!accionRolPendiente) return;
+          if (accionRolPendiente.tipo === "seleccionar") {
+            seleccionarRolDirecto(accionRolPendiente.rol);
+          } else {
+            prepararNuevoRolDirecto();
+          }
+          setAccionRolPendiente(null);
+        }}
+        onCancelar={() => setAccionRolPendiente(null)}
       />
 
       <DialogoConfirmacion

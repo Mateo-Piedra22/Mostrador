@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Banknote, Edit3, Plus, ShoppingBag, Truck } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Banknote, Edit3, Eye, Plus, ShoppingBag, Truck, X } from "lucide-react";
 import { DrawerProveedor } from "./compras/DrawerProveedor";
 import { FormNuevaCompra } from "./compras/FormNuevaCompra";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
@@ -13,6 +13,7 @@ import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
 import { TablaDatos } from "./ui/TablaDatos";
 import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "./ui/Tabs";
+import { useModalAccesible } from "./ui/useModalAccesible";
 import { usePerfil } from "../lib/ContextoPerfil";
 import {
   listarCompras,
@@ -48,8 +49,14 @@ export function PanelCompras() {
   const [provDetalle, setProvDetalle] = useState<Proveedor | null>(null);
   const [movimientosProv, setMovimientosProv] = useState<ProveedorMovimiento[]>([]);
   const [provASaldar, setProvASaldar] = useState<Proveedor | null>(null);
+  const [saldarMotivo, setSaldarMotivo] = useState("");
+  const [saldarDeCaja, setSaldarDeCaja] = useState(false);
+  const saldarDlgRef = useRef<HTMLDialogElement>(null);
+  const [compraDetalle, setCompraDetalle] = useState<CompraResumen | null>(null);
   const [drawerProvAbierto, setDrawerProvAbierto] = useState(false);
-  const [provAEditar, setProvAEditar] = useState<Proveedor | null>(null);
+  const [provAEditarId, setProvAEditarId] = useState<number | null>(null);
+  const [formCompraSucio, setFormCompraSucio] = useState(false);
+  const [confirmarCambioTab, setConfirmarCambioTab] = useState<TabCompras | null>(null);
   const [procesandoSaldo, setProcesandoSaldo] = useState(false);
 
   // Pago parcial proveedor
@@ -65,16 +72,46 @@ export function PanelCompras() {
   const [busqCompra, setBusqCompra] = useState("");
   const [filtroOrigenCompra, setFiltroOrigenCompra] = useState<"" | "caja" | "cta_cte">("");
 
-  const cargar = useCallback(async () => {
+  const provAEditar = useMemo(
+    () => (provAEditarId !== null ? (proveedores.find((p) => p.id === provAEditarId) ?? null) : null),
+    [proveedores, provAEditarId],
+  );
+
+  useEffect(() => {
+    const dlg = saldarDlgRef.current;
+    if (!dlg) return;
+    if (provASaldar && !dlg.open) {
+      setSaldarMotivo("");
+      setSaldarDeCaja(false);
+      dlg.showModal();
+    } else if (!provASaldar && dlg.open) {
+      dlg.close();
+    }
+  }, [provASaldar]);
+
+  useModalAccesible({
+    abierto: provASaldar !== null,
+    contenedor: saldarDlgRef,
+    alEscape: () => {
+      if (!procesandoSaldo) setProvASaldar(null);
+    },
+  });
+
+  const cargar = useCallback(async (): Promise<Proveedor[]> => {
     try {
       const [provs, cmps] = await Promise.all([listarProveedores(), listarCompras(50)]);
       setProveedores(provs);
       setCompras(cmps);
+      setProvDetalle((prev) =>
+        prev ? (provs.find((p) => p.id === prev.id) ?? prev) : null,
+      );
+      return provs;
     } catch (err) {
       setMensaje({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudieron cargar compras y proveedores."),
       });
+      return [];
     }
   }, []);
 
@@ -156,9 +193,10 @@ export function PanelCompras() {
       setPagoParcialNota("");
       emitirDatosActualizados();
       setMensaje({ tipo: "ok", texto: "Pago parcial registrado." });
-      const snap = provDetalle;
-      await cargar();
-      await manejarVerCtaCte(snap);
+      const provId = provDetalle.id;
+      const provsFrescos = await cargar();
+      const actualizado = provsFrescos.find((p) => p.id === provId) ?? provDetalle;
+      await manejarVerCtaCte(actualizado);
     } catch (err) {
       setMensaje({ tipo: "err", texto: extraerMensajeError(err, "No se pudo registrar el pago.") });
     } finally {
@@ -166,31 +204,43 @@ export function PanelCompras() {
     }
   }
 
-  async function confirmarSaldar(motivo: string) {
-    if (!provASaldar) return;
+  async function confirmarSaldar(ev: FormEvent) {
+    ev.preventDefault();
+    if (!provASaldar || procesandoSaldo) return;
     setProcesandoSaldo(true);
     try {
       await registrarPagoProveedor(
         provASaldar.id,
         provASaldar.saldo_centavos,
-        motivo || "Cancelación de saldo desde panel",
-        false,
+        saldarMotivo.trim() || "Cancelación de saldo desde panel",
+        saldarDeCaja,
       );
       const nombrePagado = provASaldar.nombre;
       const idPagado = provASaldar.id;
-      const snapshot = provASaldar;
       setProvASaldar(null);
+      setSaldarMotivo("");
+      setSaldarDeCaja(false);
       emitirDatosActualizados();
       setMensaje({ tipo: "ok", texto: `Saldo de ${nombrePagado} cancelado.` });
-      await cargar();
+      const provsFrescos = await cargar();
       if (provDetalle?.id === idPagado) {
-        await manejarVerCtaCte(snapshot);
+        const actualizado = provsFrescos.find((p) => p.id === idPagado) ?? provDetalle;
+        await manejarVerCtaCte(actualizado);
       }
     } catch (err) {
       setMensaje({ tipo: "err", texto: extraerMensajeError(err, "No se pudo registrar el pago.") });
     } finally {
       setProcesandoSaldo(false);
     }
+  }
+
+  function manejarCambioTab(siguiente: TabCompras) {
+    if (siguiente === tab) return;
+    if (tab === "compras" && siguiente !== "compras" && formCompraSucio) {
+      setConfirmarCambioTab(siguiente);
+      return;
+    }
+    setTab(siguiente);
   }
 
   function enfocarNuevaCompra() {
@@ -225,7 +275,7 @@ export function PanelCompras() {
               type="button"
               className="btn btn-primario btn-sm"
               onClick={() => {
-                setProvAEditar(null);
+                setProvAEditarId(null);
                 setDrawerProvAbierto(true);
               }}
             >
@@ -247,7 +297,7 @@ export function PanelCompras() {
         conPanel
         ariaLabel="Secciones de compras y proveedores"
         activa={tab}
-        onChange={setTab}
+        onChange={manejarCambioTab}
         tabs={[
           {
             id: "compras",
@@ -271,7 +321,11 @@ export function PanelCompras() {
           <FormNuevaCompra
             proveedores={proveedores}
             lotesActivos={lotesActivos}
-            onCompraRegistrada={cargar}
+            activo={tab === "compras"}
+            onDirtyChange={setFormCompraSucio}
+            onCompraRegistrada={async () => {
+              await cargar();
+            }}
             onAviso={setMensaje}
           />
 
@@ -328,6 +382,22 @@ export function PanelCompras() {
                     <BadgeEstado tono={c.pagado_de_caja ? "ok" : "warn"}>
                       {c.pagado_de_caja ? "Caja física" : "Cta. cte."}
                     </BadgeEstado>
+                  ),
+                },
+                {
+                  clave: "accion",
+                  titulo: "Acción",
+                  tipo: "acciones",
+                  render: (c) => (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-icon"
+                      aria-label={`Ver compra #${c.id}`}
+                      title={`Ver compra #${c.id}`}
+                      onClick={() => setCompraDetalle(c)}
+                    >
+                      <Eye size={14} aria-hidden="true" />
+                    </button>
                   ),
                 },
               ]}
@@ -410,7 +480,7 @@ export function PanelCompras() {
                       aria-label={`Editar ${p.nombre}`}
                       title={`Editar ${p.nombre}`}
                       onClick={() => {
-                        setProvAEditar(p);
+                        setProvAEditarId(p.id);
                         setDrawerProvAbierto(true);
                       }}
                     >
@@ -526,20 +596,132 @@ export function PanelCompras() {
         )}
       </Drawer>
 
+      <Drawer
+        abierto={compraDetalle !== null}
+        lado="derecha"
+        titulo={compraDetalle ? `Compra #${compraDetalle.id}` : "Detalle de compra"}
+        onCerrar={() => setCompraDetalle(null)}
+      >
+        {compraDetalle && (
+          <div className="form-stack">
+            <div className="drawer-seccion">
+              <div className="resumen-totales-fila">
+                <span className="texto-suave">Fecha</span>
+                <span className="mono">{compraDetalle.fecha}</span>
+              </div>
+              <div className="resumen-totales-fila">
+                <span className="texto-suave">Proveedor</span>
+                <strong>{compraDetalle.proveedor_nombre || "Sin proveedor / contado"}</strong>
+              </div>
+              <div className="resumen-totales-fila">
+                <span className="texto-suave">N° comprobante</span>
+                <span className="mono">{compraDetalle.nro_comprobante || "—"}</span>
+              </div>
+              <div className="resumen-totales-fila">
+                <span className="texto-suave">Origen de pago</span>
+                <BadgeEstado tono={compraDetalle.pagado_de_caja ? "ok" : "warn"}>
+                  {compraDetalle.pagado_de_caja ? "Caja física" : "Cuenta corriente"}
+                </BadgeEstado>
+              </div>
+              <div className="resumen-totales-fila">
+                <span className="texto-suave">Total</span>
+                <strong className="mono">{formatearCentavosEs(compraDetalle.total_centavos)}</strong>
+              </div>
+              {compraDetalle.nota && (
+                <p className="texto-suave">Nota: {compraDetalle.nota}</p>
+              )}
+            </div>
+            <AvisoEnLinea tono="info">
+              El desglose de renglones todavía no está disponible para compras ya registradas.
+              Se habilitará al exponer la consulta de detalle en el servicio local.
+            </AvisoEnLinea>
+            <div className="drawer-footer">
+              <button type="button" className="btn" onClick={() => setCompraDetalle(null)}>
+                Cerrar
+              </button>
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      <dialog
+        ref={saldarDlgRef}
+        className="modal"
+        aria-labelledby="titulo-saldar-prov"
+        onCancel={(e) => {
+          e.preventDefault();
+          if (!procesandoSaldo) setProvASaldar(null);
+        }}
+      >
+        {provASaldar && (
+          <>
+            <div className="modal-head">
+              <h2 id="titulo-saldar-prov">Saldar deuda de {provASaldar.nombre}</h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label="Cerrar diálogo"
+                disabled={procesandoSaldo}
+                onClick={() => setProvASaldar(null)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void confirmarSaldar(e)}>
+              <div className="modal-body form-stack">
+                <p className="texto-suave">
+                  Se registrará un pago por{" "}
+                  <strong className="mono">{formatearCentavosEs(provASaldar.saldo_centavos)}</strong>{" "}
+                  para cancelar el saldo total adeudado.
+                </p>
+                <div className="campo">
+                  <label htmlFor="saldar-motivo">Motivo / referencia (opcional)</label>
+                  <input
+                    id="saldar-motivo"
+                    type="text"
+                    maxLength={160}
+                    placeholder="Ej.: transferencia bancaria 1234"
+                    value={saldarMotivo}
+                    onChange={(e) => setSaldarMotivo(e.target.value)}
+                  />
+                </div>
+                <Switch
+                  activo={saldarDeCaja}
+                  etiqueta="Registrar egreso en caja física"
+                  onChange={setSaldarDeCaja}
+                />
+              </div>
+              <div className="modal-foot">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={procesandoSaldo}
+                  onClick={() => setProvASaldar(null)}
+                >
+                  Cancelar
+                </button>
+                <button type="submit" className="btn btn-primario" disabled={procesandoSaldo}>
+                  {procesandoSaldo ? "Procesando…" : "Confirmar pago"}
+                </button>
+              </div>
+            </form>
+          </>
+        )}
+      </dialog>
+
       <DialogoConfirmacion
-        abierto={provASaldar !== null}
-        titulo={provASaldar ? `Saldar deuda de ${provASaldar.nombre}` : "Saldar proveedor"}
-        descripcion={
-          provASaldar
-            ? `Se registrará un pago por ${formatearCentavosEs(provASaldar.saldo_centavos)} para cancelar el saldo total adeudado.`
-            : ""
-        }
-        etiquetaConfirmar="Confirmar pago"
-        mostrarMotivo
-        motivoPlaceholder="Ej.: transferencia bancaria 1234"
-        procesando={procesandoSaldo}
-        onConfirmar={(motivo) => void confirmarSaldar(motivo)}
-        onCancelar={() => setProvASaldar(null)}
+        abierto={confirmarCambioTab !== null}
+        peligroso={false}
+        titulo="Compra en curso sin registrar"
+        descripcion="Tenés datos o renglones cargados en la nueva compra. ¿Querés cambiar de pestaña igual? (El borrador seguirá cargado en Compras.)"
+        etiquetaConfirmar="Cambiar de pestaña"
+        etiquetaCancelar="Seguir en Compras"
+        onConfirmar={() => {
+          const destino = confirmarCambioTab;
+          setConfirmarCambioTab(null);
+          if (destino) setTab(destino);
+        }}
+        onCancelar={() => setConfirmarCambioTab(null)}
       />
     </div>
   );

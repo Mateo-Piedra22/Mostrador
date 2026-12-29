@@ -10,6 +10,116 @@ import { parsearEnteroNoNegativo } from "../../lib/dinero";
 import type { FormatoSkuModo, PerfilComercio } from "../../lib/perfil";
 import type { ModulosRubro } from "../../lib/tauri";
 
+const MAPA_ACENTOS_SKU: Record<string, string> = {
+  á: "A",
+  à: "A",
+  ä: "A",
+  â: "A",
+  é: "E",
+  è: "E",
+  ë: "E",
+  ê: "E",
+  í: "I",
+  ì: "I",
+  ï: "I",
+  î: "I",
+  ó: "O",
+  ò: "O",
+  ö: "O",
+  ô: "O",
+  ú: "U",
+  ù: "U",
+  ü: "U",
+  û: "U",
+  ñ: "N",
+  ç: "C",
+};
+
+function normalizarTokenSkuLocal(raw: string, maxLen?: number): string {
+  let out = "";
+  for (const ch of raw.trim()) {
+    const lower = ch.toLowerCase();
+    const mapped = MAPA_ACENTOS_SKU[lower];
+    if (mapped) {
+      out += mapped;
+    } else if (/^[a-zA-Z0-9]$/.test(ch)) {
+      out += ch.toUpperCase();
+    }
+  }
+  return maxLen !== undefined ? out.slice(0, Math.max(1, maxLen)) : out;
+}
+
+/**
+ * Calcula en vivo una vista previa idéntica a `construir_base_sku` en `src-tauri/src/catalogo/sku.rs`
+ * para reflejar cambios todavía no guardados en `formato_sku_*`.
+ */
+export function calcularVistaPreviaSkuLocal(
+  form: Pick<
+    PerfilComercio,
+    | "formato_sku_modo"
+    | "formato_sku_prefijo"
+    | "formato_sku_separador"
+    | "formato_sku_ancho"
+    | "formato_sku_plantilla"
+    | "sku_secuencia"
+  >,
+): string {
+  const sep = form.formato_sku_separador;
+  const ancho = Math.min(8, Math.max(2, Math.trunc(form.formato_sku_ancho || 4)));
+  const seq = Math.max(1, Math.trunc(form.sku_secuencia || 1));
+  const num = String(seq).padStart(ancho, "0");
+  const prefNorm = normalizarTokenSkuLocal(form.formato_sku_prefijo, 10) || "PROD";
+  const catRaw = "Almacén";
+  const nomRaw = "Yerba Mate";
+  const marcaRaw = "Playadito";
+  const talleRaw = "1kg";
+  const colorRaw = "Verde";
+
+  let base: string;
+  if (form.formato_sku_modo === "manual") {
+    const n = normalizarTokenSkuLocal(nomRaw, 6);
+    base = n ? `${n}${sep}${num}` : `${prefNorm}${sep}${num}`;
+  } else if (form.formato_sku_modo === "categoria") {
+    const c = normalizarTokenSkuLocal(catRaw, 3) || "GEN";
+    base = `${c}${sep}${num}`;
+  } else if (form.formato_sku_modo === "plantilla") {
+    const tpl = form.formato_sku_plantilla.trim() || "{CAT:3}-{NOM:3}-{NUM}";
+    let out = "";
+    let i = 0;
+    while (i < tpl.length) {
+      const ch = tpl[i] ?? "";
+      if (ch === "{") {
+        const cierre = tpl.indexOf("}", i + 1);
+        const expr = cierre === -1 ? tpl.slice(i + 1) : tpl.slice(i + 1, cierre);
+        i = cierre === -1 ? tpl.length : cierre + 1;
+        const [claveRaw = "", limRaw] = expr.split(":");
+        const clave = claveRaw.trim().toUpperCase();
+        const lim = limRaw !== undefined ? (parsearEnteroNoNegativo(limRaw.trim()) ?? undefined) : undefined;
+        if (clave === "CAT") out += normalizarTokenSkuLocal(catRaw, lim);
+        else if (clave === "MARCA") out += normalizarTokenSkuLocal(marcaRaw, lim);
+        else if (clave === "NOM") out += normalizarTokenSkuLocal(nomRaw, lim);
+        else if (clave === "TALLE") out += normalizarTokenSkuLocal(talleRaw, lim);
+        else if (clave === "COLOR") out += normalizarTokenSkuLocal(colorRaw, lim);
+        else if (clave === "NUM" || clave === "SEQ") out += num;
+        else out += normalizarTokenSkuLocal(clave, lim);
+      } else {
+        if (/^[a-zA-Z0-9\-_/.]$/.test(ch)) out += ch.toUpperCase();
+        i += 1;
+      }
+    }
+    const limpio = out
+      .replace(/^[-_/.]+|[-_/.]+$/g, "")
+      .replaceAll("--", "-")
+      .replaceAll("__", "_");
+    base = limpio || `${prefNorm}${sep}${num}`;
+  } else if (form.formato_sku_modo === "codigo_barras") {
+    base = `${prefNorm}${sep}${num}`;
+  } else {
+    base = `${prefNorm}${sep}${num}`;
+  }
+  return base.slice(0, 36);
+}
+
 export const PERFILES_RUBRO = [
   { id: "general", etiqueta: "General" },
   { id: "kiosco", etiqueta: "Kiosco" },
@@ -125,6 +235,7 @@ export function TabFormatoSku({
   form,
   setForm,
   skuPreview,
+  tieneCambiosSinGuardar = false,
   puedeConfig,
   puedeEditarCatalogo,
   procesando,
@@ -134,16 +245,24 @@ export function TabFormatoSku({
   form: PerfilComercio;
   setForm: Dispatch<SetStateAction<PerfilComercio>>;
   skuPreview: string;
+  tieneCambiosSinGuardar?: boolean | undefined;
   puedeConfig: boolean;
   puedeEditarCatalogo: boolean;
   procesando: boolean;
   onGuardar: (ev: FormEvent) => void;
   onGenerarSkus: () => void;
 }) {
+  const previewEnVivo = tieneCambiosSinGuardar ? calcularVistaPreviaSkuLocal(form) : skuPreview;
   return (
     <SeccionCard
       titulo="Formato y generación de SKU"
-      acciones={<span className="chip ok mono">Próximo ejemplo: {skuPreview}</span>}
+      acciones={
+        <div className="acciones-fila">
+          <span className={`chip mono ${tieneCambiosSinGuardar ? "info" : "ok"}`}>
+            {tieneCambiosSinGuardar ? `Vista previa sin guardar: ${previewEnVivo}` : `Próximo ejemplo: ${skuPreview}`}
+          </span>
+        </div>
+      }
     >
       <form className="form-stack" onSubmit={onGuardar}>
         <div className="form-grid-4">

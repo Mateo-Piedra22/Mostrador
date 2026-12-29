@@ -7,7 +7,7 @@
  * recorrer la interfaz demostrativa.
  */
 
-import { createContext, use, type ReactNode } from "react";
+import { createContext, use, useCallback, useMemo, type ReactNode } from "react";
 import { enEntornoTauri } from "./ipc";
 import { tienePermiso, type ContextoSesion } from "./seguridad";
 
@@ -29,13 +29,14 @@ export function ProveedorSesion({
   sesion: ContextoSesion | null;
   children: ReactNode;
 }) {
-  const valor: ValorContextoSesion = {
-    sesion,
-    puede: (permiso: string) => {
+  const puede = useCallback(
+    (permiso: string) => {
       if (!sesion) return !enEntornoTauri();
       return tienePermiso(sesion, permiso);
     },
-  };
+    [sesion],
+  );
+  const valor = useMemo<ValorContextoSesion>(() => ({ sesion, puede }), [sesion, puede]);
   return <ContextoSesionReact value={valor}>{children}</ContextoSesionReact>;
 }
 

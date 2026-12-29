@@ -23,6 +23,7 @@ import {
   guardarSerieProducto,
   listarProductosCatalogo,
   obtenerImagenDataUrl,
+  obtenerProductoDetalle,
   previsualizarProximoSku,
   type AlicuotaIva,
   type Categoria,
@@ -119,7 +120,10 @@ export function DrawerProducto({
   thumbs: Record<string, string>;
   onActualizarThumb: (hash: string, url: string) => void;
   onQuitarImagenPendiente?: (() => void) | undefined;
-  onGuardado: (mensajeOk: string) => Promise<void>;
+  onGuardado: (
+    mensajeOk: string,
+    opciones?: { mantenerFormulario?: boolean | undefined },
+  ) => Promise<void>;
   onAvisoError?: ((mensajeErr: string) => void) | undefined;
   onCerrar: () => void;
 }) {
@@ -182,9 +186,22 @@ export function DrawerProducto({
   const [imgAlt, setImgAlt] = useState("");
   const [subiendoImg, setSubiendoImg] = useState(false);
 
-  // Inicializar estado cada vez que se abre el drawer o cambia el producto editado.
+  // Evita resetear el formulario ante refrescos de fondo (ajuste de stock, imagen o catálogos auxiliares).
+  const sesionFormInitRef = useRef<string | null>(null);
+  const comboHidratadosRef = useRef<Set<number>>(new Set());
+
+  // Inicializar estado únicamente al abrir el drawer o cambiar el producto editado.
   useEffect(() => {
-    if (!abierto) return;
+    if (!abierto) {
+      sesionFormInitRef.current = null;
+      return;
+    }
+    const claveActual =
+      editId !== null ? `edit:${editId}:${detalleOriginal?.producto.id ?? "pend"}` : `nuevo:${codigoEscaneadoInicial ?? ""}`;
+    if (sesionFormInitRef.current === claveActual) return;
+    sesionFormInitRef.current = claveActual;
+    comboHidratadosRef.current = new Set();
+
     setTab("general");
     setErrorForm(null);
     setAjusteDelta("0");
@@ -192,6 +209,7 @@ export function DrawerProducto({
     setCompSelId("");
     setCompCant("1");
     setCompBusq("");
+    setComboEtiquetas({});
 
     if (editId !== null && detalleOriginal) {
       const p = detalleOriginal.producto;
@@ -266,6 +284,35 @@ export function DrawerProducto({
     unidades,
     alicuotas,
   ]);
+
+  // Hidrata nombres y SKUs reales de los componentes de un combo existente.
+  useEffect(() => {
+    if (!abierto || !esCombo || comboComponentes.length === 0) return;
+    const faltantes = comboComponentes
+      .map((c) => c.componente_producto_id)
+      .filter((id) => !comboEtiquetas[id] && !comboHidratadosRef.current.has(id));
+    if (faltantes.length === 0) return;
+    for (const id of faltantes) comboHidratadosRef.current.add(id);
+
+    let activo = true;
+    void Promise.allSettled(faltantes.map((id) => obtenerProductoDetalle(id))).then((resultados) => {
+      if (!activo) return;
+      const nuevas: Record<number, string> = {};
+      resultados.forEach((r, idx) => {
+        const id = faltantes[idx];
+        if (id !== undefined && r.status === "fulfilled") {
+          const p = r.value.producto;
+          nuevas[id] = p.sku ? `${p.sku} — ${p.nombre}` : p.nombre;
+        }
+      });
+      if (Object.keys(nuevas).length > 0) {
+        setComboEtiquetas((prev) => ({ ...prev, ...nuevas }));
+      }
+    });
+    return () => {
+      activo = false;
+    };
+  }, [abierto, esCombo, comboComponentes, comboEtiquetas]);
 
   // Búsqueda en servidor de componentes para combos (sin tope local).
   useEffect(() => {
@@ -376,7 +423,9 @@ export function DrawerProducto({
         texto: `Stock ajustado. Nuevo saldo: ${formatearMilesimasEs(nuevo)}.`,
       });
       emitirDatosActualizados();
-      await onGuardado(`Stock actualizado a ${formatearMilesimasEs(nuevo)}.`);
+      await onGuardado(`Stock actualizado a ${formatearMilesimasEs(nuevo)}.`, {
+        mantenerFormulario: true,
+      });
     } catch (err) {
       setErrorForm(extraerMensajeError(err, "No se pudo ajustar el stock."));
     }
@@ -433,6 +482,14 @@ export function DrawerProducto({
     if (stkObjMilli === null) {
       setTab("precios");
       setErrorForm("El stock objetivo no es válido.");
+      return;
+    }
+    const varSinSku = variantes.find((v) => !v.sku_variante.trim());
+    if (varSinSku) {
+      setTab("variantes");
+      setErrorForm(
+        `La variante "${formatearAtributosVariante(varSinSku.atributos_json)}" requiere un SKU obligatorio (no se permiten variantes sin SKU).`,
+      );
       return;
     }
 
@@ -903,8 +960,20 @@ export function DrawerProducto({
                       type="button"
                       className="btn btn-sm"
                       onClick={() => {
-                        if (!nuevaVarAttr.trim()) return;
-                        const extraC = parsearCentavosEs(nuevaVarExtra || "0") ?? 0;
+                        if (!nuevaVarAttr.trim()) {
+                          setErrorForm("Ingresá los atributos de la variante (por ej. Talle M / Negro).");
+                          return;
+                        }
+                        if (!nuevaVarSku.trim()) {
+                          setErrorForm("El SKU de la variante es obligatorio para que no se descarte al guardar.");
+                          return;
+                        }
+                        const extraC = parsearCentavosEs(nuevaVarExtra || "0");
+                        if (extraC === null) {
+                          setErrorForm("El importe extra de la variante no es válido.");
+                          return;
+                        }
+                        setErrorForm(null);
                         setVariantes((prev) => [
                           ...prev,
                           {
@@ -935,9 +1004,9 @@ export function DrawerProducto({
                       nombre={v.sku_variante || "VAR"}
                       tamano={36}
                     />
-                    <span className="chip info">
+                    <span className={`chip ${v.sku_variante.trim() ? "info" : "warn"}`}>
                       {formatearAtributosVariante(v.atributos_json)} ·{" "}
-                      <span className="mono">{v.sku_variante || "sin SKU"}</span> · +
+                      <span className="mono">{v.sku_variante.trim() || "SKU requerido"}</span> · +
                       <span className="mono">{formatearCentavosEs(v.precio_extra_centavos)}</span>
                     </span>
                     {v.id > 0 && (
@@ -1299,7 +1368,7 @@ export function DrawerProducto({
                       tono: "exito",
                       texto: "Imagen optimizada y guardada.",
                     });
-                    await onGuardado("Imagen actualizada.");
+                    await onGuardado("Imagen actualizada.", { mantenerFormulario: true });
                   } catch (err) {
                     setErrorForm(extraerMensajeError(err, "No se pudo guardar la imagen."));
                   } finally {
@@ -1317,7 +1386,7 @@ export function DrawerProducto({
                       tono: "exito",
                       texto: "Imagen eliminada.",
                     });
-                    await onGuardado("Imagen eliminada.");
+                    await onGuardado("Imagen eliminada.", { mantenerFormulario: true });
                   } catch (err) {
                     setErrorForm(extraerMensajeError(err, "No se pudo quitar la imagen."));
                   } finally {

@@ -15,15 +15,17 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => invocarMock(cmd, args),
 }));
 
-const { toastSuccessMock, toastErrorMock } = vi.hoisted(() => ({
+const { toastSuccessMock, toastErrorMock, toastWarningMock } = vi.hoisted(() => ({
   toastSuccessMock: vi.fn(),
   toastErrorMock: vi.fn(),
+  toastWarningMock: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
   toast: {
     success: toastSuccessMock,
     error: toastErrorMock,
+    warning: toastWarningMock,
   },
 }));
 
@@ -119,6 +121,7 @@ beforeEach(() => {
   instalarPolyfillDialog();
   toastSuccessMock.mockReset();
   toastErrorMock.mockReset();
+  toastWarningMock.mockReset();
 });
 
 afterEach(() => {
@@ -152,6 +155,13 @@ describe("PanelArcaCobros", () => {
     expect(screen.getByText("2026-12-28 10:15")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Reintentar$/i }));
+    const dlgReintentar = await screen.findByRole("dialog", { name: /Reintentar comprobante #7/i });
+    fireEvent.click(within(dlgReintentar).getByRole("button", { name: /Cancelar/i }));
+    expect(mock.llamadasDe("reintentar_item_arca")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Reintentar$/i }));
+    const dlgReintentar2 = await screen.findByRole("dialog", { name: /Reintentar comprobante #7/i });
+    fireEvent.click(within(dlgReintentar2).getByRole("button", { name: /Reintentar envío/i }));
     await waitFor(() => {
       expect(mock.llamadasDe("reintentar_item_arca")).toEqual([
         { comando: "reintentar_item_arca", args: { token: "token-mock-prueba", id: 7 } },
@@ -230,5 +240,63 @@ describe("PanelArcaCobros", () => {
       "Token de Mercado Pago eliminado de este equipo.",
       expect.any(Object),
     );
+  });
+
+  it("reporta fallos parciales de Promise.allSettled al cargar y confirma cancelación en historial", async () => {
+    const mock = instalarMockTauri(
+      {
+        obtener_config_arca: () => CONFIG_ARCA_BASE,
+        listar_cola_arca: () => {
+          throw { codigo: "BASE_DATOS", mensaje: "Error leyendo cola ARCA." };
+        },
+        obtener_config_cobro_digital: () => crearConfigCobros(false),
+        listar_cobros_digitales: () => [
+          {
+            id: 55,
+            proveedor: "mercadopago_qr",
+            external_reference: "VTA-55",
+            order_id: "ord-55",
+            venta_id: 55,
+            monto_centavos: 125_000,
+            estado: "pendiente",
+            qr_payload: "",
+            qr_geometria: null,
+            intentos: 1,
+            ultimo_error: "",
+            expira_en: null,
+            creado_en: "2026-12-28 11:00",
+            actualizado_en: "2026-12-28 11:00",
+          },
+        ],
+        cancelar_cobro_digital: () => ({ id: 55, estado: "cancelado" }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+        <PanelArcaCobros />
+      </ProveedorSesion>,
+    );
+
+    await waitFor(() => {
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        expect.stringMatching(/cola de comprobantes.*Error leyendo cola ARCA/i),
+        expect.any(Object),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Historial de cobros/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Cancelar cobro VTA-55/i }));
+    const dlg = await screen.findByRole("dialog", { name: /Cancelar cobro VTA-55/i });
+    fireEvent.click(within(dlg).getByRole("button", { name: /^Volver$/i }));
+    expect(mock.llamadasDe("cancelar_cobro_digital")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Cancelar cobro VTA-55/i }));
+    const dlg2 = await screen.findByRole("dialog", { name: /Cancelar cobro VTA-55/i });
+    fireEvent.click(within(dlg2).getByRole("button", { name: /Cancelar cobro/i }));
+    await waitFor(() => {
+      expect(mock.llamadasDe("cancelar_cobro_digital")).toHaveLength(1);
+    });
   });
 });

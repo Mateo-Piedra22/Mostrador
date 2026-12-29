@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { Eye, Plus, Printer, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Eye, Plus, Printer, Trash2, X } from "lucide-react";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
@@ -11,6 +11,7 @@ import { SeccionCard } from "./ui/SeccionCard";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
+import { useModalAccesible } from "./ui/useModalAccesible";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
 import { presupuestoDetalleAComprobante } from "../lib/impresion_helpers";
@@ -25,12 +26,15 @@ import {
   type SeleccionEntidadPendiente,
 } from "../lib/navegacion";
 import {
+  aparcarCarrito,
   eliminarPresupuesto,
   guardarCarritoActivo,
   listarPresupuestos,
+  obtenerCarritoYEsperas,
   obtenerPresupuesto,
   prepararConversionPresupuesto,
   reabrirPresupuesto,
+  type EstadoCarrito,
   type PresupuestoDetalle,
   type PresupuestoResumen,
 } from "../lib/transacciones";
@@ -49,6 +53,14 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
   const [busqueda, setBusqueda] = useState("");
   const [aBorrar, setABorrar] = useState<PresupuestoResumen | null>(null);
   const [vencidoAConvertir, setVencidoAConvertir] = useState<PresupuestoResumen | null>(null);
+  const [conflictoCarrito, setConflictoCarrito] = useState<{
+    presupuesto: PresupuestoResumen;
+    refrescarPrecios: boolean;
+    forzarVencido: boolean;
+    carritoActual: EstadoCarrito;
+  } | null>(null);
+  const conflictoDlgRef = useRef<HTMLDialogElement>(null);
+  const vencidoDlgRef = useRef<HTMLDialogElement>(null);
   const [comprobante, setComprobante] = useState<DatosComprobante | null>(null);
   const [detalleVer, setDetalleVer] = useState<PresupuestoDetalle | null>(null);
   const [cargandoCompId, setCargandoCompId] = useState<number | null>(null);
@@ -151,13 +163,52 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
     };
   }, [abrirPorId]);
 
-  async function convertir(p: PresupuestoResumen, refrescarPrecios: boolean) {
+  useEffect(() => {
+    const dlg = conflictoDlgRef.current;
+    if (!dlg) return;
+    if (conflictoCarrito && !dlg.open) dlg.showModal();
+    else if (!conflictoCarrito && dlg.open) dlg.close();
+  }, [conflictoCarrito]);
+
+  useEffect(() => {
+    const dlg = vencidoDlgRef.current;
+    if (!dlg) return;
+    if (vencidoAConvertir && !dlg.open) dlg.showModal();
+    else if (!vencidoAConvertir && dlg.open) dlg.close();
+  }, [vencidoAConvertir]);
+
+  useModalAccesible({
+    abierto: conflictoCarrito !== null,
+    contenedor: conflictoDlgRef,
+    alEscape: () => {
+      if (!procesando) setConflictoCarrito(null);
+    },
+  });
+
+  useModalAccesible({
+    abierto: vencidoAConvertir !== null,
+    contenedor: vencidoDlgRef,
+    alEscape: () => {
+      if (!procesando) setVencidoAConvertir(null);
+    },
+  });
+
+  async function ejecutarConversion(
+    p: PresupuestoResumen,
+    refrescarPrecios: boolean,
+    forzarVencido: boolean,
+    aparcarActual: EstadoCarrito | null,
+  ) {
     if (procesando) return;
     setProcesando(true);
     try {
-      const carrito = await prepararConversionPresupuesto(p.id, refrescarPrecios, p.vencido);
+      if (aparcarActual) {
+        await aparcarCarrito(`Antes de presupuesto #${p.id}`, aparcarActual);
+      }
+      const carrito = await prepararConversionPresupuesto(p.id, refrescarPrecios, forzarVencido);
       await guardarCarritoActivo(carrito);
       setVencidoAConvertir(null);
+      setConflictoCarrito(null);
       emitirDatosActualizados();
       onCargadoEnPos();
     } catch (err) {
@@ -170,12 +221,33 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
     }
   }
 
+  async function convertir(p: PresupuestoResumen, refrescarPrecios: boolean) {
+    if (procesando) return;
+    try {
+      const estado = await obtenerCarritoYEsperas();
+      if (estado.activo.lineas.length > 0) {
+        setVencidoAConvertir(null);
+        setConflictoCarrito({
+          presupuesto: p,
+          refrescarPrecios,
+          forzarVencido: p.vencido,
+          carritoActual: estado.activo,
+        });
+        return;
+      }
+    } catch {
+      // Si no se puede inspeccionar el carrito activo, continuar con la conversión directa.
+    }
+    await ejecutarConversion(p, refrescarPrecios, p.vencido, null);
+  }
+
   function manejarClickConvertir(p: PresupuestoResumen) {
     if (p.vencido) {
       setVencidoAConvertir(p);
       return;
     }
-    void convertir(p, true);
+    // Presupuestos vigentes conservan los precios cotizados sin refrescarlos en silencio.
+    void convertir(p, false);
   }
 
   async function manejarReabrir(id: number) {
@@ -520,21 +592,138 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
         onCerrar={() => setComprobante(null)}
       />
 
-      <DialogoConfirmacion
-        abierto={vencidoAConvertir !== null}
-        titulo={
-          vencidoAConvertir
-            ? `Presupuesto #${vencidoAConvertir.id} vencido`
-            : "Presupuesto vencido"
-        }
-        descripcion="Este presupuesto superó su fecha de vigencia. ¿Querés actualizar los precios al valor vigente del catálogo antes de cargarlo al POS?"
-        etiquetaConfirmar="Sí, refrescar precios"
-        etiquetaCancelar="Cancelar"
-        onConfirmar={() => {
-          if (vencidoAConvertir) void convertir(vencidoAConvertir, true);
+      <dialog
+        ref={vencidoDlgRef}
+        className="modal"
+        aria-labelledby="titulo-pres-vencido"
+        onCancel={(e) => {
+          e.preventDefault();
+          if (!procesando) setVencidoAConvertir(null);
         }}
-        onCancelar={() => setVencidoAConvertir(null)}
-      />
+      >
+        {vencidoAConvertir && (
+          <>
+            <div className="modal-head">
+              <h2 id="titulo-pres-vencido">Presupuesto #{vencidoAConvertir.id} vencido</h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label="Cerrar"
+                disabled={procesando}
+                onClick={() => setVencidoAConvertir(null)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="texto-suave">
+                Este presupuesto superó su fecha de vigencia. Elegí si querés mantener los precios
+                cotizados originalmente o actualizarlos al valor vigente del catálogo.
+              </p>
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn"
+                disabled={procesando}
+                onClick={() => setVencidoAConvertir(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={procesando}
+                onClick={() => void convertir(vencidoAConvertir, false)}
+              >
+                Mantener cotizados
+              </button>
+              <button
+                type="button"
+                className="btn btn-primario"
+                disabled={procesando}
+                onClick={() => void convertir(vencidoAConvertir, true)}
+              >
+                Refrescar precios
+              </button>
+            </div>
+          </>
+        )}
+      </dialog>
+
+      <dialog
+        ref={conflictoDlgRef}
+        className="modal"
+        aria-labelledby="titulo-conflicto-carrito"
+        onCancel={(e) => {
+          e.preventDefault();
+          if (!procesando) setConflictoCarrito(null);
+        }}
+      >
+        {conflictoCarrito && (
+          <>
+            <div className="modal-head">
+              <h2 id="titulo-conflicto-carrito">Hay una venta en curso en el POS</h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label="Cerrar"
+                disabled={procesando}
+                onClick={() => setConflictoCarrito(null)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="texto-suave">
+                El carrito activo tiene {conflictoCarrito.carritoActual.lineas.length} línea(s).
+                Podés aparcarlo en espera antes de cargar el presupuesto #
+                {conflictoCarrito.presupuesto.id} o reemplazarlo.
+              </p>
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn"
+                disabled={procesando}
+                onClick={() => setConflictoCarrito(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={procesando}
+                onClick={() =>
+                  void ejecutarConversion(
+                    conflictoCarrito.presupuesto,
+                    conflictoCarrito.refrescarPrecios,
+                    conflictoCarrito.forzarVencido,
+                    null,
+                  )
+                }
+              >
+                Reemplazar carrito
+              </button>
+              <button
+                type="button"
+                className="btn btn-primario"
+                disabled={procesando}
+                onClick={() =>
+                  void ejecutarConversion(
+                    conflictoCarrito.presupuesto,
+                    conflictoCarrito.refrescarPrecios,
+                    conflictoCarrito.forzarVencido,
+                    conflictoCarrito.carritoActual,
+                  )
+                }
+              >
+                Aparcar actual y cargar
+              </button>
+            </div>
+          </>
+        )}
+      </dialog>
 
       <DialogoConfirmacion
         abierto={aBorrar !== null}

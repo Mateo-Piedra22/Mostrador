@@ -34,7 +34,7 @@ export function TabColaPendientes({
   puedeConfig: boolean;
   procesando: boolean;
   onProcesarCola: () => void;
-  onReintentar: (id: number) => void;
+  onReintentar: (item: ItemColaArca) => void;
   onVerQr: (qr: QrModalData) => void;
 }) {
   return (
@@ -120,7 +120,8 @@ export function TabColaPendientes({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => onReintentar(it.id)}
+                    disabled={procesando || !enEntornoTauri()}
+                    onClick={() => onReintentar(it)}
                   >
                     Reintentar
                   </button>
@@ -296,10 +297,12 @@ export function TabConfigFiscal({
 export function TabCertificados({
   arca,
   puedeConfig,
+  procesando = false,
   onSubirPem,
 }: {
   arca: ConfigArca;
   puedeConfig: boolean;
+  procesando?: boolean | undefined;
   onSubirPem: (tipo: "certificado" | "clave", ev: ChangeEvent<HTMLInputElement>) => void;
 }) {
   const certEstado = arca.cert_vencimiento ? estadoVencimientoCert(arca.cert_vencimiento) : null;
@@ -329,6 +332,7 @@ export function TabCertificados({
               type="file"
               accept=".crt,.pem"
               className="sr-only"
+              disabled={procesando}
               onChange={(e) => onSubirPem("certificado", e)}
             />
           </label>
@@ -338,6 +342,7 @@ export function TabCertificados({
               type="file"
               accept=".key,.pem"
               className="sr-only"
+              disabled={procesando}
               onChange={(e) => onSubirPem("clave", e)}
             />
           </label>

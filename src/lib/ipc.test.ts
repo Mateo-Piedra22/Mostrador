@@ -72,7 +72,7 @@ describe("lib/ipc (SSOT de comunicación Tauri v2)", () => {
     ]);
   });
 
-  it("dispara el manejador global ante SESION_EXPIRADA y NO_AUTENTICADO", async () => {
+  it("dispara el manejador global ante SESION_EXPIRADA y NO_AUTENTICADO con dedup concurrente", async () => {
     const onSesionInvalida = vi.fn();
     registrarManejadorSesionInvalida(onSesionInvalida);
     const mock = instalarMockTauri({
@@ -87,17 +87,26 @@ describe("lib/ipc (SSOT de comunicación Tauri v2)", () => {
       },
     });
 
-    await expect(invocarSeguro("expirado")).rejects.toMatchObject({
-      codigo: "SESION_EXPIRADA",
-    });
+    // Dos rechazos concurrentes solo deben disparar el manejador una vez.
+    const resultados = await Promise.allSettled([
+      invocarSeguro("expirado"),
+      invocarSeguro("sin_auth"),
+    ]);
+    expect(resultados[0]?.status).toBe("rejected");
+    expect(resultados[1]?.status).toBe("rejected");
+    expect(onSesionInvalida).toHaveBeenCalledTimes(1);
     expect(onSesionInvalida).toHaveBeenCalledWith("SESION_EXPIRADA", "Tu sesión venció.");
 
+    // Al guardar un nuevo token o limpiar sesión se habilita volver a notificar.
+    guardarTokenSesion("nuevo-token");
     await expect(invocarSeguro("sin_auth")).rejects.toMatchObject({
       codigo: "NO_AUTENTICADO",
     });
-    expect(onSesionInvalida).toHaveBeenCalledWith("NO_AUTENTICADO", "Volvé a ingresar.");
+    expect(onSesionInvalida).toHaveBeenCalledTimes(2);
+    expect(onSesionInvalida).toHaveBeenLastCalledWith("NO_AUTENTICADO", "Volvé a ingresar.");
 
     // `silenciarSesionInvalida: true` no debe abrir el modal de re-autenticación
+    limpiarTokenSesion();
     onSesionInvalida.mockClear();
     await expect(
       invocarSeguro("sin_auth", undefined, { silenciarSesionInvalida: true }),
@@ -109,7 +118,30 @@ describe("lib/ipc (SSOT de comunicación Tauri v2)", () => {
       codigo: "PERMISO_DENEGADO",
     });
     expect(onSesionInvalida).not.toHaveBeenCalled();
-    expect(mock.llamadas()).toHaveLength(4);
+    expect(mock.llamadas()).toHaveLength(5);
+  });
+
+  it("cancela la espera con TIMEOUT cuando el comando excede timeoutMs y permite timeoutMs: 0", async () => {
+    vi.useFakeTimers();
+    try {
+      instalarMockTauri({
+        lento: () => new Promise<string>(() => {}),
+        rapido_sin_limite: async () => "ok",
+      });
+
+      const promesaTimeout = invocarSeguro("lento", undefined, { timeoutMs: 200 });
+      const expectativa = expect(promesaTimeout).rejects.toMatchObject({
+        codigo: "TIMEOUT",
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      await expectativa;
+
+      await expect(
+        invocarSeguro("rapido_sin_limite", undefined, { timeoutMs: 0 }),
+      ).resolves.toBe("ok");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("registra errores no tipados en registrar_error_front sin alterar el error original ni recursar", async () => {

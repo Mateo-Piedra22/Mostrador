@@ -2,13 +2,14 @@
  * Pestaña de diagnóstico local, exportación de soporte, limpieza y migración heredada.
  */
 
-import type { ChangeEvent } from "react";
+import { useState, type ChangeEvent } from "react";
 import { Download, Trash2, Upload } from "lucide-react";
+import { DialogoConfirmacion } from "../ui/DialogoConfirmacion";
 import { KpiStrip, type KpiItem } from "../ui/KpiStrip";
 import { SeccionCard } from "../ui/SeccionCard";
 import { notificar } from "../../lib/avisos";
 import { formatearEnteroEs } from "../../lib/dinero";
-import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
+import { enEntornoTauri, extraerMensajeError, limpiarTokenSesion } from "../../lib/ipc";
 import { emitirDatosActualizados } from "../../lib/navegacion";
 import { descargarArchivoTexto } from "../../lib/reportes_impresion";
 import { exportarDiagnosticoSoporte } from "../../lib/soporte";
@@ -24,6 +25,37 @@ export function TabAvanzado({
   onLimpiarHuerfanas: () => void;
   onRecargarEstado: () => Promise<void>;
 }) {
+  const [migracionPendiente, setMigracionPendiente] = useState<{
+    nombre: string;
+    contenido: string;
+  } | null>(null);
+  const [migrando, setMigrando] = useState(false);
+
+  async function confirmarMigracionLegacy() {
+    if (!migracionPendiente || migrando) return;
+    setMigrando(true);
+    try {
+      const res = await migrarDesdeLegacyJson(migracionPendiente.contenido);
+      // El backend revoca todas las sesiones tras migrar: limpiamos el token local de inmediato.
+      limpiarTokenSesion();
+      setMigracionPendiente(null);
+      notificar({
+        id: "migracion-legacy-ok",
+        tono: "exito",
+        texto: `Migración completada: ${formatearEnteroEs(res.productos)} productos y ${formatearEnteroEs(res.ventas)} ventas. Se cerraron las sesiones activas; volvé a iniciar sesión.`,
+      });
+      emitirDatosActualizados();
+      await onRecargarEstado();
+    } catch (err) {
+      notificar({
+        id: "migracion-legacy-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo importar mostrador.json."),
+      });
+    } finally {
+      setMigrando(false);
+    }
+  }
   const indicadores: KpiItem[] = [
     {
       clave: "version",
@@ -117,40 +149,52 @@ export function TabAvanzado({
           <span>Limpiar imágenes huérfanas</span>
         </button>
 
-        <label className="btn btn-sm cursor-pointer">
+        <label className={`btn btn-sm cursor-pointer${migrando ? " deshabilitado" : ""}`}>
           <Upload size={14} aria-hidden="true" />
-          <span>Importar respaldo mostrador.json</span>
+          <span>{migrando ? "Importando…" : "Importar respaldo mostrador.json"}</span>
           <input
             type="file"
             accept="application/json,.json"
             className="sr-only"
+            disabled={migrando}
             onChange={(ev: ChangeEvent<HTMLInputElement>) => {
               const archivo = ev.target.files?.[0];
               ev.target.value = "";
               if (!archivo || !enEntornoTauri()) return;
               void archivo
                 .text()
-                .then((txt) => migrarDesdeLegacyJson(txt))
-                .then((res) => {
-                  notificar({
-                    id: "migracion-legacy-ok",
-                    tono: "exito",
-                    texto: `Migración completada: ${formatearEnteroEs(res.productos)} productos y ${formatearEnteroEs(res.ventas)} ventas.`,
-                  });
-                  emitirDatosActualizados();
-                  return onRecargarEstado();
+                .then((contenido) => {
+                  setMigracionPendiente({ nombre: archivo.name, contenido });
                 })
                 .catch((err) =>
                   notificar({
-                    id: "migracion-legacy-err",
+                    id: "migracion-legacy-lectura-err",
                     tono: "error",
-                    texto: extraerMensajeError(err, "No se pudo importar mostrador.json."),
+                    texto: extraerMensajeError(err, "No se pudo leer el archivo seleccionado."),
                   }),
                 );
             }}
           />
         </label>
       </div>
+
+      <DialogoConfirmacion
+        abierto={migracionPendiente !== null}
+        peligroso
+        titulo="Confirmar importación de mostrador.json"
+        descripcion={
+          migracionPendiente
+            ? `Se importará "${migracionPendiente.nombre}" dentro de la base de datos local actual y se revocarán todas las sesiones activas. Vas a tener que volver a iniciar sesión al finalizar.`
+            : ""
+        }
+        etiquetaConfirmar="Importar y cerrar sesiones"
+        etiquetaCancelar="Cancelar"
+        procesando={migrando}
+        onConfirmar={() => void confirmarMigracionLegacy()}
+        onCancelar={() => {
+          if (!migrando) setMigracionPendiente(null);
+        }}
+      />
     </SeccionCard>
   );
 }

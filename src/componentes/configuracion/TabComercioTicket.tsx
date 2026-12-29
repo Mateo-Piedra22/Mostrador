@@ -30,6 +30,12 @@ const OPCIONES_REDONDEO = [
   { valor: 10000, etiqueta: "Múltiplo de $100" },
 ];
 
+const ETIQUETAS_CONDICION_IVA_EMISOR: Record<string, string> = {
+  monotributo: "Responsable Monotributo",
+  responsable_inscripto: "IVA Responsable Inscripto",
+  exento: "IVA Sujeto Exento",
+};
+
 export function TabComercioTicket({
   form,
   setForm,
@@ -40,6 +46,7 @@ export function TabComercioTicket({
   skuPreview,
   puedeConfig,
   procesando,
+  tema,
   paleta,
   densidad,
   toastPosicion,
@@ -58,6 +65,7 @@ export function TabComercioTicket({
   skuPreview: string;
   puedeConfig: boolean;
   procesando: boolean;
+  tema?: TemaPreferencia | undefined;
   paleta: PaletaPreferida;
   densidad: DensidadUi;
   toastPosicion: ToastPosicionUi;
@@ -67,6 +75,9 @@ export function TabComercioTicket({
   onCambiarToastPosicion: (pos: ToastPosicionUi) => void;
   onGuardar: (ev: FormEvent) => void;
 }) {
+  const temaActual = tema ?? form.tema;
+  const condicionIvaPreview =
+    ETIQUETAS_CONDICION_IVA_EMISOR[form.condicion_iva] ?? form.condicion_iva;
   const comprobanteDemo: DatosComprobante = {
     id: 1042,
     modo: "venta",
@@ -76,7 +87,7 @@ export function TabComercioTicket({
       nombre_comercial: form.nombre_comercio || "Mi Comercio",
       razon_social: form.razon_social,
       cuit: form.cuit,
-      condicion_iva: form.condicion_iva,
+      condicion_iva: condicionIvaPreview,
       ingresos_brutos: form.ingresos_brutos,
       inicio_actividades: form.inicio_actividades,
       direccion: form.direccion,
@@ -166,9 +177,9 @@ export function TabComercioTicket({
                 disabled={!puedeConfig}
                 onChange={(e) => setForm((p) => ({ ...p, condicion_iva: e.target.value }))}
               >
-                <option value="Responsable Monotributo">Responsable Monotributo</option>
-                <option value="IVA Responsable Inscripto">IVA Responsable Inscripto</option>
-                <option value="IVA Sujeto Exento">IVA Sujeto Exento</option>
+                <option value="monotributo">Responsable Monotributo</option>
+                <option value="responsable_inscripto">IVA Responsable Inscripto</option>
+                <option value="exento">IVA Sujeto Exento</option>
               </select>
             </div>
             <div className="campo">
@@ -225,16 +236,18 @@ export function TabComercioTicket({
           </div>
         </SeccionCard>
 
-        <SeccionCard titulo="Preferencias visuales">
+        <SeccionCard
+          titulo="Preferencias visuales (tu usuario)"
+          subtitulo="Se aplican y guardan de forma inmediata para tu usuario sin modificar los datos del comercio."
+        >
           <div className="form-grid-2">
             <div className="campo">
               <label htmlFor="cfg-tema">Tema visual</label>
               <select
                 id="cfg-tema"
-                value={form.tema}
+                value={temaActual}
                 onChange={(e) => {
                   const next = e.target.value as TemaPreferencia;
-                  setForm((p) => ({ ...p, tema: next }));
                   onCambiarTema(next);
                 }}
               >

@@ -2,7 +2,7 @@
  * Pestaña de balanzas EAN-13 (20–29) y promociones guiadas (sin exponer JSON crudo).
  */
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Edit3, Pause, Play } from "lucide-react";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { Campo } from "../ui/Campo";
@@ -25,7 +25,7 @@ import {
 import { extraerMensajeError } from "../../lib/ipc";
 import { emitirDatosActualizados } from "../../lib/navegacion";
 
-type TipoPromoGuiada = "nxm" | "descuento_pct" | "precio_fijo";
+type TipoPromoGuiada = "nxm" | "descuento_pct" | "precio_fijo" | "combo";
 
 function formatearBpsParaInput(bps: number): string {
   const sinPorcentaje = formatearBpsEs(bps, 2).replace(/%$/, "");
@@ -61,6 +61,11 @@ function describirReglaPromo(p: Promocion): string {
     const pf = typeof obj["precio_centavos"] === "number" ? obj["precio_centavos"] : null;
     return pf !== null ? `Precio fijo ${formatearCentavosEs(pf)}` : "Precio fijo";
   }
+  if (p.tipo === "combo") {
+    return typeof obj["descripcion"] === "string" && obj["descripcion"].trim()
+      ? `Combo: ${obj["descripcion"].trim()}`
+      : "Combo (regla personalizada)";
+  }
   return p.tipo;
 }
 
@@ -94,10 +99,16 @@ export function TabBalanzasPromos({
   const [largoValorTexto, setLargoValorTexto] = useState(() => String(balanza.largo_valor));
   const [promoNombre, setPromoNombre] = useState("");
   const [promoTipo, setPromoTipo] = useState<TipoPromoGuiada>("nxm");
+  const [reglasComboJson, setReglasComboJson] = useState("{}");
   const [lleva, setLleva] = useState("2");
   const [paga, setPaga] = useState("1");
   const [descPct, setDescPct] = useState("10");
   const [precioFijoPesos, setPrecioFijoPesos] = useState("0");
+
+  useEffect(() => {
+    setLargoCodigoTexto(String(balanza.largo_codigo));
+    setLargoValorTexto(String(balanza.largo_valor));
+  }, [balanza.largo_codigo, balanza.largo_valor]);
 
   function limpiarPromo() {
     setEditPromoId(0);
@@ -107,6 +118,7 @@ export function TabBalanzasPromos({
     setEditPromoProdIdTexto("");
     setPromoNombre("");
     setPromoTipo("nxm");
+    setReglasComboJson("{}");
     setLleva("2");
     setPaga("1");
     setDescPct("10");
@@ -131,10 +143,20 @@ export function TabBalanzasPromos({
       setPromoTipo("precio_fijo");
       const pf = typeof obj["precio_centavos"] === "number" ? obj["precio_centavos"] : 0;
       setPrecioFijoPesos(formatearCentavosParaInput(pf));
-    } else {
+    } else if (p.tipo === "combo") {
+      setPromoTipo("combo");
+      setReglasComboJson(p.reglas_json || "{}");
+    } else if (p.tipo === "nxm") {
       setPromoTipo("nxm");
       setLleva(String(typeof obj["lleva"] === "number" ? obj["lleva"] : 2));
       setPaga(String(typeof obj["paga"] === "number" ? obj["paga"] : 1));
+    } else {
+      setPromoTipo("combo");
+      setReglasComboJson(p.reglas_json || "{}");
+      onMensaje({
+        tipo: "info",
+        texto: `Tipo de promoción "${p.tipo}" cargado sin convertir a N×M; revisá sus reglas antes de guardar.`,
+      });
     }
   }
 
@@ -187,7 +209,7 @@ export function TabBalanzasPromos({
 
   async function manejarGuardarPromo(ev: FormEvent) {
     ev.preventDefault();
-    let payloadRegla: Record<string, number> = {};
+    let payloadRegla: Record<string, unknown> = {};
     if (promoTipo === "nxm") {
       const n = parsearEnteroNoNegativo(lleva, 99);
       const m = parsearEnteroNoNegativo(paga, 99);
@@ -206,13 +228,25 @@ export function TabBalanzasPromos({
         return;
       }
       payloadRegla = { bps };
-    } else {
+    } else if (promoTipo === "precio_fijo") {
       const cents = parsearCentavosEs(precioFijoPesos);
       if (cents === null || cents < 0) {
         onMensaje({ tipo: "err", texto: "Ingresá un precio fijo válido en pesos." });
         return;
       }
       payloadRegla = { precio_centavos: cents };
+    } else {
+      try {
+        const parsed: unknown = JSON.parse(reglasComboJson.trim() || "{}");
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          onMensaje({ tipo: "err", texto: "Las reglas del combo deben ser un objeto JSON válido." });
+          return;
+        }
+        payloadRegla = { ...(parsed as Record<string, unknown>) };
+      } catch {
+        onMensaje({ tipo: "err", texto: "Las reglas del combo no tienen un formato JSON válido." });
+        return;
+      }
     }
 
     const prodIdTrim = editPromoProdIdTexto.trim();
@@ -372,6 +406,7 @@ export function TabBalanzasPromos({
                   <option value="nxm">Lleva N, paga M</option>
                   <option value="descuento_pct">Porcentaje de descuento</option>
                   <option value="precio_fijo">Precio fijo</option>
+                  <option value="combo">Combo (regla personalizada)</option>
                 </select>
               </div>
               {promoTipo === "nxm" && (
@@ -425,6 +460,18 @@ export function TabBalanzasPromos({
                     placeholder="0,00"
                     value={precioFijoPesos}
                     onChange={(e) => setPrecioFijoPesos(e.target.value)}
+                  />
+                </div>
+              )}
+              {promoTipo === "combo" && (
+                <div className="campo">
+                  <label htmlFor="promo-combo-json">Reglas JSON del combo</label>
+                  <textarea
+                    id="promo-combo-json"
+                    rows={2}
+                    className="mono"
+                    value={reglasComboJson}
+                    onChange={(e) => setReglasComboJson(e.target.value)}
                   />
                 </div>
               )}

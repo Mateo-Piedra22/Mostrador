@@ -160,4 +160,146 @@ describe("PanelCompras (búsqueda server-side y DrawerProveedor)", () => {
       },
     });
   });
+
+  it("permite saldar deuda desde caja física, refresca el saldo y advierte si la compra tiene borrador", async () => {
+    let saldoActual = 125_000;
+    const ctrl = instalarMockTauri(
+      {
+        listar_proveedores: () => [{ ...PROVEEDOR_MOCK, saldo_centavos: saldoActual }],
+        listar_compras: () => [],
+        listar_productos_catalogo: () => ({ items: [], total: 0, offset: 0, limite: 40 }),
+        listar_movimientos_proveedor: () => [],
+        registrar_pago_proveedor: () => {
+          saldoActual = 0;
+          return 1;
+        },
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+        <PanelCompras />
+      </ProveedorSesion>,
+    );
+
+    // Marcar formulario de compra como sucio y cambiar de pestaña.
+    fireEvent.change(screen.getByLabelText(/N° comprobante/i), { target: { value: "A-0001-9" } });
+    fireEvent.click(screen.getByRole("tab", { name: /Proveedores/i }));
+    const dlgTab = await screen.findByRole("dialog", { name: /Compra en curso sin registrar/i });
+    fireEvent.click(within(dlgTab).getByRole("button", { name: /Cambiar de pestaña/i }));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Ver cta\. cte\./i }));
+    const drawer = await screen.findByRole("dialog", { name: /Cuenta corriente — Distribuidora Norte/i });
+    expect(drawer).toHaveTextContent("$1.250,00");
+
+    fireEvent.click(screen.getByRole("button", { name: /Saldar Distribuidora Norte/i }));
+    const dlgSaldar = await screen.findByRole("dialog", { name: /Saldar deuda de Distribuidora Norte/i });
+    fireEvent.click(within(dlgSaldar).getByRole("switch", { name: /Registrar egreso en caja física/i }));
+    fireEvent.click(within(dlgSaldar).getByRole("button", { name: /Confirmar pago/i }));
+
+    await waitFor(() => expect(ctrl.llamadasDe("registrar_pago_proveedor")).toHaveLength(1));
+    expect(ctrl.llamadasDe("registrar_pago_proveedor")[0]?.args).toMatchObject({
+      proveedorId: 4,
+      montoCentavos: 125_000,
+      pagadoDeCaja: true,
+    });
+    await waitFor(() => expect(drawer).toHaveTextContent("$0,00"));
+  });
+
+  it("no pisa costos ni envía actualizar_costo sin catalog.see_cost y permite actualizar precio de venta real", async () => {
+    const sesionSinCosto = {
+      ...SESION_ADMIN_MOCK,
+      permisos: SESION_ADMIN_MOCK.permisos.filter((p) => p !== "catalog.see_cost"),
+    };
+    const ctrl = instalarMockTauri(
+      {
+        listar_proveedores: () => [PROVEEDOR_MOCK],
+        listar_compras: () => [],
+        listar_productos_catalogo: () => ({
+          items: [
+            {
+              id: 77,
+              sku: "BEB-77",
+              nombre: "Jugo Naranja",
+              variante: "",
+              marca: "",
+              ubicacion: "",
+              categoria_id: null,
+              categoria_nombre: "",
+              proveedor_id: 4,
+              proveedor_nombre: "Distribuidora Norte",
+              unidad_id: 1,
+              unidad_codigo: "un",
+              alicuota_iva_id: 1,
+              alicuota_iva_bps: 2100,
+              costo_centavos: null,
+              precio_centavos: 100_000,
+              stock_milli: 5_000,
+              stock_min_milli: 0,
+              stock_obj_milli: 0,
+              controla_stock: true,
+              es_pesable: false,
+              es_combo: false,
+              favorito: false,
+              activo: true,
+              codigo_principal: "",
+            },
+          ],
+          total: 1,
+          offset: 0,
+          limite: 40,
+        }),
+        registrar_compra: (args) => ({
+          id: 50,
+          fecha: "2026-12-28",
+          proveedor_id: 4,
+          proveedor_nombre: "Distribuidora Norte",
+          nro_comprobante: "",
+          total_centavos: 80_000,
+          pagado_de_caja: false,
+          nota: "",
+          alertas_suba_costo: [],
+          ...(args?.["entrada"] ? {} : {}),
+        }),
+      },
+      { sesion: sesionSinCosto },
+    );
+
+    render(
+      <ProveedorSesion sesion={sesionSinCosto}>
+        <PanelCompras />
+      </ProveedorSesion>,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Actualizar precio de venta/i));
+    const checkCosto = screen.getByLabelText(/Actualizar costo en catálogo/i);
+    expect(checkCosto).toBeDisabled();
+    expect(checkCosto).not.toBeChecked();
+
+    const combo = screen.getByRole("combobox", { name: /^Producto$/i });
+    fireEvent.focus(combo);
+    fireEvent.click(await screen.findByRole("option", { name: /Jugo Naranja/i }));
+    fireEvent.change(screen.getByLabelText(/Costo unit\./i), { target: { value: "800" } });
+    fireEvent.change(screen.getByLabelText(/Nuevo precio de venta para este renglón/i), {
+      target: { value: "1250" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Agregar$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Registrar compra \(1\)/i }));
+
+    await waitFor(() => expect(ctrl.llamadasDe("registrar_compra")).toHaveLength(1));
+    expect(ctrl.llamadasDe("registrar_compra")[0]?.args).toMatchObject({
+      entrada: {
+        actualizar_costo: false,
+        actualizar_precio_venta: true,
+        items: [
+          {
+            producto_id: 77,
+            costo_unit_centavos: 80_000,
+            nuevo_precio_venta_centavos: 125_000,
+          },
+        ],
+      },
+    });
+  });
 });

@@ -144,7 +144,12 @@ export function TabTransferenciasQr({
               onChange={onChangeMontoPrueba}
             />
           </div>
-          <button type="button" className="btn btn-primario" onClick={onGenerarQr}>
+          <button
+            type="button"
+            className="btn btn-primario"
+            disabled={procesando}
+            onClick={onGenerarQr}
+          >
             Generar QR
           </button>
         </div>
@@ -226,6 +231,7 @@ export function TabMercadoPago({
             <button
               type="button"
               className="btn btn-peligro"
+              disabled={procesando}
               onClick={onPedirBorrarToken}
             >
               <Trash2 size={14} aria-hidden="true" />

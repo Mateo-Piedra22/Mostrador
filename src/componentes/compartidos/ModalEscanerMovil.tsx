@@ -145,6 +145,7 @@ export function ModalEscanerMovil({
   const [conteos, setConteos] = useState<ConteoMovilItem[]>([]);
   const [modoConteo, setModoConteo] = useState<ModoConteoMovil>("sumar");
   const [confirmarConteoAbierto, setConfirmarConteoAbierto] = useState(false);
+  const [confirmarDescarteAbierto, setConfirmarDescarteAbierto] = useState(false);
   const [ipSel, setIpSel] = useState("");
   const [ttlMin, setTtlMin] = useState("240");
   const [firewallCmd, setFirewallCmd] = useState("");
@@ -153,6 +154,8 @@ export function ModalEscanerMovil({
   const [motivoLocal, setMotivoLocal] = useState<DetencionEscanerInfo | null>(null);
   const [ahoraMs, setAhoraMs] = useState(() => Date.now());
   const estadoActivoRef = useRef(false);
+  const pollingEnVueloRef = useRef(false);
+  const seqCargaRef = useRef(0);
 
   // Configuración HID y lectura de prueba en vivo
   const [cfgHid, setCfgHid] = useState<ConfigEscanerHid>(CONFIG_ESCANER_HID_DEFAULT);
@@ -213,12 +216,14 @@ export function ModalEscanerMovil({
   }, []);
 
   const cargarTodo = useCallback(async () => {
+    const seq = ++seqCargaRef.current;
     const [estRes, cntRes, hidRes, fwRes] = await Promise.allSettled([
       obtenerEstadoEscanerMovil(),
       listarConteosMoviles(true),
       obtenerConfigEscanerHid(),
       obtenerComandoFirewallEscaner(),
     ]);
+    if (seqCargaRef.current !== seq) return;
     if (estRes.status === "fulfilled") {
       aplicarEstado(estRes.value);
       setIpSel((prev) => prev || estRes.value.ip_lan || estRes.value.interfaces_disponibles[0]?.ip || "");
@@ -234,24 +239,26 @@ export function ModalEscanerMovil({
     void cargarTodo();
   }, [abierto, cargarTodo]);
 
-  // Refresco liviano mientras el servidor móvil está encendido y el modal abierto.
+  // Refresco liviano sin solapar requests mientras el servidor móvil está encendido y el modal abierto.
   useEffect(() => {
     if (!abierto || !estado.activo || !enEntornoTauri()) return;
     let activo = true;
     const id = window.setInterval(() => {
-      void obtenerEstadoEscanerMovil()
-        .then((res) => {
-          if (activo) aplicarEstado(res);
+      if (pollingEnVueloRef.current) return;
+      pollingEnVueloRef.current = true;
+      void Promise.allSettled([obtenerEstadoEscanerMovil(), listarConteosMoviles(true)])
+        .then(([estRes, cntRes]) => {
+          if (!activo) return;
+          if (estRes.status === "fulfilled") aplicarEstado(estRes.value);
+          if (cntRes.status === "fulfilled") setConteos(cntRes.value);
         })
-        .catch(() => {});
-      void listarConteosMoviles(true)
-        .then((res) => {
-          if (activo) setConteos(res);
-        })
-        .catch(() => {});
+        .finally(() => {
+          pollingEnVueloRef.current = false;
+        });
     }, 3500);
     return () => {
       activo = false;
+      pollingEnVueloRef.current = false;
       window.clearInterval(id);
     };
   }, [abierto, estado.activo, aplicarEstado]);
@@ -277,24 +284,32 @@ export function ModalEscanerMovil({
     };
   }, [abierto, marcarExpirado]);
 
-  // Reloj de 1 s para la cuenta regresiva de vencimiento.
-  useEffect(() => {
-    if (!abierto || !estado.activo) return;
-    setAhoraMs(Date.now());
-    const id = window.setInterval(() => setAhoraMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [abierto, estado.activo]);
-
   const expiraMs = estado.expira_en
     ? Date.parse(estado.expira_en.replace(" ", "T"))
     : Number.NaN;
   const segundosRestantes = Number.isNaN(expiraMs)
     ? null
     : Math.max(0, Math.ceil((expiraMs - ahoraMs) / 1000));
+  const enVentanaAviso = segundosRestantes !== null && segundosRestantes <= 60;
+  const segundosVisibles = enVentanaAviso ? segundosRestantes : null;
+
+  // Solo activa el ticker de 1 Hz en los últimos 60 s visibles; antes programa un único timeout.
+  useEffect(() => {
+    if (!abierto || !estado.activo || Number.isNaN(expiraMs)) return;
+    const msRestantes = expiraMs - Date.now();
+    if (msRestantes <= 60_000) {
+      setAhoraMs(Date.now());
+      const id = window.setInterval(() => setAhoraMs(Date.now()), 1000);
+      return () => window.clearInterval(id);
+    }
+    const espera = msRestantes - 60_000;
+    const timeoutId = window.setTimeout(() => setAhoraMs(Date.now()), Math.max(100, espera));
+    return () => window.clearTimeout(timeoutId);
+  }, [abierto, estado.activo, expiraMs, enVentanaAviso]);
 
   useEffect(() => {
-    onCambioEstado?.(estado.activo, estado.activo ? segundosRestantes : null);
-  }, [estado.activo, onCambioEstado, segundosRestantes]);
+    onCambioEstado?.(estado.activo, estado.activo ? segundosVisibles : null);
+  }, [estado.activo, onCambioEstado, segundosVisibles]);
 
   // Escucha activa dentro del calibrador (ignora la pausa por `<dialog open>`).
   useEscanerHidGlobal(
@@ -318,6 +333,7 @@ export function ModalEscanerMovil({
   );
 
   async function manejarIniciarDetener() {
+    if (procesando) return;
     setProcesando(true);
     try {
       if (estado.activo) {
@@ -356,6 +372,7 @@ export function ModalEscanerMovil({
   }
 
   async function manejarExtenderSesion() {
+    if (renovando) return;
     setRenovando(true);
     try {
       const res = await extenderSesionEscanerMovil();
@@ -562,12 +579,13 @@ export function ModalEscanerMovil({
     void ejecutarAplicarConteos();
   }
 
-  async function manejarDescartarConteos() {
+  async function ejecutarDescartarConteos() {
     const ids = conteos.map((c) => c.id);
-    if (ids.length === 0) return;
+    if (ids.length === 0 || procesando) return;
     setProcesando(true);
     try {
       const n = await descartarConteoMovil(ids);
+      setConfirmarDescarteAbierto(false);
       notificar({
         id: "escaner-conteo-descartado",
         tono: "info",
@@ -587,6 +605,7 @@ export function ModalEscanerMovil({
 
   async function manejarGuardarHid(ev: FormEvent) {
     ev.preventDefault();
+    if (procesando) return;
     setProcesando(true);
     try {
       const guardado = await guardarConfigEscanerHid({
@@ -1011,7 +1030,7 @@ export function ModalEscanerMovil({
                       type="button"
                       className="btn btn-sm"
                       disabled={procesando}
-                      onClick={() => void manejarDescartarConteos()}
+                      onClick={() => setConfirmarDescarteAbierto(true)}
                     >
                       Descartar
                     </button>
@@ -1328,6 +1347,20 @@ export function ModalEscanerMovil({
           </div>
         </TabPanel>
       </div>
+
+      <DialogoConfirmacion
+        abierto={confirmarDescarteAbierto}
+        titulo="Descartar borradores de conteo"
+        descripcion={`Se descartarán ${conteos.length} ${conteos.length === 1 ? "borrador" : "borradores"} de conteo sin ajustar el stock. Esta acción no se puede deshacer.`}
+        etiquetaConfirmar="Descartar borradores"
+        etiquetaCancelar="Cancelar"
+        peligroso
+        procesando={procesando}
+        onConfirmar={() => void ejecutarDescartarConteos()}
+        onCancelar={() => {
+          if (!procesando) setConfirmarDescarteAbierto(false);
+        }}
+      />
 
       <DialogoConfirmacion
         abierto={confirmarConteoAbierto}

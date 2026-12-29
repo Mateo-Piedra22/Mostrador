@@ -145,6 +145,7 @@ export function ProveedorPerfil({
   const montadoRef = useRef(true);
   const colaWritesRef = useRef<Promise<void>>(Promise.resolve());
   const seqRef = useRef({ tema: 0, paleta: 0, prefs: 0 });
+  const seqRecargaRef = useRef(0);
   const ultimoServidorRef = useRef<PreferenciasUi>(preferenciasIniciales);
   const enVueloRef = useRef({ tema: 0, paleta: 0, prefs: 0 });
   const actualRef = useRef<{ tema: TemaPreferencia; paleta: PaletaPreferida }>({
@@ -239,23 +240,33 @@ export function ProveedorPerfil({
   }, [temaPreferido, paletaPreferida]);
 
   const recargarPerfil = useCallback(async () => {
+    const seqCarga = ++seqRecargaRef.current;
     setCargando(true);
     try {
       const [perfilRes, estadoRes] = await Promise.allSettled([
         obtenerPerfilComercio(),
         obtenerEstadoSistema(),
       ]);
-      if (!montadoRef.current) return;
+      if (!montadoRef.current || seqRecargaRef.current !== seqCarga) return;
       if (perfilRes.status === "fulfilled") {
-        setPerfil(perfilRes.value);
         // Antes del login, `obtener_perfil_publico` devuelve `publico: true` con defaults (`{}`);
         // no sobrescribir `localStorage` ni el tema/paleta anti-parpadeo hasta iniciar sesión.
         if (enEntornoTauri() && perfilRes.value.publico) {
-          const cache = leerPreferenciasUi();
-          ultimoServidorRef.current = cache;
-          setPreferenciasUi(cache);
-          aplicarEstadoUi(cache.tema, cache.paleta, false);
+          setPerfil(perfilRes.value);
+          if (
+            enVueloRef.current.tema === 0 &&
+            enVueloRef.current.paleta === 0 &&
+            enVueloRef.current.prefs === 0
+          ) {
+            const cache = leerPreferenciasUi();
+            ultimoServidorRef.current = cache;
+            setPreferenciasUi(cache);
+            aplicarEstadoUi(cache.tema, cache.paleta, false);
+          }
         } else {
+          const mantenerTema = enVueloRef.current.tema > 0;
+          const mantenerPaleta = enVueloRef.current.paleta > 0;
+          const mantenerPrefs = enVueloRef.current.prefs > 0;
           const prefsDeBase = preferenciasDesdePerfil(perfilRes.value);
           // La caché solo se usa en vista previa; con la app nativa gana siempre la base.
           const prefsFinales = enEntornoTauri()
@@ -265,9 +276,23 @@ export function ProveedorPerfil({
                 tema: leerPreferenciasUi().tema,
               });
           ultimoServidorRef.current = prefsFinales;
-          setPreferenciasUi(prefsFinales);
-          aplicarEstadoUi(prefsFinales.tema, prefsFinales.paleta, false);
-          guardarPreferenciasUiCache(prefsFinales, perfilRes.value.tema_guardado_en);
+          setPerfil((prev) => ({
+            ...perfilRes.value,
+            tema: mantenerTema ? prev.tema : perfilRes.value.tema,
+          }));
+          const temaFinal = mantenerTema ? actualRef.current.tema : prefsFinales.tema;
+          const paletaFinal = mantenerPaleta ? actualRef.current.paleta : prefsFinales.paleta;
+          setPreferenciasUi((prev) => ({
+            ...(mantenerPrefs ? prev : prefsFinales),
+            tema: temaFinal,
+            paleta: paletaFinal,
+          }));
+          if (!mantenerTema && !mantenerPaleta) {
+            aplicarEstadoUi(temaFinal, paletaFinal, false);
+          }
+          if (!mantenerTema && !mantenerPaleta && !mantenerPrefs) {
+            guardarPreferenciasUiCache(prefsFinales, perfilRes.value.tema_guardado_en);
+          }
         }
       }
       if (estadoRes.status === "fulfilled") {
@@ -277,7 +302,7 @@ export function ProveedorPerfil({
         setEnVistaPrevia(!enEntornoTauri());
       }
     } finally {
-      if (montadoRef.current) {
+      if (montadoRef.current && seqRecargaRef.current === seqCarga) {
         setCargando(false);
       }
     }

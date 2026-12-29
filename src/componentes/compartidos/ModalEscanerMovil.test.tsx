@@ -523,4 +523,56 @@ describe("ModalEscanerMovil", () => {
     fireEvent.click(screen.getByRole("button", { name: /Ocultar aviso de escáner detenido/i }));
     expect(onDescartar).toHaveBeenCalledTimes(1);
   });
+
+  it("pide confirmación antes de descartar borradores de conteo rápido", async () => {
+    const ctrl = instalarMockTauri(
+      {
+        obtener_estado_escaner_movil: () => crearEstadoServidor(false),
+        listar_conteos_moviles: () => [
+          {
+            id: 21,
+            idempotency_key: "k-21",
+            codigo: "7790895000997",
+            producto_id: 5,
+            sku: "COCA-1",
+            nombre_producto: "Coca Cola 1.5L",
+            cantidad_milli: 2000,
+            dispositivo_nombre: "Moto G",
+            estado: "pendiente",
+            creado_en: "2026-12-28 15:30",
+          },
+        ],
+        descartar_conteo_movil: () => 1,
+        obtener_config_escaner_hid: () => ({
+          prefijo: "",
+          sufijo: "",
+          terminador: "ambos",
+          tolerancia_ms: 65,
+          usar_mapa_us: true,
+          sonido_habilitado: true,
+          calibrado: false,
+        }),
+        obtener_comando_firewall_escaner: () => "",
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+        <ModalEscanerMovil abierto onCerrar={() => {}} />
+      </ProveedorSesion>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Descartar$/i }));
+    const dlg = await screen.findByRole("dialog", { name: /Descartar borradores de conteo/i });
+    fireEvent.click(within(dlg).getByRole("button", { name: /^Cancelar$/i }));
+    expect(ctrl.llamadasDe("descartar_conteo_movil")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Descartar$/i }));
+    const dlg2 = await screen.findByRole("dialog", { name: /Descartar borradores de conteo/i });
+    fireEvent.click(within(dlg2).getByRole("button", { name: /Descartar borradores/i }));
+    await waitFor(() => {
+      expect(ctrl.llamadasDe("descartar_conteo_movil")).toHaveLength(1);
+    });
+  });
 });

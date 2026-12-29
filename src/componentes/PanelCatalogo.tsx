@@ -387,7 +387,7 @@ export function PanelCatalogo() {
       void procesarCodigoCatalogo(cod, null);
     },
     {
-      activo: true,
+      activo: pestana === "productos" && !drawerAbierto,
       prefijo: cfgHid.prefijo,
       sufijo: cfgHid.sufijo,
       terminador: cfgHid.terminador,
@@ -678,10 +678,14 @@ export function PanelCatalogo() {
         thumbs={thumbs}
         onActualizarThumb={registrarThumb}
         onQuitarImagenPendiente={() => setImagenPendienteB64(null)}
-        onGuardado={async (msg) => {
+        onGuardado={async (msg, opciones) => {
           setMensaje({ tipo: "ok", texto: msg });
           emitirDatosActualizados();
-          await cargarTodo();
+          if (opciones?.mantenerFormulario) {
+            await cargarProductos();
+          } else {
+            await cargarTodo();
+          }
         }}
         onAvisoError={(msg) => setMensaje({ tipo: "err", texto: msg })}
         onCerrar={cerrarDrawer}

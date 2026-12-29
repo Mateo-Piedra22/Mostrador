@@ -24,7 +24,13 @@ import { useModalAccesible } from "./ui/useModalAccesible";
 import { listarColaArca, reintentarItemArca, type ItemColaArca } from "../lib/arca";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
-import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
+import {
+  calcularTotalLinea,
+  formatearBpsEs,
+  formatearCentavosEs,
+  formatearMilesimasEs,
+  parsearMilesimas,
+} from "../lib/dinero";
 import {
   parsearCodigoEscaner,
   reproducirBeepEscaner,
@@ -58,6 +64,13 @@ import {
 
 type TabVentas = "ventas" | "devoluciones";
 
+function prorratearBigInt(total: number, parte: number, base: number): number {
+  if (base <= 0 || total <= 0 || parte <= 0) return 0;
+  const num = BigInt(Math.trunc(total)) * BigInt(Math.trunc(parte));
+  const den = BigInt(Math.trunc(base));
+  return Number((num * 2n + den) / (den * 2n));
+}
+
 /** Historial de ventas con filtros, impresión 58/80/A4, ticket de cambio, anulación y devoluciones. */
 export function PanelVentas() {
   const { perfil, moduloActivo } = usePerfil();
@@ -80,9 +93,11 @@ export function PanelVentas() {
   const [filtroHasta, setFiltroHasta] = useState("");
   const [filtroMedio, setFiltroMedio] = useState("");
   const [seleccion, setSeleccion] = useState<Record<number, boolean>>({});
+  const [cantidadesDev, setCantidadesDev] = useState<Record<number, string>>({});
   const [medioDev, setMedioDev] = useState("efectivo");
   const [reponeStock, setReponeStock] = useState(true);
   const [motivoDev, setMotivoDev] = useState("");
+  const [confirmarDevAbierto, setConfirmarDevAbierto] = useState(false);
   const [ventaAAnular, setVentaAAnular] = useState<VentaDetalle | null>(null);
   const [anulando, setAnulando] = useState(false);
   const [devolviendo, setDevolviendo] = useState(false);
@@ -91,8 +106,13 @@ export function PanelVentas() {
   const [colaArca, setColaArca] = useState<ItemColaArca[]>([]);
   const [qrVenta, setQrVenta] = useState<{ payload: string; geo: GeometriaQr } | null>(null);
   const qrDlgRef = useRef<HTMLDialogElement>(null);
+  const mediosRef = useRef<MedioPago[]>([]);
   const [anchoComp, setAnchoComp] = useState<AnchoComprobante>(perfil.ancho_ticket);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err"; texto: string } | null>(null);
+
+  useEffect(() => {
+    mediosRef.current = medios;
+  }, [medios]);
 
   useEffect(() => {
     const dlg = qrDlgRef.current;
@@ -196,7 +216,16 @@ export function PanelVentas() {
       const det = await obtenerVentaDetalle(id);
       setDetalle(det);
       setSeleccion({});
+      setCantidadesDev({});
+      setConfirmarDevAbierto(false);
       setMotivoDev("");
+      const mpsActivos = mediosRef.current;
+      const origCodigo = det.pagos[0]?.medio_pago_codigo;
+      if (origCodigo && (mpsActivos.length === 0 || mpsActivos.some((m) => m.codigo === origCodigo))) {
+        setMedioDev(origCodigo);
+      } else if (mpsActivos[0]) {
+        setMedioDev(mpsActivos[0].codigo);
+      }
     } catch (err) {
       setAviso({
         tipo: "err",
@@ -288,15 +317,76 @@ export function PanelVentas() {
     }
   }
 
+  const evaluacionDevolucion = useMemo(() => {
+    if (!detalle) {
+      return {
+        items: [] as Array<{ venta_item_id: number; cantidad_milli: number }>,
+        error: null as string | null,
+        reembolsoCentavos: 0,
+      };
+    }
+    const items: Array<{ venta_item_id: number; cantidad_milli: number }> = [];
+    const devueltoAhora = new Map<number, number>();
+    let brutoTotal = 0;
+
+    for (const it of detalle.items) {
+      if (!seleccion[it.id]) continue;
+      const disp = Math.max(0, it.cantidad_milli - it.devuelto_milli);
+      if (disp <= 0) continue;
+      const crudo = cantidadesDev[it.id] ?? formatearMilesimasEs(disp);
+      const parsed = parsearMilesimas(crudo, false);
+      if (parsed === null || parsed > disp) {
+        return {
+          items: [],
+          error: `Ingresá una cantidad válida para devolver de "${it.nombre}" (máximo ${formatearMilesimasEs(disp)} ${it.unidad}).`,
+          reembolsoCentavos: 0,
+        };
+      }
+      items.push({ venta_item_id: it.id, cantidad_milli: parsed });
+      devueltoAhora.set(it.id, parsed);
+      brutoTotal += calcularTotalLinea(it.precio_unit_centavos, parsed);
+    }
+
+    if (items.length === 0) {
+      return { items: [], error: null, reembolsoCentavos: 0 };
+    }
+
+    const saldoDisponible = Math.max(0, detalle.total_centavos - detalle.ya_devuelto_centavos);
+    const completaTodo = detalle.items.every(
+      (it) => it.devuelto_milli + (devueltoAhora.get(it.id) ?? 0) >= it.cantidad_milli,
+    );
+    const reembolsoCentavos = completaTodo
+      ? saldoDisponible
+      : Math.min(
+          saldoDisponible,
+          prorratearBigInt(detalle.total_centavos, brutoTotal, detalle.subtotal_centavos),
+        );
+    return { items, error: null, reembolsoCentavos };
+  }, [detalle, seleccion, cantidadesDev]);
+
+  function solicitarDevolucion() {
+    if (!detalle || devolviendo) return;
+    if (evaluacionDevolucion.error) {
+      setAviso({ tipo: "err", texto: evaluacionDevolucion.error });
+      return;
+    }
+    if (evaluacionDevolucion.items.length === 0) {
+      setAviso({ tipo: "err", texto: "Seleccioná al menos un producto para devolver." });
+      return;
+    }
+    setAviso(null);
+    setConfirmarDevAbierto(true);
+  }
+
   async function manejarDevolucion() {
     if (!detalle || devolviendo) return;
-    const items = detalle.items
-      .filter((it) => seleccion[it.id] && it.cantidad_milli > it.devuelto_milli)
-      .map((it) => ({
-        venta_item_id: it.id,
-        cantidad_milli: it.cantidad_milli - it.devuelto_milli,
-      }));
-    if (items.length === 0) {
+    if (evaluacionDevolucion.error) {
+      setConfirmarDevAbierto(false);
+      setAviso({ tipo: "err", texto: evaluacionDevolucion.error });
+      return;
+    }
+    if (evaluacionDevolucion.items.length === 0) {
+      setConfirmarDevAbierto(false);
       setAviso({ tipo: "err", texto: "Seleccioná al menos un producto para devolver." });
       return;
     }
@@ -304,11 +394,12 @@ export function PanelVentas() {
     try {
       const dev = await registrarDevolucion({
         venta_id: detalle.id,
-        items,
+        items: evaluacionDevolucion.items,
         medio_pago_codigo: medioDev,
         repone_stock: reponeStock,
         motivo: motivoDev,
       });
+      setConfirmarDevAbierto(false);
       emitirDatosActualizados();
       await abrirDetalle(detalle.id);
       await cargar();
@@ -317,6 +408,7 @@ export function PanelVentas() {
         texto: `Devolución #${dev.id} registrada por ${formatearCentavosEs(dev.reembolso_centavos)}.`,
       });
     } catch (err) {
+      setConfirmarDevAbierto(false);
       setAviso({
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo registrar la devolución."),
@@ -660,7 +752,7 @@ export function PanelVentas() {
                         >
                           Fiscal: {itemFiscal.estado}
                         </BadgeEstado>
-                        {itemFiscal.estado !== "emitido" && (
+                        {!detalle.anulada && itemFiscal.estado !== "emitido" && (
                           <button
                             type="button"
                             className="btn btn-sm"
@@ -779,9 +871,16 @@ export function PanelVentas() {
                         type="checkbox"
                         disabled={disp <= 0 || detalle.anulada || !puedeDevolver}
                         checked={Boolean(seleccion[it.id])}
-                        onChange={(e) =>
-                          setSeleccion((prev) => ({ ...prev, [it.id]: e.target.checked }))
-                        }
+                        onChange={(e) => {
+                          const marcado = e.target.checked;
+                          setSeleccion((prev) => ({ ...prev, [it.id]: marcado }));
+                          if (marcado) {
+                            setCantidadesDev((prev) => ({
+                              ...prev,
+                              [it.id]: prev[it.id] ?? formatearMilesimasEs(disp),
+                            }));
+                          }
+                        }}
                         aria-label={`Seleccionar ${it.nombre} para devolución`}
                       />
                     );
@@ -804,6 +903,41 @@ export function PanelVentas() {
                   tipo: "numero",
                   render: (it) => formatearMilesimasEs(it.devuelto_milli),
                 },
+                ...(!detalle.anulada && puedeDevolver
+                  ? [
+                      {
+                        clave: "cant_dev",
+                        titulo: "Cant. a devolver",
+                        tipo: "numero" as const,
+                        ancho: "118px",
+                        render: (it: (typeof detalle.items)[number]) => {
+                          const disp = Math.max(0, it.cantidad_milli - it.devuelto_milli);
+                          const marcado = Boolean(seleccion[it.id]) && disp > 0;
+                          return (
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              className="mono"
+                              disabled={!marcado}
+                              aria-label={`Cantidad a devolver de ${it.nombre}`}
+                              value={
+                                marcado
+                                  ? (cantidadesDev[it.id] ?? formatearMilesimasEs(disp))
+                                  : ""
+                              }
+                              placeholder={disp > 0 ? formatearMilesimasEs(disp) : "0"}
+                              onChange={(e) =>
+                                setCantidadesDev((prev) => ({
+                                  ...prev,
+                                  [it.id]: e.target.value,
+                                }))
+                              }
+                            />
+                          );
+                        },
+                      },
+                    ]
+                  : []),
                 {
                   clave: "precio",
                   titulo: "Precio unit.",
@@ -865,6 +999,17 @@ export function PanelVentas() {
                     <span>Reponer stock</span>
                   </label>
                 </div>
+                <div className="resumen-totales-fila">
+                  <span className="texto-suave">Reembolso estimado (exacto)</span>
+                  <strong className="mono">
+                    {evaluacionDevolucion.error
+                      ? "Revisar cantidad"
+                      : formatearCentavosEs(evaluacionDevolucion.reembolsoCentavos)}
+                  </strong>
+                </div>
+                {evaluacionDevolucion.error && (
+                  <AvisoEnLinea tono="err">{evaluacionDevolucion.error}</AvisoEnLinea>
+                )}
               </div>
             )}
 
@@ -877,7 +1022,7 @@ export function PanelVentas() {
                   type="button"
                   className="btn btn-primario"
                   disabled={devolviendo}
-                  onClick={() => void manejarDevolucion()}
+                  onClick={solicitarDevolucion}
                 >
                   <RotateCcw size={14} aria-hidden="true" />
                   <span>{devolviendo ? "Registrando…" : "Registrar devolución"}</span>
@@ -939,6 +1084,20 @@ export function PanelVentas() {
           </>
         )}
       </dialog>
+
+      <DialogoConfirmacion
+        abierto={confirmarDevAbierto}
+        peligroso={false}
+        titulo={detalle ? `Confirmar devolución de venta #${detalle.id}` : "Confirmar devolución"}
+        descripcion={`Se devolverán ${evaluacionDevolucion.items.length} ítem(s) por un reembolso estimado de ${formatearCentavosEs(evaluacionDevolucion.reembolsoCentavos)} mediante ${
+          medios.find((m) => m.codigo === medioDev)?.nombre ?? medioDev
+        }${reponeStock ? ", reponiendo stock" : ", sin reponer stock"}.`}
+        etiquetaConfirmar="Confirmar devolución"
+        etiquetaCancelar="Cancelar"
+        procesando={devolviendo}
+        onConfirmar={() => void manejarDevolucion()}
+        onCancelar={() => setConfirmarDevAbierto(false)}
+      />
 
       <DialogoConfirmacion
         abierto={ventaAAnular !== null}

@@ -49,6 +49,7 @@ function SondaPerfil() {
     cambiarTema,
     cambiarPaleta,
     guardarPreferenciasUi,
+    recargarPerfil,
   } = usePerfil();
 
   return (
@@ -81,6 +82,9 @@ function SondaPerfil() {
         onClick={() => void guardarPreferenciasUi({ densidad: "compacta" })}
       >
         Usar densidad compacta
+      </button>
+      <button type="button" onClick={() => void recargarPerfil()}>
+        Recargar perfil
       </button>
     </div>
   );
@@ -539,5 +543,54 @@ describe("ContextoPerfil (8 flags multirubro, tema persistido y vista previa hon
     expect(document.documentElement.dataset.theme).toBe("papel");
     expect(document.documentElement.dataset.paleta).toBe("lino");
     expect(control.llamadasDe("guardar_preferencias_ui")).toHaveLength(2);
+  });
+
+  it("ignora respuestas obsoletas de recargarPerfil gracias al guard de secuencia", async () => {
+    const pendientes: Array<(v: unknown) => void> = [];
+    instalarMockTauri(
+      {
+        obtener_perfil_comercio: () =>
+          new Promise((resolve) => {
+            pendientes.push(resolve);
+          }),
+        obtener_estado_sistema: () => ({
+          version_app: "0.7.0",
+          version_esquema: 16,
+          ruta_bd: null,
+          modo_journal: "wal",
+          integridad_ok: true,
+          en_vista_previa: false,
+          modulos: {
+            rubro_activo: "general",
+            mod_variantes: false,
+            mod_balanzas_ean13: false,
+            mod_lotes_vencimientos: false,
+            mod_series_garantia: false,
+            mod_listas_precios: false,
+            mod_combos_promos: false,
+            mod_cuentas_corrientes: true,
+            mod_arca_fiscal: false,
+          },
+        }),
+      },
+      { sesion: SESION_CAJERO_MOCK },
+    );
+
+    render(
+      <ProveedorPerfil>
+        <SondaPerfil />
+      </ProveedorPerfil>,
+    );
+
+    await waitFor(() => expect(pendientes).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: /Recargar perfil/i }));
+    await waitFor(() => expect(pendientes).toHaveLength(2));
+
+    // Responde primero la llamada nueva y después la vieja: la nueva debe prevalecer.
+    pendientes[1]?.({ ...PERFIL_PREVIEW_DEFAULT, nombre_comercio: "Perfil Nuevo" });
+    await waitFor(() => expect(screen.getByTestId("nombre")).toHaveTextContent("Perfil Nuevo"));
+
+    pendientes[0]?.({ ...PERFIL_PREVIEW_DEFAULT, nombre_comercio: "Perfil Viejo" });
+    await waitFor(() => expect(screen.getByTestId("nombre")).toHaveTextContent("Perfil Nuevo"));
   });
 });

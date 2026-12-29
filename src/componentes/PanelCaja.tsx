@@ -8,6 +8,7 @@ import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { KpiStrip, type KpiItem } from "./ui/KpiStrip";
 import { PageHeader } from "./ui/PageHeader";
 import { SeccionCard } from "./ui/SeccionCard";
+import { SegmentedControl } from "./ui/SegmentedControl";
 import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
 import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "./ui/Tabs";
@@ -47,6 +48,7 @@ export function PanelCaja() {
   const [denominaciones, setDenominaciones] = useState<DenominacionEfectivo[]>([]);
   const [conteos, setConteos] = useState<Record<number, number>>({});
   const [conteosBorrador, setConteosBorrador] = useState<Record<number, string>>({});
+  const [modoArqueo, setModoArqueo] = useState<"billetes" | "manual">("billetes");
   const [confirmarCierre, setConfirmarCierre] = useState(false);
   const [fondoTexto, setFondoTexto] = useState("50000");
   const [movTipo, setMovTipo] = useState<"ingreso" | "egreso" | "retiro">("egreso");
@@ -91,6 +93,24 @@ export function PanelCaja() {
       ),
     [denominaciones, conteos],
   );
+
+  const contadoManualCentavos = useMemo(() => {
+    const limpio = contadoManual.trim();
+    if (!limpio) return null;
+    return parsearCentavosEs(limpio);
+  }, [contadoManual]);
+
+  const totalContadoArqueo =
+    modoArqueo === "billetes"
+      ? totalBilletes
+      : contadoManual.trim() === ""
+        ? 0
+        : contadoManualCentavos;
+
+  const diferenciaVivo =
+    turno !== null && turno.esperado_centavos !== null && totalContadoArqueo !== null
+      ? totalContadoArqueo - turno.esperado_centavos
+      : null;
 
   async function manejarAbrir(ev: FormEvent) {
     ev.preventDefault();
@@ -188,37 +208,60 @@ export function PanelCaja() {
     );
   }
 
+  function cambiarModoArqueo(siguiente: "billetes" | "manual") {
+    if (siguiente === modoArqueo) return;
+    setModoArqueo(siguiente);
+    if (siguiente === "manual") {
+      setConteos({});
+      setConteosBorrador({});
+    } else {
+      setContadoManual("");
+    }
+  }
+
   function solicitarCierreTurno() {
+    if (modoArqueo === "manual") {
+      if (!contadoManual.trim()) {
+        setAviso({ tipo: "err", texto: "Ingresá el importe contado manual para cerrar el turno." });
+        return;
+      }
+      if (contadoManualCentavos === null) {
+        setAviso({ tipo: "err", texto: "El importe contado manual no es válido." });
+        return;
+      }
+      setConfirmarCierre(true);
+      return;
+    }
     const consolidados = resolverConteosActuales();
     setConteos(consolidados);
     setConteosBorrador({});
-    const det = denominaciones
-      .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: consolidados[d.valor_centavos] ?? 0 }))
-      .filter((x) => x.cantidad > 0);
-    const manualC = contadoManual.trim() ? parsearCentavosEs(contadoManual) : null;
-    if (det.length === 0 && contadoManual.trim() && manualC === null) {
-      setAviso({ tipo: "err", texto: "El importe contado manual no es válido." });
-      return;
-    }
     setConfirmarCierre(true);
   }
 
   async function manejarCerrar() {
     if (procesando) return;
-    const consolidados = resolverConteosActuales();
-    const det = denominaciones
-      .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: consolidados[d.valor_centavos] ?? 0 }))
-      .filter((x) => x.cantidad > 0);
-    const manualC = contadoManual.trim() ? parsearCentavosEs(contadoManual) : null;
-    if (det.length === 0 && contadoManual.trim() && manualC === null) {
-      setAviso({ tipo: "err", texto: "El importe contado manual no es válido." });
-      setConfirmarCierre(false);
-      return;
+    let contadoDirecto: number | null = null;
+    let det: Array<{ valor_centavos: number; cantidad: number }> = [];
+    if (modoArqueo === "manual") {
+      if (!contadoManual.trim() || contadoManualCentavos === null) {
+        setAviso({ tipo: "err", texto: "El importe contado manual no es válido." });
+        setConfirmarCierre(false);
+        return;
+      }
+      contadoDirecto = contadoManualCentavos;
+    } else {
+      const consolidados = resolverConteosActuales();
+      det = denominaciones
+        .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: consolidados[d.valor_centavos] ?? 0 }))
+        .filter((x) => x.cantidad > 0);
+      if (det.length === 0) {
+        contadoDirecto = 0;
+      }
     }
     setProcesando(true);
     try {
       const res = await cerrarTurno({
-        contado_centavos: det.length === 0 ? (manualC ?? totalBilletes) : null,
+        contado_centavos: contadoDirecto,
         denominaciones: det,
         nota_cierre: notaCierre,
       });
@@ -226,6 +269,7 @@ export function PanelCaja() {
       setConteos({});
       setConteosBorrador({});
       setContadoManual("");
+      setModoArqueo("billetes");
       setNotaCierre("");
       setReporteZ(turnoAReporteZ(res, perfil));
       emitirDatosActualizados();
@@ -464,66 +508,123 @@ export function PanelCaja() {
 
               <div className="col-span-5 sticky-aside">
                 <SeccionCard
-                  titulo="Arqueo por billetes ARS"
+                  titulo="Arqueo de caja"
                   acciones={
                     <BadgeEstado tono="info">
-                      <span className="mono">{formatearCentavosEs(totalBilletes)}</span>
+                      <span className="mono">
+                        {totalContadoArqueo === null
+                          ? "Inválido"
+                          : formatearCentavosEs(totalContadoArqueo)}
+                      </span>
                     </BadgeEstado>
                   }
                 >
-                  <div className="arqueo-grid-2 arqueo-scroll">
-                    {denominaciones.map((d) => (
-                      <label key={d.valor_centavos} className="campo">
-                        <span>{d.etiqueta}</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          className="mono"
-                          value={
-                            conteosBorrador[d.valor_centavos] ??
-                            String(conteos[d.valor_centavos] ?? 0)
-                          }
-                          onChange={(e) => {
-                            const valor = e.target.value;
-                            setConteosBorrador((prev) => ({ ...prev, [d.valor_centavos]: valor }));
-                            const parsed = parsearEnteroNoNegativo(valor.trim() || "0", 100_000);
-                            if (parsed !== null) {
-                              setConteos((prev) => ({ ...prev, [d.valor_centavos]: parsed }));
-                            }
-                          }}
-                          onBlur={() => confirmarConteoBillete(d.valor_centavos)}
-                        />
-                      </label>
-                    ))}
-                  </div>
-                  <div className="form-grid-2">
+                  <SegmentedControl
+                    ariaLabel="Modo de arqueo de caja"
+                    valor={modoArqueo}
+                    onChange={cambiarModoArqueo}
+                    opciones={[
+                      { valor: "billetes", etiqueta: "Por billetes" },
+                      { valor: "manual", etiqueta: "Importe manual" },
+                    ]}
+                  />
+                  {modoArqueo === "billetes" ? (
+                    <div className="arqueo-grid-2 arqueo-scroll">
+                      {denominaciones.map((d) => {
+                        const cantActual = conteos[d.valor_centavos] ?? 0;
+                        const subtotalBillete = d.valor_centavos * cantActual;
+                        return (
+                          <label key={d.valor_centavos} className="campo">
+                            <span className="drawer-acciones-split">
+                              <span>{d.etiqueta}</span>
+                              <small className="texto-suave mono">
+                                {formatearCentavosEs(subtotalBillete)}
+                              </small>
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              className="mono"
+                              aria-label={`Cantidad de billetes ${d.etiqueta}`}
+                              value={
+                                conteosBorrador[d.valor_centavos] ?? String(cantActual)
+                              }
+                              onChange={(e) => {
+                                const valor = e.target.value;
+                                setConteosBorrador((prev) => ({
+                                  ...prev,
+                                  [d.valor_centavos]: valor,
+                                }));
+                                const parsed = parsearEnteroNoNegativo(valor.trim() || "0", 100_000);
+                                if (parsed !== null) {
+                                  setConteos((prev) => ({ ...prev, [d.valor_centavos]: parsed }));
+                                }
+                              }}
+                              onBlur={() => confirmarConteoBillete(d.valor_centavos)}
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : (
                     <div className="campo">
-                      <label htmlFor="caja-manual">Contado manual (opcional)</label>
+                      <label htmlFor="caja-manual">Contado manual ($)</label>
                       <input
                         id="caja-manual"
                         type="text"
                         inputMode="decimal"
                         className="mono"
-                        placeholder="Si no contás billetes"
+                        placeholder="0,00"
                         value={contadoManual}
                         onChange={(e) => setContadoManual(e.target.value)}
                       />
+                      <small className="texto-suave">
+                        Al usar importe manual no se mezclan cantidades por billete.
+                      </small>
                     </div>
-                    <div className="campo">
-                      <label htmlFor="caja-nota">Nota de cierre</label>
-                      <input
-                        id="caja-nota"
-                        type="text"
-                        placeholder="Observaciones del arqueo"
-                        value={notaCierre}
-                        onChange={(e) => setNotaCierre(e.target.value)}
-                      />
-                    </div>
+                  )}
+                  <div className="campo">
+                    <label htmlFor="caja-nota">Nota de cierre</label>
+                    <input
+                      id="caja-nota"
+                      type="text"
+                      placeholder="Observaciones del arqueo"
+                      value={notaCierre}
+                      onChange={(e) => setNotaCierre(e.target.value)}
+                    />
                   </div>
                   <div className="arqueo-total-sticky">
                     <div className="resumen-totales-fila">
-                      <span className="texto-suave">Total contado</span>
-                      <strong className="mono">{formatearCentavosEs(totalBilletes)}</strong>
+                      <span className="texto-suave">
+                        Total contado ({modoArqueo === "billetes" ? "billetes" : "manual"})
+                      </span>
+                      <strong className="mono">
+                        {totalContadoArqueo === null
+                          ? "—"
+                          : formatearCentavosEs(totalContadoArqueo)}
+                      </strong>
+                    </div>
+                    <div className="resumen-totales-fila">
+                      <span className="texto-suave">Diferencia en vivo</span>
+                      {turno.esperado_centavos === null ? (
+                        <span className="texto-suave">Oculto (arqueo ciego)</span>
+                      ) : diferenciaVivo === null ? (
+                        <span className="texto-suave">—</span>
+                      ) : (
+                        <strong
+                          className={`mono ${
+                            diferenciaVivo < 0
+                              ? "texto-peligro"
+                              : diferenciaVivo > 0
+                                ? "texto-aviso"
+                                : "texto-ok"
+                          }`}
+                        >
+                          {diferenciaVivo === 0
+                            ? "Exacto ($0,00)"
+                            : `${diferenciaVivo < 0 ? "Faltante" : "Sobrante"} ${formatearCentavosEs(diferenciaVivo)}`}
+                        </strong>
+                      )}
                     </div>
                     <div className="drawer-acciones-split">
                       <button
@@ -670,12 +771,13 @@ export function PanelCaja() {
 
       <DialogoConfirmacion
         abierto={confirmarCierre}
+        peligroso={false}
         titulo={turno ? `Cerrar turno #${turno.id} y emitir Reporte Z` : "Cerrar turno"}
-        descripcion={`Se cerrará la caja declarando ${formatearCentavosEs(
-          denominaciones.some((d) => (conteos[d.valor_centavos] ?? 0) > 0)
-            ? totalBilletes
-            : (contadoManual.trim() ? (parsearCentavosEs(contadoManual) ?? totalBilletes) : totalBilletes),
-        )} y se generará el Reporte Z definitivo.`}
+        descripcion={`Se cerrará la caja declarando ${formatearCentavosEs(totalContadoArqueo ?? 0)}${
+          diferenciaVivo !== null
+            ? ` (diferencia: ${diferenciaVivo === 0 ? "exacto" : formatearCentavosEs(diferenciaVivo)})`
+            : ""
+        } usando ${modoArqueo === "billetes" ? "conteo por billetes" : "importe manual"} y se generará el Reporte Z definitivo.`}
         etiquetaConfirmar="Confirmar cierre"
         procesando={procesando}
         onConfirmar={() => void manejarCerrar()}

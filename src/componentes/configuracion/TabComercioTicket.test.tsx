@@ -115,4 +115,40 @@ describe("TabComercioTicket", () => {
     fireEvent.click(screen.getByRole("button", { name: "Guardar configuración" }));
     expect(onGuardar).toHaveBeenCalledTimes(1);
   });
+
+  it("usa valores exactos de condicion_iva compatibles con el backend y no muta form.tema", () => {
+    const onCambiarTema = vi.fn<(t: TemaPreferencia) => void>();
+    const setFormSpy = vi.fn();
+    render(
+      <TabComercioTicket
+        form={PERFIL_BASE}
+        setForm={setFormSpy}
+        alertaSubaTexto="10"
+        onChangeAlertaSuba={() => {}}
+        previewAncho="80mm"
+        onChangePreviewAncho={() => {}}
+        skuPreview="ART-0042"
+        puedeConfig
+        procesando={false}
+        tema="papel"
+        paleta="ninguna"
+        densidad="comoda"
+        toastPosicion="bottom-right"
+        onCambiarTema={onCambiarTema}
+        onCambiarPaleta={() => {}}
+        onCambiarDensidad={() => {}}
+        onCambiarToastPosicion={() => {}}
+        onGuardar={(ev) => ev.preventDefault()}
+      />,
+    );
+
+    const selIva = screen.getByLabelText("Condición frente al IVA") as HTMLSelectElement;
+    const valores = Array.from(selIva.options).map((o) => o.value);
+    expect(valores).toEqual(["monotributo", "responsable_inscripto", "exento"]);
+    expect(selIva.value).toBe("monotributo");
+
+    fireEvent.change(screen.getByLabelText("Tema visual"), { target: { value: "obsidiana" } });
+    expect(onCambiarTema).toHaveBeenCalledWith("obsidiana");
+    expect(setFormSpy).not.toHaveBeenCalled();
+  });
 });

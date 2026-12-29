@@ -12,6 +12,7 @@ export function TabRoles({
   rDesc,
   rPermisos,
   guardando = false,
+  hayCambiosSinGuardar = false,
   onSeleccionarRol,
   onNuevoRol,
   onChangeCodigo,
@@ -29,6 +30,7 @@ export function TabRoles({
   rDesc: string;
   rPermisos: string[];
   guardando?: boolean | undefined;
+  hayCambiosSinGuardar?: boolean | undefined;
   onSeleccionarRol: (rol: RolDetalle) => void;
   onNuevoRol: () => void;
   onChangeCodigo: (v: string) => void;
@@ -59,6 +61,7 @@ export function TabRoles({
             type="button"
             className={`config-rail-item ${rolSelId === r.id ? "activo" : ""}`}
             aria-pressed={rolSelId === r.id}
+            disabled={guardando}
             onClick={() => onSeleccionarRol(r)}
           >
             <Shield size={14} aria-hidden="true" />
@@ -67,7 +70,7 @@ export function TabRoles({
             </span>
           </button>
         ))}
-        <button type="button" className="btn btn-sm" onClick={onNuevoRol}>
+        <button type="button" className="btn btn-sm" disabled={guardando} onClick={onNuevoRol}>
           <Plus size={14} aria-hidden="true" />
           <span>Nuevo rol</span>
         </button>
@@ -86,6 +89,7 @@ export function TabRoles({
               <button
                 type="button"
                 className="btn btn-peligro btn-sm"
+                disabled={guardando}
                 onClick={() => onPedirEliminar(rolActual)}
               >
                 <Trash2 size={14} aria-hidden="true" />
@@ -104,7 +108,7 @@ export function TabRoles({
                   className="mono"
                   spellCheck={false}
                   value={rCodigo}
-                  disabled={Boolean(rolActual?.sistema)}
+                  disabled={guardando || Boolean(rolActual?.sistema)}
                   onChange={(e) => onChangeCodigo(e.target.value)}
                   placeholder="encargado_turno"
                   required
@@ -115,6 +119,7 @@ export function TabRoles({
                 <input
                   id="r-nombre"
                   type="text"
+                  disabled={guardando}
                   value={rNombre}
                   onChange={(e) => onChangeNombre(e.target.value)}
                   placeholder="Encargado de turno"
@@ -128,6 +133,7 @@ export function TabRoles({
               <input
                 id="r-desc"
                 type="text"
+                disabled={guardando}
                 value={rDesc}
                 onChange={(e) => onChangeDesc(e.target.value)}
                 placeholder="Alcance operativo del rol"
@@ -142,6 +148,7 @@ export function TabRoles({
                     <label key={p.codigo} className="check-inline">
                       <input
                         type="checkbox"
+                        disabled={guardando}
                         checked={rPermisos.includes(p.codigo)}
                         onChange={() => onAlternarPermiso(p.codigo)}
                       />
@@ -163,6 +170,9 @@ export function TabRoles({
                     ? "Guardar permisos del rol"
                     : "Crear rol"}
               </button>
+              {hayCambiosSinGuardar && !guardando && (
+                <span className="texto-suave">Tenés cambios sin guardar en este rol.</span>
+              )}
             </div>
           </form>
         </SeccionCard>

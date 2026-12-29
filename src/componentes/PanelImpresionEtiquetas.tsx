@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Barcode, Plus, Printer, Trash2 } from "lucide-react";
 import { FormularioImpresora } from "./compartidos/FormularioImpresora";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
@@ -28,6 +28,11 @@ import {
 
 type TabEtiquetas = "etiquetas" | "impresora";
 
+/** Tamaño de página alineado al contrato de `listar_productos_catalogo` (tope backend: 500). */
+const LIMITE_PAGINA_ETIQUETAS = 50;
+const MAX_CATALOGO_ETIQUETAS = 500;
+const MAX_COPIAS_ETIQUETA = 40;
+
 interface EtiquetaEnLote {
   id: string;
   titulo: string;
@@ -47,8 +52,11 @@ export function PanelImpresionEtiquetas() {
 
   const [tab, setTab] = useState<TabEtiquetas>("etiquetas");
   const [catalogo, setCatalogo] = useState<ProductoCatalogo[]>([]);
+  const [totalCatalogo, setTotalCatalogo] = useState(0);
+  const [cargandoMas, setCargandoMas] = useState(false);
   const [busquedaProd, setBusquedaProd] = useState("");
   const [lote, setLote] = useState<EtiquetaEnLote[]>([]);
+  const seqBusquedaRef = useRef(0);
 
   // Alta manual opcional
   const [formato, setFormato] = useState<"ean13" | "code128">("ean13");
@@ -62,14 +70,26 @@ export function PanelImpresionEtiquetas() {
 
   useEffect(() => {
     let activo = true;
+    const seq = ++seqBusquedaRef.current;
     const timer = window.setTimeout(() => {
-      void listarProductosCatalogo(busquedaProd, null, true, false, 12, 0)
+      void listarProductosCatalogo(
+        busquedaProd,
+        null,
+        true,
+        false,
+        LIMITE_PAGINA_ETIQUETAS,
+        0,
+      )
         .then((pag) => {
-          if (activo) setCatalogo(pag.items);
+          if (activo && seqBusquedaRef.current === seq) {
+            setCatalogo(pag.items);
+            setTotalCatalogo(pag.total);
+          }
         })
         .catch((err) => {
-          if (activo) {
+          if (activo && seqBusquedaRef.current === seq) {
             setCatalogo([]);
+            setTotalCatalogo(0);
             setMensaje({
               tipo: "err",
               texto: extraerMensajeError(err, "No se pudo buscar productos para etiquetar."),
@@ -82,6 +102,37 @@ export function PanelImpresionEtiquetas() {
       window.clearTimeout(timer);
     };
   }, [busquedaProd]);
+
+  async function manejarCargarMas() {
+    if (cargandoMas || catalogo.length >= totalCatalogo) return;
+    const seq = seqBusquedaRef.current;
+    setCargandoMas(true);
+    try {
+      const pag = await listarProductosCatalogo(
+        busquedaProd,
+        null,
+        true,
+        false,
+        LIMITE_PAGINA_ETIQUETAS,
+        catalogo.length,
+      );
+      if (seqBusquedaRef.current !== seq) return;
+      setCatalogo((prev) => {
+        const ids = new Set(prev.map((p) => p.id));
+        return [...prev, ...pag.items.filter((p) => !ids.has(p.id))];
+      });
+      setTotalCatalogo(pag.total);
+    } catch (err) {
+      if (seqBusquedaRef.current === seq) {
+        setMensaje({
+          tipo: "err",
+          texto: extraerMensajeError(err, "No se pudieron cargar más productos."),
+        });
+      }
+    } finally {
+      setCargandoMas(false);
+    }
+  }
 
   async function manejarEscaneoEtiqueta(raw: string) {
     if (!enEntornoTauri()) return;
@@ -100,7 +151,7 @@ export function PanelImpresionEtiquetas() {
         const idx = prev.findIndex((it) => it.codigo === codGeo);
         if (idx >= 0) {
           return prev.map((it, i) =>
-            i === idx ? { ...it, copias: Math.min(40, it.copias + 1) } : it,
+            i === idx ? { ...it, copias: Math.min(MAX_COPIAS_ETIQUETA, it.copias + 1) } : it,
           );
         }
         return [
@@ -174,9 +225,12 @@ export function PanelImpresionEtiquetas() {
   async function manejarAgregarManual(ev: FormEvent) {
     ev.preventDefault();
     setMensaje(null);
-    const copiasParsed = parsearEnteroNoNegativo(copiasEtiqTexto, 40);
+    const copiasParsed = parsearEnteroNoNegativo(copiasEtiqTexto, MAX_COPIAS_ETIQUETA);
     if (copiasParsed === null || copiasParsed < 1) {
-      setMensaje({ tipo: "err", texto: "Ingresá una cantidad de copias entre 1 y 40." });
+      setMensaje({
+        tipo: "err",
+        texto: `Ingresá una cantidad de copias entre 1 y ${MAX_COPIAS_ETIQUETA}.`,
+      });
       return;
     }
     try {
@@ -208,7 +262,7 @@ export function PanelImpresionEtiquetas() {
   function confirmarCopiasFila(itemId: string) {
     const crudo = copiasBorrador[itemId];
     if (crudo === undefined) return;
-    const parsed = parsearEnteroNoNegativo(crudo, 40);
+    const parsed = parsearEnteroNoNegativo(crudo, MAX_COPIAS_ETIQUETA);
     const copiasValidas = parsed !== null && parsed >= 1 ? parsed : 1;
     setLote((prev) =>
       prev.map((x) => (x.id === itemId ? { ...x, copias: copiasValidas } : x)),
@@ -313,6 +367,28 @@ export function PanelImpresionEtiquetas() {
                   },
                 ]}
               />
+              {totalCatalogo > 0 && (
+                <div className="acciones-fila justify-between">
+                  <small className="texto-suave">
+                    Mostrando {catalogo.length} de {totalCatalogo}{" "}
+                    {totalCatalogo === 1 ? "producto" : "productos"}
+                    {totalCatalogo > MAX_CATALOGO_ETIQUETAS
+                      ? " (refiná la búsqueda para ubicar más resultados)"
+                      : ""}
+                    .
+                  </small>
+                  {catalogo.length < totalCatalogo && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={cargandoMas}
+                      onClick={() => void manejarCargarMas()}
+                    >
+                      {cargandoMas ? "Cargando…" : "Cargar más"}
+                    </button>
+                  )}
+                </div>
+              )}
             </SeccionCard>
 
             <SeccionCard
@@ -488,7 +564,7 @@ export function PanelImpresionEtiquetas() {
               <div className="etiquetas-preview-scroll">
                 <div className="etiquetas-grid">
                   {lote.flatMap((item) =>
-                    Array.from({ length: Math.max(1, Math.min(40, item.copias)) }).map((_, idx) => (
+                    Array.from({ length: Math.max(1, Math.min(MAX_COPIAS_ETIQUETA, item.copias)) }).map((_, idx) => (
                       <div key={`${item.id}-${idx}`} className="etiqueta-card">
                         <strong dir="auto">{item.titulo}</strong>
                         {item.precioTexto && <span>{item.precioTexto}</span>}
@@ -497,6 +573,7 @@ export function PanelImpresionEtiquetas() {
                           viewBox={`0 0 ${item.geometria.width} ${item.geometria.height}`}
                           width={item.geometria.width}
                           height={item.geometria.height}
+                          preserveAspectRatio="xMidYMid meet"
                           className="etiqueta-svg"
                           role="img"
                           aria-label={item.geometria.aria_label}

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Printer, RefreshCw, Save } from "lucide-react";
 import { SeccionCard } from "../ui/SeccionCard";
 import { notificar } from "../../lib/avisos";
+import { useSesion } from "../../lib/ContextoSesion";
 import { parsearEnteroNoNegativo } from "../../lib/dinero";
 import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
 import {
@@ -22,6 +23,7 @@ import {
 export function FormularioImpresora({
   puedeImprimir = true,
   puedeConfig = false,
+  puedeAbrirCajon,
   impresionAutomatica,
   onChangeImpresionAutomatica,
   onGuardarExtra,
@@ -29,30 +31,47 @@ export function FormularioImpresora({
 }: {
   puedeImprimir?: boolean;
   puedeConfig?: boolean;
+  puedeAbrirCajon?: boolean | undefined;
   impresionAutomatica?: boolean | undefined;
   onChangeImpresionAutomatica?: ((valor: boolean) => void) | undefined;
   onGuardarExtra?: (() => Promise<void>) | undefined;
   ocultarEnImpresion?: boolean | undefined;
 }) {
+  const { puede } = useSesion();
+  const puedeGuardarConfig = Boolean(puedeConfig);
+  const puedePulsarCajon = puedeAbrirCajon ?? puede("cash.movement");
+
   const [cfgImp, setCfgImp] = useState<ConfigImpresora | null>(null);
   const [impresoras, setImpresoras] = useState<InfoImpresora[]>([]);
   const [procesando, setProcesando] = useState(false);
 
   const cargar = useCallback(async () => {
     const [impRes, listaRes] = await Promise.allSettled([
-      obtenerConfigImpresora(),
-      puedeImprimir ? listarImpresorasSistema() : Promise.resolve([]),
+      puedeImprimir ? obtenerConfigImpresora() : Promise.resolve(null),
+      puedeImprimir || puedeGuardarConfig ? listarImpresorasSistema() : Promise.resolve([]),
     ]);
-    if (impRes.status === "fulfilled") setCfgImp(impRes.value);
-    else {
+    if (impRes.status === "fulfilled") {
+      if (impRes.value) setCfgImp(impRes.value);
+    } else {
       notificar({
         id: "impresora-cargar-err",
         tono: "error",
         texto: extraerMensajeError(impRes.reason, "No se pudo leer la configuración de impresora."),
       });
     }
-    if (listaRes.status === "fulfilled") setImpresoras(listaRes.value);
-  }, [puedeImprimir]);
+    if (listaRes.status === "fulfilled") {
+      setImpresoras(listaRes.value);
+    } else {
+      notificar({
+        id: "impresora-lista-err",
+        tono: "aviso",
+        texto: extraerMensajeError(
+          listaRes.reason,
+          "No se pudieron detectar las impresoras instaladas.",
+        ),
+      });
+    }
+  }, [puedeImprimir, puedeGuardarConfig]);
 
   useEffect(() => {
     void cargar();
@@ -60,7 +79,7 @@ export function FormularioImpresora({
 
   async function manejarGuardar(ev: FormEvent) {
     ev.preventDefault();
-    if (!cfgImp) return;
+    if (!cfgImp || !puedeGuardarConfig || procesando) return;
     setProcesando(true);
     try {
       const guardada = await guardarConfigImpresora(cfgImp);
@@ -78,6 +97,48 @@ export function FormularioImpresora({
         id: "impresora-guardar-err",
         tono: "error",
         texto: extraerMensajeError(err, "No se pudo guardar la impresora."),
+      });
+    } finally {
+      setProcesando(false);
+    }
+  }
+
+  async function manejarTicketPrueba() {
+    if (!puedeImprimir || !enEntornoTauri() || procesando) return;
+    setProcesando(true);
+    try {
+      const msg = await imprimirTicketPrueba();
+      notificar({
+        id: "impresora-prueba-ok",
+        tono: "exito",
+        texto: msg,
+      });
+    } catch (err) {
+      notificar({
+        id: "impresora-prueba-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo imprimir el ticket de prueba."),
+      });
+    } finally {
+      setProcesando(false);
+    }
+  }
+
+  async function manejarAbrirCajon() {
+    if (!puedePulsarCajon || !enEntornoTauri() || procesando) return;
+    setProcesando(true);
+    try {
+      const msg = await abrirCajonDinero();
+      notificar({
+        id: "impresora-cajon-ok",
+        tono: "exito",
+        texto: msg,
+      });
+    } catch (err) {
+      notificar({
+        id: "impresora-cajon-err",
+        tono: "error",
+        texto: extraerMensajeError(err, "No se pudo abrir el cajón."),
       });
     } finally {
       setProcesando(false);
@@ -107,7 +168,7 @@ export function FormularioImpresora({
               <select
                 id="ssot-imp-tipo"
                 value={cfgImp.tipo_conexion}
-                disabled={!puedeImprimir}
+                disabled={!puedeGuardarConfig}
                 onChange={(e) =>
                   setCfgImp({
                     ...cfgImp,
@@ -126,7 +187,7 @@ export function FormularioImpresora({
                 <select
                   id="ssot-imp-spooler"
                   value={cfgImp.nombre_spooler}
-                  disabled={!puedeImprimir}
+                  disabled={!puedeGuardarConfig}
                   onChange={(e) => setCfgImp({ ...cfgImp, nombre_spooler: e.target.value })}
                 >
                   <option value="">(Seleccionar impresora)</option>
@@ -142,7 +203,7 @@ export function FormularioImpresora({
                   id="ssot-imp-spooler"
                   type="text"
                   value={cfgImp.nombre_spooler}
-                  disabled={!puedeImprimir}
+                  disabled={!puedeGuardarConfig}
                   placeholder={
                     enEntornoTauri() ? "Nombre exacto de cola" : "Disponible en app de escritorio"
                   }
@@ -159,7 +220,7 @@ export function FormularioImpresora({
                     type="text"
                     spellCheck={false}
                     value={cfgImp.host_tcp}
-                    disabled={!puedeImprimir}
+                    disabled={!puedeGuardarConfig}
                     onChange={(e) => setCfgImp({ ...cfgImp, host_tcp: e.target.value })}
                   />
                 </div>
@@ -171,7 +232,7 @@ export function FormularioImpresora({
                     min={1}
                     max={65535}
                     value={cfgImp.puerto_tcp}
-                    disabled={!puedeImprimir}
+                    disabled={!puedeGuardarConfig}
                     onChange={(e) =>
                       setCfgImp({
                         ...cfgImp,
@@ -183,6 +244,11 @@ export function FormularioImpresora({
               </>
             )}
           </div>
+        )}
+        {!puedeImprimir && (
+          <p className="texto-suave">
+            Tu rol no tiene permiso para consultar la configuración actual de la impresora.
+          </p>
         )}
       </SeccionCard>
 
@@ -198,7 +264,7 @@ export function FormularioImpresora({
                 <select
                   id="ssot-imp-ancho"
                   value={cfgImp.ancho_mm}
-                  disabled={!puedeImprimir}
+                  disabled={!puedeGuardarConfig}
                   onChange={(e) =>
                     setCfgImp({
                       ...cfgImp,
@@ -218,7 +284,7 @@ export function FormularioImpresora({
                   min={0}
                   max={255}
                   value={cfgImp.codepage_escpos ?? 19}
-                  disabled={!puedeImprimir}
+                  disabled={!puedeGuardarConfig}
                   onChange={(e) =>
                     setCfgImp({
                       ...cfgImp,
@@ -235,7 +301,7 @@ export function FormularioImpresora({
                 <input
                   type="checkbox"
                   checked={cfgImp.abrir_cajon_efectivo}
-                  disabled={!puedeImprimir}
+                  disabled={!puedeGuardarConfig}
                   onChange={(e) =>
                     setCfgImp({ ...cfgImp, abrir_cajon_efectivo: e.target.checked })
                   }
@@ -246,7 +312,7 @@ export function FormularioImpresora({
                 <input
                   type="checkbox"
                   checked={cfgImp.cortar_papel}
-                  disabled={!puedeImprimir}
+                  disabled={!puedeGuardarConfig}
                   onChange={(e) => setCfgImp({ ...cfgImp, cortar_papel: e.target.checked })}
                 />
                 <span>Cortar papel automáticamente</span>
@@ -256,7 +322,7 @@ export function FormularioImpresora({
                   <input
                     type="checkbox"
                     checked={impresionAutomatica}
-                    disabled={!puedeConfig}
+                    disabled={!puedeGuardarConfig}
                     onChange={(e) => onChangeImpresionAutomatica(e.target.checked)}
                   />
                   <span>Imprimir ticket automáticamente al confirmar venta</span>
@@ -273,7 +339,8 @@ export function FormularioImpresora({
               <button
                 type="submit"
                 className="btn btn-primario"
-                disabled={!puedeImprimir || procesando}
+                disabled={!puedeGuardarConfig || procesando}
+                title={!puedeGuardarConfig ? "Requiere permiso de configuración" : undefined}
               >
                 <Save size={15} aria-hidden="true" />
                 <span>Guardar impresora</span>
@@ -282,24 +349,9 @@ export function FormularioImpresora({
                 <button
                   type="button"
                   className="btn"
-                  disabled={!puedeImprimir || !enEntornoTauri()}
-                  onClick={() =>
-                    void imprimirTicketPrueba()
-                      .then((msg) =>
-                        notificar({
-                          id: "impresora-prueba-ok",
-                          tono: "exito",
-                          texto: msg,
-                        }),
-                      )
-                      .catch((err) =>
-                        notificar({
-                          id: "impresora-prueba-err",
-                          tono: "error",
-                          texto: extraerMensajeError(err, "No se pudo imprimir el ticket de prueba."),
-                        }),
-                      )
-                  }
+                  disabled={!puedeImprimir || !enEntornoTauri() || procesando}
+                  title={!puedeImprimir ? "Requiere permiso de impresión" : undefined}
+                  onClick={() => void manejarTicketPrueba()}
                 >
                   <Printer size={15} aria-hidden="true" />
                   <span>Ticket de prueba</span>
@@ -307,24 +359,9 @@ export function FormularioImpresora({
                 <button
                   type="button"
                   className="btn"
-                  disabled={!puedeImprimir || !enEntornoTauri()}
-                  onClick={() =>
-                    void abrirCajonDinero()
-                      .then((msg) =>
-                        notificar({
-                          id: "impresora-cajon-ok",
-                          tono: "exito",
-                          texto: msg,
-                        }),
-                      )
-                      .catch((err) =>
-                        notificar({
-                          id: "impresora-cajon-err",
-                          tono: "error",
-                          texto: extraerMensajeError(err, "No se pudo abrir el cajón."),
-                        }),
-                      )
-                  }
+                  disabled={!puedePulsarCajon || !enEntornoTauri() || procesando}
+                  title={!puedePulsarCajon ? "Requiere permiso de movimientos de caja" : undefined}
+                  onClick={() => void manejarAbrirCajon()}
                 >
                   Abrir cajón
                 </button>

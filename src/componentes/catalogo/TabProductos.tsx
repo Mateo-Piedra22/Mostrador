@@ -7,6 +7,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Pencil, Plus, Power, RefreshCw, Search, Sparkles } from "lucide-react";
 import { MiniaturaProducto } from "./SelectorImagenProducto";
 import { tokenCategoria } from "./TabAuxiliares";
+import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { Combobox } from "../ui/Combobox";
 import { FiltrosColapsables, type FiltroActivoResumen } from "../ui/FiltrosBar";
@@ -137,6 +138,10 @@ export function TabProductos({
   const categoriaColorPorNombre = new Map(
     categorias.map((c) => [c.nombre, tokenCategoria(c.color)]),
   );
+  const usaFiltroLocalPagina =
+    estadoFiltro === "inactivos" || soloSinStock || tipoFiltro !== "todos";
+  const mostrarAvisoPaginacionLocal =
+    usaFiltroLocalPagina && totalProductos > LIMITE_PAGINA_CATALOGO;
 
   return (
     <SeccionCard
@@ -236,6 +241,16 @@ export function TabProductos({
         />
         <Switch etiqueta="Solo sin stock" activo={soloSinStock} onChange={onChangeSoloSinStock} />
       </FiltrosColapsables>
+
+      {mostrarAvisoPaginacionLocal && (
+        <AvisoEnLinea tono="info">
+          Los filtros de estado <strong>inactivos</strong>, <strong>sin stock</strong> y{" "}
+          <strong>tipo</strong> se aplican solo sobre la página visible (
+          {formatearEnteroEs(offset + 1)}–
+          {formatearEnteroEs(Math.min(offset + LIMITE_PAGINA_CATALOGO, totalProductos))} de{" "}
+          {formatearEnteroEs(totalProductos)}). Usá Anterior/Siguiente para revisar otras páginas.
+        </AvisoEnLinea>
+      )}
 
       <div
         ref={listaScrollRef}

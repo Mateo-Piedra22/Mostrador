@@ -126,6 +126,41 @@ describe("Componentes compartidos SSOT (SeccionRespaldos y FormularioImpresora)"
     });
   });
 
+  it("FormularioImpresora alinea RBAC: config.manage para guardar y cash.movement para abrir cajón", async () => {
+    instalarMockTauri(
+      {
+        obtener_config_impresora: () => ({
+          tipo_conexion: "tcp",
+          nombre_spooler: "",
+          host_tcp: "192.168.1.20",
+          puerto_tcp: 9100,
+          ancho_mm: 80,
+          codepage_escpos: 19,
+          abrir_cajon_efectivo: false,
+          cortar_papel: true,
+          copias: 1,
+        }),
+        listar_impresoras_sistema: () => [],
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    const sesionSoloPrint = {
+      ...SESION_ADMIN_MOCK,
+      permisos: ["prints.manage"],
+    };
+    render(
+      <ProveedorSesion sesion={sesionSoloPrint}>
+        <FormularioImpresora puedeImprimir puedeConfig={false} />
+      </ProveedorSesion>,
+    );
+
+    expect(await screen.findByLabelText(/Modo de impresión/i)).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Guardar impresora/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Ticket de prueba/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Abrir cajón/i })).toBeDisabled();
+  });
+
   it("SeccionRespaldos limpia sesión, idempotencia y detiene escáner tras restaurar sin recargar con token revocado", async () => {
     const onRestaurado = vi.fn();
     window.addEventListener(EVENTO_RESPALDO_RESTAURADO, onRestaurado);

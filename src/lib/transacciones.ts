@@ -261,10 +261,17 @@ export interface LibroCliente {
   movimientos: MovimientoCliente[];
 }
 
+export interface VentaClienteResumen {
+  id: number;
+  fecha: string;
+  total_centavos: number;
+  anulada: boolean;
+}
+
 export interface ExportacionDatosCliente {
   cliente: ClienteResumen;
   movimientos: MovimientoCliente[];
-  ventas_resumen: VentaResumen[];
+  ventas_resumen: VentaClienteResumen[];
   exportado_en: string;
 }
 
@@ -485,7 +492,7 @@ function serializarPayloadVentaCanonico(entrada: EntradaConfirmarVenta): string 
     unidad: it.unidad,
     cantidad_milli: it.cantidad_milli,
     precio_unit_centavos: it.precio_unit_centavos,
-    costo_unit_centavos: it.costo_unit_centavos ?? null,
+    costo_unit_centavos: it.costo_unit_centavos ?? 0,
     alicuota_iva_bps: it.alicuota_iva_bps,
     nota: it.nota,
   }));
@@ -578,9 +585,18 @@ export async function confirmarVenta(
       window.sessionStorage.setItem(claveStorage, JSON.stringify(registro));
     }
   }
+  // Rust `EntradaItemVenta.costo_unit_centavos` es `i64` (no `Option<i64>`); normalizar `null -> 0`.
+  const entradaNormalizada = {
+    ...entrada,
+    items: entrada.items.map((it) => ({
+      ...it,
+      costo_unit_centavos: it.costo_unit_centavos ?? 0,
+    })),
+    idempotency_key: claveEfectiva,
+  };
   const detalle = await invocarSeguro<VentaDetalle>("confirmar_venta", {
     token: obtenerTokenSesion(),
-    entrada: { ...entrada, idempotency_key: claveEfectiva },
+    entrada: entradaNormalizada,
   });
   if (!claveExplicita) {
     limpiarIdempotenciaVenta(entrada.clave_sesion_carrito);
