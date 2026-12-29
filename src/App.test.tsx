@@ -328,7 +328,12 @@ describe("App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Opciones de Vista previa/i }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Actualizaciones y novedades/i }));
-    const btnBuscar = await screen.findByRole("button", { name: /Buscar actualizaciones/i });
+    // Carga diferida (`React.lazy`) de `PanelConfiguracionComercio`: margen amplio para runners de CI.
+    const btnBuscar = await screen.findByRole(
+      "button",
+      { name: /Buscar actualizaciones/i },
+      { timeout: 5000 },
+    );
     fireEvent.click(btnBuscar);
 
     expect(
@@ -725,7 +730,9 @@ describe("App", () => {
       const btnToast = await screen.findByText("Ver novedades e instalar");
       fireEvent.click(btnToast);
       await waitFor(() => expect(window.location.hash).toBe("#/configuracion"));
-      expect(await screen.findByText(/Nueva versión disponible: v0\.8\.0/i)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/Nueva versión disponible: v0\.8\.0/i, {}, { timeout: 5000 }),
+      ).toBeInTheDocument();
 
       // No repite el auto-check más tarde en la misma sesión.
       await act(async () => {
@@ -756,7 +763,11 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: /Opciones de Cajero Semilla/i }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Actualizaciones y novedades/i }));
 
-    const drawer = await screen.findByRole("dialog", { name: /Actualizaciones y novedades/i });
+    const drawer = await screen.findByRole(
+      "dialog",
+      { name: /Actualizaciones y novedades/i },
+      { timeout: 5000 },
+    );
     expect(drawer).toHaveTextContent("Mejora de lectura para cajero");
     expect(
       screen.queryByRole("button", { name: /Descargar e instalar/i }),
@@ -797,7 +808,9 @@ describe("App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Opciones de Admin Test/i }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Actualizaciones y novedades/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /Buscar actualizaciones/i }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Buscar actualizaciones/i }, { timeout: 5000 }),
+    );
     expect(await screen.findByText(/Nueva versión disponible: v0\.8\.0/i)).toBeInTheDocument();
 
     // Posponer desde la campana no borra el estado en TabActualizaciones.
