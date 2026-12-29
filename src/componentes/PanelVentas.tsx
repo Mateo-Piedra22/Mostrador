@@ -94,7 +94,7 @@ export function PanelVentas() {
   const [filtroMedio, setFiltroMedio] = useState("");
   const [seleccion, setSeleccion] = useState<Record<number, boolean>>({});
   const [cantidadesDev, setCantidadesDev] = useState<Record<number, string>>({});
-  const [medioDev, setMedioDev] = useState("efectivo");
+  const [medioDev, setMedioDev] = useState("");
   const [reponeStock, setReponeStock] = useState(true);
   const [motivoDev, setMotivoDev] = useState("");
   const [confirmarDevAbierto, setConfirmarDevAbierto] = useState(false);
@@ -143,10 +143,19 @@ export function PanelVentas() {
         listarMediosPago(true),
         arcaActiva ? listarColaArca(100).catch(() => []) : Promise.resolve([]),
       ]);
+      const mpsOrdenados = [...mps].sort((a, b) => a.orden - b.orden);
       setVentas(vs);
       setDevoluciones(ds);
-      setMedios(mps);
+      setMedios(mpsOrdenados);
       setColaArca(cola);
+      const primerActivo = mpsOrdenados.find((m) => m.activo);
+      if (primerActivo) {
+        setMedioDev((prev) =>
+          prev && mpsOrdenados.some((m) => m.activo && m.codigo === prev)
+            ? prev
+            : primerActivo.codigo,
+        );
+      }
     } catch (err) {
       setAviso({
         tipo: "err",

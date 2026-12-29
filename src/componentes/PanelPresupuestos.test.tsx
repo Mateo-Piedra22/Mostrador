@@ -83,7 +83,7 @@ describe("Presupuestos reales y Reporte Z honesto", () => {
     expect(comp.items[1]?.alicuota_iva_bps).toBe(1050);
     expect(comp.descuento_bps).toBe(1000);
     expect(comp.descuento_centavos).toBe(113_000);
-    expect(comp.receptor?.condicion_iva).toBe("Responsable Inscripto");
+    expect(comp.receptor?.condicion_iva).toBe("IVA Responsable Inscripto");
     expect(comp.receptor?.documento).toBe("30-70123456-7");
     expect(comp.valido_hasta).toBe("27/12/2026");
   });

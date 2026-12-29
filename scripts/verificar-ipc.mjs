@@ -7,9 +7,14 @@
  * deserializa serde por nombre de campo `snake_case`. Este script verifica:
  * 1. Cada `invocarSeguro("comando", { ... })` e `invoke("comando", { ... })` en `src/`
  *    (`.ts` y `.tsx`, excluyendo tests y `test-utils/`) envía claves top-level camelCase válidas.
- * 2. Cada literal de evento `escaner-movil://*` en `src/` existe en `fixtures/contratos.json`.
+ * 2. Cada literal de evento `escaner-movil://*` y `actualizacion://*` en `src/` existe
+ *    en `fixtures/contratos.json`.
  * 3. Paridad 1:1 de `ALERTA_IDS_VALIDAS`, `ALERTA_IDS_SOLO_UI` y `MODOS_CONTEO_MOVIL`
  *    entre TypeScript y `fixtures/contratos.json`.
+ * 4. Integridad y paridad contractual de `condiciones_iva`, `limites_paginacion`,
+ *    `topes_normativos`, `estados_*`, `eventos_actualizador`, `presets_rubro` y
+ *    `color_categoria_default` en `fixtures/contratos.json`, `src/lib/constantes.ts`
+ *    y `src-tauri/src/core/contratos.rs`.
  *
  * Uso:
  *   node scripts/verificar-ipc.mjs
@@ -24,12 +29,15 @@ const RAIZ = path.resolve(__dirname, "..");
 const DIR_RUST = path.join(RAIZ, "src-tauri", "src");
 const DIR_SRC = path.join(RAIZ, "src");
 const RUTA_CONTRATOS = path.join(RAIZ, "fixtures", "contratos.json");
+const RUTA_CONSTANTES_TS = path.join(RAIZ, "src", "lib", "constantes.ts");
+const RUTA_CONTRATOS_RS = path.join(RAIZ, "src-tauri", "src", "core", "contratos.rs");
 
 const REGEX_COMANDO_RUST =
   /#\[tauri::command[^\]]*\]\s*(?:#[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(([\s\S]*?)\)\s*(?:->|{)/g;
 const REGEX_LLAMADA_TS =
   /\b(?:invocarSeguro|invoke)(?:<[\s\S]*?>)?\(\s*"([^"]+)"\s*,\s*\{/g;
 const REGEX_EVENTO_ESCANER = /["'`](escaner-movil:\/\/[a-z0-9-]+)["'`]/g;
+const REGEX_EVENTO_ACTUALIZADOR = /["'`](actualizacion:\/\/[a-z0-9-]+)["'`]/g;
 const REGEX_IDENTIFICADOR = /^[A-Za-z_$][\w$]*$/;
 
 function listarArchivos(dir, extensiones) {
@@ -279,9 +287,34 @@ function extraerArrayConstTs(rutaRel, nombreConst) {
 }
 
 function verificarConstanteContrato(errores, rutaRel, nombreConst, esperado, etiquetaJson) {
+  const abs = path.join(RAIZ, rutaRel);
+  const texto = quitarComentariosConservandoLineas(fs.readFileSync(abs, "utf8"));
+  const reexportaDesdeConstantes =
+    new RegExp(`import\\s*\\{[^}]*\\b${nombreConst}\\b[^}]*\\}\\s*from\\s*["']\\./constantes["']`).test(texto) &&
+    new RegExp(`export\\s*\\{[^}]*\\b${nombreConst}\\b[^}]*\\}`).test(texto);
+  const reexportDirecto = new RegExp(
+    `export\\s*\\{[^}]*\\b${nombreConst}\\b[^}]*\\}\\s*from\\s*["']\\./constantes["']`,
+  ).test(texto);
+  if (reexportaDesdeConstantes || reexportDirecto) {
+    if (!fs.existsSync(RUTA_CONSTANTES_TS)) {
+      errores.push(`${rutaRel}: reexporta '${nombreConst}' desde './constantes', pero falta src/lib/constantes.ts.`);
+      return;
+    }
+    const tsConst = quitarComentariosConservandoLineas(fs.readFileSync(RUTA_CONSTANTES_TS, "utf8"));
+    const binding = new RegExp(`export\\s+const\\s+${nombreConst}\\b[\\s\\S]{0,120}=\\s*contratos\\.${etiquetaJson}\\b`);
+    if (!binding.test(tsConst)) {
+      errores.push(
+        `src/lib/constantes.ts: '${nombreConst}' debe derivarse directamente de 'contratos.${etiquetaJson}'.`,
+      );
+    }
+    return;
+  }
+
   const actual = extraerArrayConstTs(rutaRel, nombreConst);
   if (!actual) {
-    errores.push(`${rutaRel}: no se encontró 'export const ${nombreConst} = [...] as const'.`);
+    errores.push(
+      `${rutaRel}: no se encontró 'export const ${nombreConst} = [...] as const' ni reexportación desde './constantes'.`,
+    );
     return;
   }
   if (JSON.stringify(actual) !== JSON.stringify(esperado)) {
@@ -291,9 +324,203 @@ function verificarConstanteContrato(errores, rutaRel, nombreConst, esperado, eti
   }
 }
 
+function esArrayStringsUnicos(valor) {
+  return (
+    Array.isArray(valor) &&
+    valor.length > 0 &&
+    valor.every((item) => typeof item === "string" && item.trim().length > 0) &&
+    new Set(valor).size === valor.length
+  );
+}
+
+function verificarContratosCompletos(errores, contratos) {
+  const claveRubrosEsperados = [
+    "general",
+    "kiosco",
+    "almacen_fiambreria",
+    "indumentaria",
+    "ferreteria",
+    "dietetica_farmacia",
+    "electronica",
+  ];
+  const flagsRubro = [
+    "mod_variantes",
+    "mod_balanzas_ean13",
+    "mod_lotes_vencimientos",
+    "mod_series_garantia",
+    "mod_listas_precios",
+    "mod_combos_promos",
+    "mod_cuentas_corrientes",
+    "mod_arca_fiscal",
+  ];
+
+  // 1. condiciones_iva
+  if (!Array.isArray(contratos.condiciones_iva) || contratos.condiciones_iva.length === 0) {
+    errores.push("fixtures/contratos.json: falta array no vacío 'condiciones_iva'.");
+  } else {
+    const codigos = new Set();
+    const idsArca = new Set();
+    for (const entry of contratos.condiciones_iva) {
+      if (
+        !entry ||
+        typeof entry.codigo !== "string" ||
+        !Number.isInteger(entry.id_arca) ||
+        typeof entry.etiqueta !== "string" ||
+        typeof entry.etiqueta_corta !== "string"
+      ) {
+        errores.push(`fixtures/contratos.json: entrada inválida en 'condiciones_iva': ${JSON.stringify(entry)}.`);
+        continue;
+      }
+      if (codigos.has(entry.codigo) || idsArca.has(entry.id_arca)) {
+        errores.push(`fixtures/contratos.json: código o id_arca duplicado en 'condiciones_iva': ${entry.codigo}.`);
+      }
+      codigos.add(entry.codigo);
+      idsArca.add(entry.id_arca);
+    }
+    for (const req of ["monotributo", "responsable_inscripto", "exento", "consumidor_final"]) {
+      if (!codigos.has(req)) {
+        errores.push(`fixtures/contratos.json: falta condición IVA obligatoria '${req}'.`);
+      }
+    }
+  }
+
+  // 2. limites_paginacion
+  const lim = contratos.limites_paginacion;
+  if (!lim || typeof lim !== "object" || Array.isArray(lim)) {
+    errores.push("fixtures/contratos.json: falta objeto 'limites_paginacion'.");
+  } else {
+    for (const [k, v] of Object.entries(lim)) {
+      if (k === "clientes" && v === null) continue;
+      if (!Number.isInteger(v) || v <= 0) {
+        errores.push(`fixtures/contratos.json: 'limites_paginacion.${k}' debe ser entero positivo (o null para clientes).`);
+      }
+    }
+    if (lim.etiquetas !== lim.catalogo) {
+      errores.push("fixtures/contratos.json: 'limites_paginacion.etiquetas' debe coincidir con 'catalogo'.");
+    }
+  }
+
+  // 3. topes_normativos
+  const topes = contratos.topes_normativos;
+  if (!topes || typeof topes !== "object" || Array.isArray(topes)) {
+    errores.push("fixtures/contratos.json: falta objeto 'topes_normativos'.");
+  } else {
+    if (topes.rg5700_consumidor_final_centavos !== 1_000_000_000) {
+      errores.push("fixtures/contratos.json: 'rg5700_consumidor_final_centavos' debe ser 1000000000.");
+    }
+    if (!Array.isArray(topes.redondeo_opciones_centavos) || topes.redondeo_opciones_centavos.length === 0) {
+      errores.push("fixtures/contratos.json: falta 'redondeo_opciones_centavos' no vacío.");
+    }
+    if (!esArrayStringsUnicos(topes.prefijos_cuit)) {
+      errores.push("fixtures/contratos.json: 'prefijos_cuit' debe ser array de strings únicos no vacío.");
+    }
+    if (!Number.isInteger(topes.max_pesos_enteros) || topes.max_pesos_enteros <= 0) {
+      errores.push("fixtures/contratos.json: 'max_pesos_enteros' inválido.");
+    }
+    if (!Number.isInteger(topes.max_cantidad_entera) || topes.max_cantidad_entera <= 0) {
+      errores.push("fixtures/contratos.json: 'max_cantidad_entera' inválido.");
+    }
+    const umb = topes.umbrales_cert_arca_dias;
+    if (!umb || !Number.isInteger(umb.critico) || !Number.isInteger(umb.aviso) || umb.critico <= 0 || umb.critico >= umb.aviso) {
+      errores.push("fixtures/contratos.json: 'umbrales_cert_arca_dias' inválido (requiere 0 < critico < aviso).");
+    }
+  }
+
+  // 4. estados_* y eventos_actualizador
+  for (const clave of [
+    "estados_cobro_digital",
+    "estados_arca",
+    "estados_serie",
+    "estados_presupuesto",
+    "estados_conteo_movil",
+    "eventos_actualizador",
+  ]) {
+    if (!esArrayStringsUnicos(contratos[clave])) {
+      errores.push(`fixtures/contratos.json: '${clave}' debe ser un array no vacío de strings únicos.`);
+    }
+  }
+
+  // 5. presets_rubro y color_categoria_default
+  if (typeof contratos.color_categoria_default !== "string" || !contratos.color_categoria_default.startsWith("var(--cat-")) {
+    errores.push("fixtures/contratos.json: 'color_categoria_default' debe referenciar un token 'var(--cat-...)'.");
+  }
+  const presets = contratos.presets_rubro;
+  if (!presets || typeof presets !== "object" || Array.isArray(presets)) {
+    errores.push("fixtures/contratos.json: falta objeto 'presets_rubro'.");
+  } else {
+    for (const rubro of claveRubrosEsperados) {
+      const p = presets[rubro];
+      if (!p || typeof p !== "object" || p.rubro_activo !== rubro) {
+        errores.push(`fixtures/contratos.json: falta preset válido para rubro '${rubro}'.`);
+        continue;
+      }
+      for (const flag of flagsRubro) {
+        if (typeof p[flag] !== "boolean") {
+          errores.push(`fixtures/contratos.json: 'presets_rubro.${rubro}.${flag}' debe ser booleano.`);
+        }
+      }
+    }
+  }
+
+  // 6. Consumo SSOT en src-tauri/src/core/contratos.rs
+  if (!fs.existsSync(RUTA_CONTRATOS_RS)) {
+    errores.push("Falta src-tauri/src/core/contratos.rs para validar paridad Rust ↔ fixtures/contratos.json.");
+  } else {
+    const rs = quitarComentariosConservandoLineas(fs.readFileSync(RUTA_CONTRATOS_RS, "utf8"));
+    if (!rs.includes("fixtures/contratos.json") || !rs.includes("include_str!")) {
+      errores.push("src-tauri/src/core/contratos.rs: debe embeber fixtures/contratos.json con include_str!.");
+    }
+    for (const campo of [
+      "condiciones_iva",
+      "limites_paginacion",
+      "topes_normativos",
+      "estados_cobro_digital",
+      "estados_arca",
+      "estados_serie",
+      "estados_presupuesto",
+      "estados_conteo_movil",
+      "eventos_actualizador",
+      "presets_rubro",
+      "color_categoria_default",
+    ]) {
+      if (!rs.includes(campo)) {
+        errores.push(`src-tauri/src/core/contratos.rs: falta referencia contractual a '${campo}'.`);
+      }
+    }
+  }
+
+  // 7. Consumo SSOT y exports en src/lib/constantes.ts
+  if (!fs.existsSync(RUTA_CONSTANTES_TS)) {
+    errores.push("Falta src/lib/constantes.ts para exponer el SSOT de fixtures/contratos.json.");
+  } else {
+    const ts = quitarComentariosConservandoLineas(fs.readFileSync(RUTA_CONSTANTES_TS, "utf8"));
+    if (!/from\s+["'][^"']*fixtures\/contratos\.json["']/.test(ts)) {
+      errores.push("src/lib/constantes.ts: debe importar directamente fixtures/contratos.json.");
+    }
+    for (const simbolo of [
+      "CONDICIONES_IVA",
+      "LIMITES_PAGINACION",
+      "TOPES_NORMATIVOS",
+      "ESTADOS_COBRO_DIGITAL",
+      "ESTADOS_ARCA",
+      "ESTADOS_SERIE",
+      "ESTADOS_PRESUPUESTO",
+      "ESTADOS_CONTEO_MOVIL",
+      "EVENTOS_ACTUALIZADOR",
+      "PRESETS_RUBRO",
+      "COLOR_CATEGORIA_DEFAULT",
+    ]) {
+      if (!new RegExp(`export\\s+(?:const|function)\\s+${simbolo}\\b`).test(ts)) {
+        errores.push(`src/lib/constantes.ts: falta export '${simbolo}'.`);
+      }
+    }
+  }
+}
+
 function verificarLlamadasYEventos(comandosRust, contratos) {
   const errores = [];
   const eventosValidos = new Set(contratos.eventos_escaner_movil);
+  const eventosActualizadorValidos = new Set(contratos.eventos_actualizador);
   const archivos = listarArchivos(DIR_SRC, [".ts", ".tsx"]);
   let totalLlamadas = 0;
   let totalEventos = 0;
@@ -348,6 +575,19 @@ function verificarLlamadasYEventos(comandosRust, contratos) {
         );
       }
     }
+
+    REGEX_EVENTO_ACTUALIZADOR.lastIndex = 0;
+    let evUpd;
+    while ((evUpd = REGEX_EVENTO_ACTUALIZADOR.exec(texto)) !== null) {
+      totalEventos += 1;
+      const evento = evUpd[1];
+      if (!eventosActualizadorValidos.has(evento)) {
+        const linea = numeroLinea(texto, evUpd.index);
+        errores.push(
+          `${relativa}:${linea}: evento '${evento}' no está declarado en fixtures/contratos.json.eventos_actualizador.`,
+        );
+      }
+    }
   }
 
   verificarConstanteContrato(
@@ -371,6 +611,7 @@ function verificarLlamadasYEventos(comandosRust, contratos) {
     contratos.modos_conteo_movil,
     "modos_conteo_movil",
   );
+  verificarContratosCompletos(errores, contratos);
 
   return { errores, totalLlamadas, totalEventos, totalArchivos: archivos.length };
 }

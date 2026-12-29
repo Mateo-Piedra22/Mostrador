@@ -31,5 +31,193 @@
     "respaldo_restaurado",
     "actualizacion",
     "manual"
-  ]
+  ],
+  "color_categoria_default": "var(--cat-1)",
+  "condiciones_iva": [
+    {
+      "codigo": "monotributo",
+      "id_arca": 6,
+      "etiqueta": "Responsable Monotributo",
+      "etiqueta_corta": "Monotributo"
+    },
+    {
+      "codigo": "responsable_inscripto",
+      "id_arca": 1,
+      "etiqueta": "IVA Responsable Inscripto",
+      "etiqueta_corta": "Resp. Inscripto"
+    },
+    {
+      "codigo": "exento",
+      "id_arca": 4,
+      "etiqueta": "IVA Sujeto Exento",
+      "etiqueta_corta": "Exento"
+    },
+    {
+      "codigo": "consumidor_final",
+      "id_arca": 5,
+      "etiqueta": "Consumidor Final",
+      "etiqueta_corta": "Consumidor final"
+    }
+  ],
+  "limites_paginacion": {
+    "catalogo": 500,
+    "catalogo_pagina_default": 50,
+    "etiquetas": 500,
+    "etiquetas_pagina_default": 50,
+    "copias_etiqueta": 40,
+    "copias_comprobante": 5,
+    "ventas": 200,
+    "ventas_pos": 500,
+    "ventas_pos_default": 120,
+    "devoluciones": 200,
+    "compras": 300,
+    "historial_precios": 500,
+    "movimientos_stock": 500,
+    "caja_turnos": 100,
+    "presupuestos": 50,
+    "auditoria": 200,
+    "cola_arca": 300,
+    "cobros_digitales": 200,
+    "busqueda_global": 30,
+    "conteos_moviles": 500,
+    "clientes": null
+  },
+  "topes_normativos": {
+    "rg5700_consumidor_final_centavos": 1000000000,
+    "redondeo_opciones_centavos": [
+      0,
+      100,
+      500,
+      1000,
+      5000,
+      10000
+    ],
+    "prefijos_cuit": [
+      "20",
+      "23",
+      "24",
+      "27",
+      "30",
+      "33",
+      "34",
+      "50",
+      "51",
+      "55"
+    ],
+    "max_pesos_enteros": 99999999999,
+    "max_cantidad_entera": 1000000,
+    "umbrales_cert_arca_dias": {
+      "critico": 15,
+      "aviso": 30
+    }
+  },
+  "estados_cobro_digital": [
+    "pendiente",
+    "aprobado",
+    "rechazado",
+    "vencido",
+    "cancelado"
+  ],
+  "estados_arca": [
+    "pendiente",
+    "en_proceso",
+    "emitido",
+    "error",
+    "anulado"
+  ],
+  "estados_serie": [
+    "disponible",
+    "vendida",
+    "garantia",
+    "baja"
+  ],
+  "estados_presupuesto": [
+    "abierto",
+    "convertido",
+    "cerrado"
+  ],
+  "estados_conteo_movil": [
+    "pendiente",
+    "aplicado",
+    "descartado"
+  ],
+  "presets_rubro": {
+    "general": {
+      "rubro_activo": "general",
+      "mod_variantes": false,
+      "mod_balanzas_ean13": false,
+      "mod_lotes_vencimientos": false,
+      "mod_series_garantia": false,
+      "mod_listas_precios": false,
+      "mod_combos_promos": false,
+      "mod_cuentas_corrientes": true,
+      "mod_arca_fiscal": false
+    },
+    "kiosco": {
+      "rubro_activo": "kiosco",
+      "mod_variantes": false,
+      "mod_balanzas_ean13": false,
+      "mod_lotes_vencimientos": true,
+      "mod_series_garantia": false,
+      "mod_listas_precios": false,
+      "mod_combos_promos": true,
+      "mod_cuentas_corrientes": true,
+      "mod_arca_fiscal": false
+    },
+    "almacen_fiambreria": {
+      "rubro_activo": "almacen_fiambreria",
+      "mod_variantes": false,
+      "mod_balanzas_ean13": true,
+      "mod_lotes_vencimientos": true,
+      "mod_series_garantia": false,
+      "mod_listas_precios": true,
+      "mod_combos_promos": true,
+      "mod_cuentas_corrientes": true,
+      "mod_arca_fiscal": false
+    },
+    "indumentaria": {
+      "rubro_activo": "indumentaria",
+      "mod_variantes": true,
+      "mod_balanzas_ean13": false,
+      "mod_lotes_vencimientos": false,
+      "mod_series_garantia": false,
+      "mod_listas_precios": true,
+      "mod_combos_promos": true,
+      "mod_cuentas_corrientes": true,
+      "mod_arca_fiscal": false
+    },
+    "ferreteria": {
+      "rubro_activo": "ferreteria",
+      "mod_variantes": true,
+      "mod_balanzas_ean13": false,
+      "mod_lotes_vencimientos": false,
+      "mod_series_garantia": false,
+      "mod_listas_precios": true,
+      "mod_combos_promos": false,
+      "mod_cuentas_corrientes": true,
+      "mod_arca_fiscal": false
+    },
+    "dietetica_farmacia": {
+      "rubro_activo": "dietetica_farmacia",
+      "mod_variantes": false,
+      "mod_balanzas_ean13": true,
+      "mod_lotes_vencimientos": true,
+      "mod_series_garantia": false,
+      "mod_listas_precios": false,
+      "mod_combos_promos": true,
+      "mod_cuentas_corrientes": true,
+      "mod_arca_fiscal": false
+    },
+    "electronica": {
+      "rubro_activo": "electronica",
+      "mod_variantes": true,
+      "mod_balanzas_ean13": false,
+      "mod_lotes_vencimientos": false,
+      "mod_series_garantia": true,
+      "mod_listas_precios": true,
+      "mod_combos_promos": false,
+      "mod_cuentas_corrientes": true,
+      "mod_arca_fiscal": false
+    }
+  }
 }

@@ -21,13 +21,26 @@ export interface GeometriaQr {
   rects: RectQr[];
 }
 
+function obtenerColoresPapelQr(): { fondo: string; trazo: string } {
+  if (typeof document !== "undefined" && typeof getComputedStyle === "function") {
+    const estilos = getComputedStyle(document.documentElement);
+    const fondo = estilos.getPropertyValue("--paper-pure-bg").trim();
+    const trazo = estilos.getPropertyValue("--paper-pure-ink").trim();
+    if (fondo && trazo) {
+      return { fondo, trazo };
+    }
+  }
+  return { fondo: "Canvas", trazo: "CanvasText" };
+}
+
 function construirSvgDescarga(geometria: GeometriaQr, tamanoPx: number): string {
   const { size, rects } = geometria;
   const total = size + 4;
+  const { fondo, trazo } = obtenerColoresPapelQr();
   const cuerpo = rects
     .map((r) => `<rect x="${r.x + 2}" y="${r.y + 2}" width="${r.w}" height="${r.h}" />`)
     .join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${tamanoPx}" height="${tamanoPx}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="white"/><g fill="black">${cuerpo}</g></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${tamanoPx}" height="${tamanoPx}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="${fondo}"/><g fill="${trazo}">${cuerpo}</g></svg>`;
 }
 
 export function CodigoQr({
@@ -74,23 +87,8 @@ export function CodigoQr({
   }
 
   return (
-    <div
-      style={{
-        display: "inline-flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: 8,
-      }}
-    >
-      <div
-        style={{
-          background: "var(--paper-pure-bg)",
-          border: "1px solid var(--paper-line)",
-          borderRadius: "var(--radius-sm)",
-          padding: 8,
-          display: "inline-flex",
-        }}
-      >
+    <div className="codigo-qr-wrap">
+      <div className="codigo-qr-marco">
         <svg
           className={clase}
           viewBox={`0 0 ${total} ${total}`}
@@ -110,7 +108,7 @@ export function CodigoQr({
       </div>
 
       {mostrarAcciones && (
-        <div className="acciones-fila" style={{ justifyContent: "center" }}>
+        <div className="acciones-fila codigo-qr-acciones">
           {payload && (
             <button type="button" className="btn btn-sm" onClick={() => void manejarCopiar()}>
               <Copy size={14} aria-hidden="true" />

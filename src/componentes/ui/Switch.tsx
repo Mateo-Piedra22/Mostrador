@@ -31,13 +31,12 @@ export function Switch({
       >
         <span className="ui-switch-thumb" aria-hidden="true" />
       </button>
-      <label htmlFor={id} style={{ cursor: deshabilitado ? "default" : "pointer" }}>
-        <strong style={{ display: "block", fontSize: "0.88rem" }}>{etiqueta}</strong>
-        {detalle && (
-          <small style={{ display: "block", color: "var(--ink-muted)", fontSize: "0.78rem" }}>
-            {detalle}
-          </small>
-        )}
+      <label
+        htmlFor={id}
+        className={`ui-switch-label ${deshabilitado ? "deshabilitado" : ""}`}
+      >
+        <strong className="ui-switch-titulo">{etiqueta}</strong>
+        {detalle && <small className="ui-switch-detalle">{detalle}</small>}
       </label>
     </div>
   );

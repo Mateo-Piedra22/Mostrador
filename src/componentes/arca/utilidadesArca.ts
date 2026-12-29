@@ -3,6 +3,7 @@
  */
 
 import type { TonoEstado } from "../ui/BadgeEstado";
+import { TOPES_NORMATIVOS } from "../../lib/constantes";
 import { hoyArgentinaYmd, parsearEnteroNoNegativo } from "../../lib/dinero";
 
 export type PestanaArca =
@@ -60,13 +61,14 @@ export function estadoVencimientoCert(fechaYmd: string): { tono: TonoEstado; tex
   const dias = diasHastaFechaYmd(fechaYmd);
   if (dias === null) return { tono: "info", texto: `Vence el ${fechaYmd}` };
   if (dias < 0) return { tono: "err", texto: `Vencido el ${fechaYmd}` };
-  if (dias <= 15) {
+  const { critico, aviso } = TOPES_NORMATIVOS.umbrales_cert_arca_dias;
+  if (dias <= critico) {
     return {
       tono: "err",
       texto: `Vence en ${dias} ${dias === 1 ? "día" : "días"} (${fechaYmd})`,
     };
   }
-  if (dias <= 45) return { tono: "warn", texto: `Vence en ${dias} días (${fechaYmd})` };
+  if (dias <= aviso) return { tono: "warn", texto: `Vence en ${dias} días (${fechaYmd})` };
   return { tono: "ok", texto: `Vigente hasta ${fechaYmd}` };
 }
 

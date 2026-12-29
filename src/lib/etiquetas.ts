@@ -3,6 +3,8 @@
  * Evita mostrar códigos técnicos crudos (`qr`, `cobro_fiado`, `responsable_inscripto`) en la UI.
  */
 
+import { etiquetaCondicionIvaCorta } from "./constantes";
+
 const MEDIOS_PAGO: Record<string, string> = {
   efectivo: "Efectivo",
   transferencia: "Transferencia",
@@ -18,14 +20,6 @@ const MEDIOS_PAGO: Record<string, string> = {
   tarjeta_credito: "Tarjeta Crédito",
   fiado: "Cuenta corriente",
   cuenta_corriente: "Cuenta corriente",
-};
-
-const CONDICIONES_IVA: Record<string, string> = {
-  consumidor_final: "Cons. Final",
-  responsable_inscripto: "Resp. Inscripto",
-  monotributo: "Monotributo",
-  responsable_monotributo: "Monotributo",
-  exento: "Exento",
 };
 
 const TIPOS_MOV_CAJA: Record<string, string> = {
@@ -47,8 +41,7 @@ export function etiquetaMedioPago(codigo: string): string {
 
 /** Traduce un código de condición IVA a etiqueta compacta `es-AR`. */
 export function etiquetaCondicionIva(codigo: string): string {
-  const clave = codigo.trim().toLowerCase();
-  return CONDICIONES_IVA[clave] ?? codigo.replaceAll("_", " ");
+  return etiquetaCondicionIvaCorta(codigo);
 }
 
 /** Traduce un tipo de movimiento de caja a etiqueta legible `es-AR`. */

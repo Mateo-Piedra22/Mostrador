@@ -5,7 +5,7 @@ import type { ComprobanteVentaDto } from "./reportes_impresion";
 describe("impresion_helpers (condicion_iva legible es-AR)", () => {
   it("formatea códigos del backend a etiquetas humanas es-AR", () => {
     expect(formatearCondicionIva("monotributo")).toBe("Responsable Monotributo");
-    expect(formatearCondicionIva("responsable_inscripto")).toBe("Responsable Inscripto");
+    expect(formatearCondicionIva("responsable_inscripto")).toBe("IVA Responsable Inscripto");
     expect(formatearCondicionIva("exento")).toBe("IVA Sujeto Exento");
     expect(formatearCondicionIva("consumidor_final")).toBe("Consumidor Final");
     expect(formatearCondicionIva("   ")).toBeUndefined();
@@ -62,7 +62,7 @@ describe("impresion_helpers (condicion_iva legible es-AR)", () => {
     };
 
     const datos = comprobanteDtoADatos(dto);
-    expect(datos.emisor.condicion_iva).toBe("Responsable Inscripto");
+    expect(datos.emisor.condicion_iva).toBe("IVA Responsable Inscripto");
     expect(datos.receptor?.condicion_iva).toBe("Responsable Monotributo");
     expect(datos.fiscal?.condicion_iva_receptor_etiqueta).toBe("Responsable Monotributo");
   });

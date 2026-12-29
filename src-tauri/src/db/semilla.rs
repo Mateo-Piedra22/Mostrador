@@ -3,6 +3,7 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use crate::core::contratos::{self, PresetRubroContrato};
 use crate::core::fecha::ahora_local_iso;
 use crate::error::ErrorMostrador;
 
@@ -30,88 +31,46 @@ pub struct ModulosRubro {
 }
 
 impl ModulosRubro {
-    /// Devuelve la configuración recomendada para un perfil de rubro.
+    fn desde_preset(preset: &PresetRubroContrato) -> Self {
+        Self {
+            rubro_activo: preset.rubro_activo.clone(),
+            mod_variantes: preset.mod_variantes,
+            mod_balanzas_ean13: preset.mod_balanzas_ean13,
+            mod_lotes_vencimientos: preset.mod_lotes_vencimientos,
+            mod_series_garantia: preset.mod_series_garantia,
+            mod_listas_precios: preset.mod_listas_precios,
+            mod_combos_promos: preset.mod_combos_promos,
+            mod_cuentas_corrientes: preset.mod_cuentas_corrientes,
+            mod_arca_fiscal: preset.mod_arca_fiscal,
+        }
+    }
+
+    fn general_respaldo() -> Self {
+        Self {
+            rubro_activo: "general".to_string(),
+            mod_variantes: false,
+            mod_balanzas_ean13: false,
+            mod_lotes_vencimientos: false,
+            mod_series_garantia: false,
+            mod_listas_precios: false,
+            mod_combos_promos: false,
+            mod_cuentas_corrientes: true,
+            mod_arca_fiscal: false,
+        }
+    }
+
+    /// Devuelve la configuración recomendada para un perfil de rubro desde `fixtures/contratos.json`.
     #[must_use]
     pub fn para_rubro(rubro: &str) -> Self {
-        match rubro {
-            "kiosco" => Self {
-                rubro_activo: "kiosco".to_string(),
-                mod_variantes: false,
-                mod_balanzas_ean13: false,
-                mod_lotes_vencimientos: true,
-                mod_series_garantia: false,
-                mod_listas_precios: false,
-                mod_combos_promos: true,
-                mod_cuentas_corrientes: true,
-                mod_arca_fiscal: false,
-            },
-            "almacen_fiambreria" => Self {
-                rubro_activo: "almacen_fiambreria".to_string(),
-                mod_variantes: false,
-                mod_balanzas_ean13: true,
-                mod_lotes_vencimientos: true,
-                mod_series_garantia: false,
-                mod_listas_precios: true,
-                mod_combos_promos: true,
-                mod_cuentas_corrientes: true,
-                mod_arca_fiscal: false,
-            },
-            "indumentaria" => Self {
-                rubro_activo: "indumentaria".to_string(),
-                mod_variantes: true,
-                mod_balanzas_ean13: false,
-                mod_lotes_vencimientos: false,
-                mod_series_garantia: false,
-                mod_listas_precios: true,
-                mod_combos_promos: true,
-                mod_cuentas_corrientes: true,
-                mod_arca_fiscal: false,
-            },
-            "ferreteria" => Self {
-                rubro_activo: "ferreteria".to_string(),
-                mod_variantes: true,
-                mod_balanzas_ean13: false,
-                mod_lotes_vencimientos: false,
-                mod_series_garantia: false,
-                mod_listas_precios: true,
-                mod_combos_promos: false,
-                mod_cuentas_corrientes: true,
-                mod_arca_fiscal: false,
-            },
-            "dietetica_farmacia" => Self {
-                rubro_activo: "dietetica_farmacia".to_string(),
-                mod_variantes: false,
-                mod_balanzas_ean13: true,
-                mod_lotes_vencimientos: true,
-                mod_series_garantia: false,
-                mod_listas_precios: false,
-                mod_combos_promos: true,
-                mod_cuentas_corrientes: true,
-                mod_arca_fiscal: false,
-            },
-            "electronica" => Self {
-                rubro_activo: "electronica".to_string(),
-                mod_variantes: true,
-                mod_balanzas_ean13: false,
-                mod_lotes_vencimientos: false,
-                mod_series_garantia: true,
-                mod_listas_precios: true,
-                mod_combos_promos: false,
-                mod_cuentas_corrientes: true,
-                mod_arca_fiscal: false,
-            },
-            _ => Self {
-                rubro_activo: "general".to_string(),
-                mod_variantes: false,
-                mod_balanzas_ean13: false,
-                mod_lotes_vencimientos: false,
-                mod_series_garantia: false,
-                mod_listas_precios: false,
-                mod_combos_promos: false,
-                mod_cuentas_corrientes: true,
-                mod_arca_fiscal: false,
-            },
+        let Ok(doc) = contratos::contratos() else {
+            return Self::general_respaldo();
+        };
+        if let Some(preset) = doc.presets_rubro.get(rubro) {
+            return Self::desde_preset(preset);
         }
+        doc.presets_rubro
+            .get("general")
+            .map_or_else(Self::general_respaldo, Self::desde_preset)
     }
 }
 
@@ -332,9 +291,12 @@ pub fn sembrar_maestros(conn: &Connection) -> Result<(), ErrorMostrador> {
     )?;
 
     // 9. Categoría base y usuario inicial si la base está vacía
+    let color_categoria = contratos::contratos()
+        .map(|c| c.color_categoria_default.as_str())
+        .unwrap_or("var(--cat-1)");
     conn.execute(
-        "INSERT OR IGNORE INTO categorias (nombre, color, orden, activa) VALUES ('General', 'a', 1, 1)",
-        [],
+        "INSERT OR IGNORE INTO categorias (nombre, color, orden, activa) VALUES ('General', ?1, 1, 1)",
+        [color_categoria],
     )?;
     let admin_rol_id: i64 =
         conn.query_row("SELECT id FROM roles WHERE codigo = 'admin'", [], |row| {

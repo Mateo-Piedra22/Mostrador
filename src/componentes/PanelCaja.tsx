@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { History, Printer, Wallet } from "lucide-react";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
@@ -13,7 +13,12 @@ import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
 import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "./ui/Tabs";
 import { usePerfil } from "../lib/ContextoPerfil";
-import { formatearCentavosEs, parsearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
+import {
+  formatearCentavosEs,
+  formatearCentavosParaInput,
+  parsearCentavosEs,
+  parsearEnteroNoNegativo,
+} from "../lib/dinero";
 import { etiquetaMovimientoCaja } from "../lib/etiquetas";
 import { turnoAReporteZ } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
@@ -50,7 +55,8 @@ export function PanelCaja() {
   const [conteosBorrador, setConteosBorrador] = useState<Record<number, string>>({});
   const [modoArqueo, setModoArqueo] = useState<"billetes" | "manual">("billetes");
   const [confirmarCierre, setConfirmarCierre] = useState(false);
-  const [fondoTexto, setFondoTexto] = useState("50000");
+  const [fondoTexto, setFondoTexto] = useState("");
+  const fondoEditadoRef = useRef(false);
   const [movTipo, setMovTipo] = useState<"ingreso" | "egreso" | "retiro">("egreso");
   const [movConcepto, setMovConcepto] = useState("");
   const [movMonto, setMovMonto] = useState("");
@@ -71,6 +77,12 @@ export function PanelCaja() {
       setTurno(t);
       setHistorial(hs);
       setDenominaciones(ds);
+      if (!t && !fondoEditadoRef.current) {
+        const ultimoCerrado = hs.find((h) => !h.abierto && h.cerrado_en);
+        if (ultimoCerrado && ultimoCerrado.contado_centavos > 0) {
+          setFondoTexto(formatearCentavosParaInput(ultimoCerrado.contado_centavos));
+        }
+      }
     } catch (err) {
       setAviso({
         tipo: "err",
@@ -128,6 +140,7 @@ export function PanelCaja() {
     try {
       const res = await abrirTurno(fondo, "Apertura de turno");
       setTurno(res);
+      fondoEditadoRef.current = false;
       emitirDatosActualizados();
       await cargar();
       setAviso({ tipo: "ok", texto: `Turno #${res.id} abierto.` });
@@ -385,8 +398,12 @@ export function PanelCaja() {
                   type="text"
                   inputMode="decimal"
                   className="mono"
+                  placeholder="0,00"
                   value={fondoTexto}
-                  onChange={(e) => setFondoTexto(e.target.value)}
+                  onChange={(e) => {
+                    fondoEditadoRef.current = true;
+                    setFondoTexto(e.target.value);
+                  }}
                 />
               </div>
               <button type="submit" className="btn btn-primario" disabled={procesando}>

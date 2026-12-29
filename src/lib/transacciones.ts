@@ -2,6 +2,7 @@
  * Cliente tipado IPC para el core transaccional de ventas, caja, clientes y presupuestos.
  */
 
+import { CLAVE_SESION_CARRITO_FALLBACK } from "./constantes";
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 
 export interface MedioPago {
@@ -394,7 +395,9 @@ export async function listarProductosPos(
   });
 }
 
-export async function obtenerCarritoYEsperas(claveSesion = "caja-1"): Promise<CarritoYEsperas> {
+export async function obtenerCarritoYEsperas(
+  claveSesion = CLAVE_SESION_CARRITO_FALLBACK,
+): Promise<CarritoYEsperas> {
   if (!enEntornoTauri()) {
     return {
       activo: {
@@ -415,7 +418,7 @@ export async function obtenerCarritoYEsperas(claveSesion = "caja-1"): Promise<Ca
 
 export async function guardarCarritoActivo(
   estado: EstadoCarrito,
-  claveSesion = "caja-1",
+  claveSesion = CLAVE_SESION_CARRITO_FALLBACK,
 ): Promise<void> {
   if (!enEntornoTauri()) return;
   await invocarSeguro("guardar_carrito_activo", {
@@ -428,7 +431,7 @@ export async function guardarCarritoActivo(
 export async function aparcarCarrito(
   etiqueta: string,
   estado: EstadoCarrito,
-  claveSesion = "caja-1",
+  claveSesion = CLAVE_SESION_CARRITO_FALLBACK,
 ): Promise<CarritoYEsperas> {
   return invocarSeguro<CarritoYEsperas>("aparcar_carrito", {
     token: obtenerTokenSesion(),
@@ -440,7 +443,7 @@ export async function aparcarCarrito(
 
 export async function retomarCarrito(
   esperaId: number,
-  claveSesion = "caja-1",
+  claveSesion = CLAVE_SESION_CARRITO_FALLBACK,
 ): Promise<CarritoYEsperas> {
   return invocarSeguro<CarritoYEsperas>("retomar_carrito", {
     token: obtenerTokenSesion(),

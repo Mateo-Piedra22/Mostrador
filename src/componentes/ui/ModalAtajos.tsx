@@ -9,15 +9,6 @@ import { useModalAccesible } from "./useModalAccesible";
 
 const GRUPOS: readonly GrupoAtajo[] = ["Globales", "Vender"];
 
-const FILA = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center",
-  gap: 12,
-  padding: "5px 0",
-  borderBottom: "1px solid var(--line)",
-} as const;
-
 export function ModalAtajos({
   abierto,
   onCerrar,
@@ -68,12 +59,12 @@ export function ModalAtajos({
         </button>
       </div>
       <div className="modal-body">
-        <div className="form-stack" style={{ gap: 10 }}>
+        <div className="form-stack atajos-grupos">
           {GRUPOS.map((grupo) => (
-            <div key={grupo} className="form-stack" style={{ gap: 6 }}>
+            <div key={grupo} className="form-stack atajos-grupo">
               <div className="sb-grupo-titulo">{grupo}</div>
               {ATAJOS.filter((a) => a.grupo === grupo).map((atajo) => (
-                <div key={atajo.clave} style={FILA}>
+                <div key={atajo.clave} className="atajos-fila">
                   <span>{atajo.descripcion}</span>
                   <kbd>{atajo.clave}</kbd>
                 </div>

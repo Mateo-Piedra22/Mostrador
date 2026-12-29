@@ -3,16 +3,18 @@
  *
  * Verifica en `src/` (excluyendo `*.test.*`, `test-setup.ts` y `src/test-utils/`):
  * 1. Cero colores literales (`#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA`, `rgb()`, `rgba()`,
- *    `hsl()`, `hsla()`, `oklch()`, `oklab()`, `hwb()`, `lab()`, `lch()`) fuera de `src/estilos/tokens.css`,
- *    incluyendo estilos en línea.
+ *    `hsl()`, `hsla()`, `oklch()`, `oklab()`, `hwb()`, `lab()`, `lch()`, y colores nombrados
+ *    CSS/SVG como `white`, `black`, `red`, `blue`, `gray`, `grey`, etc.) fuera de
+ *    `src/estilos/tokens.css`, incluyendo estilos en línea.
  * 2. Cero usos del typo histórico `.tabla-wrap`.
- * 3. Cero usos (incluso multilínea, ignorando comentarios) de `dangerouslySetInnerHTML`,
+ * 3. Cero `style={{...}}` fuera de la allowlist dinámica documentada.
+ * 4. Cero usos (incluso multilínea, ignorando comentarios) de `dangerouslySetInnerHTML`,
  *    `eval(`, `new Function(`, `.innerHTML`/`.outerHTML`, `document.write(`,
  *    popups nativos (`alert`/`confirm`/`prompt`), `console.log`/`debug`/`info`,
  *    `window.open(` sin `noopener` ni `target="_blank"` sin `rel="noopener noreferrer"`.
- * 4. Cero imports de `sonner` fuera de `src/componentes/ui/AvisosToast.tsx` y `src/lib/avisos.ts`.
- * 5. Cero `parseFloat(` ni `.toFixed(` en `src/componentes/` y `src/lib/`.
- * 6. Cero términos técnicos prohibidos en copy visible de UI estándar y strings de usuario
+ * 5. Cero imports de `sonner` fuera de `src/componentes/ui/AvisosToast.tsx` y `src/lib/avisos.ts`.
+ * 6. Cero `parseFloat(` ni `.toFixed(` en `src/componentes/` y `src/lib/`.
+ * 7. Cero términos técnicos prohibidos en copy visible de UI estándar y strings de usuario
  *    en `src/lib/` (salvo bloques marcados explícitamente como diagnóstico técnico).
  *
  * Uso:
@@ -32,11 +34,176 @@ const ARCHIVOS_PERMITIDOS_SONNER = new Set([
   "src/componentes/ui/AvisosToast.tsx",
   "src/lib/avisos.ts",
 ]);
+const ARCHIVOS_PERMITIDOS_STYLE_INLINE = new Set([
+  "src/componentes/ui/AvisosToast.tsx",
+  "src/componentes/ui/MenuUsuario.tsx",
+  "src/componentes/ui/PopoverAlertas.tsx",
+  "src/componentes/ui/TablaDatos.tsx",
+  "src/componentes/catalogo/TabProductos.tsx",
+]);
 
 const EXTENSIONES_REVISADAS = new Set([".ts", ".tsx", ".css"]);
 
 const REGEX_HEX = /(?<![\w/&])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})\b/g;
 const REGEX_COLOR_FN = /\b(?:rgba?|hsla?|oklch|oklab|hwb|lab|lch)\s*\(/gi;
+const COLORES_NOMBRADOS = [
+  "aliceblue",
+  "antiquewhite",
+  "aqua",
+  "aquamarine",
+  "azure",
+  "beige",
+  "bisque",
+  "black",
+  "blanchedalmond",
+  "blue",
+  "blueviolet",
+  "brown",
+  "burlywood",
+  "cadetblue",
+  "chartreuse",
+  "chocolate",
+  "coral",
+  "cornflowerblue",
+  "cornsilk",
+  "crimson",
+  "cyan",
+  "darkblue",
+  "darkcyan",
+  "darkgoldenrod",
+  "darkgray",
+  "darkgreen",
+  "darkgrey",
+  "darkkhaki",
+  "darkmagenta",
+  "darkolivegreen",
+  "darkorange",
+  "darkorchid",
+  "darkred",
+  "darksalmon",
+  "darkseagreen",
+  "darkslateblue",
+  "darkslategray",
+  "darkslategrey",
+  "darkturquoise",
+  "darkviolet",
+  "deeppink",
+  "deepskyblue",
+  "dimgray",
+  "dimgrey",
+  "dodgerblue",
+  "firebrick",
+  "floralwhite",
+  "forestgreen",
+  "fuchsia",
+  "gainsboro",
+  "ghostwhite",
+  "gold",
+  "goldenrod",
+  "gray",
+  "green",
+  "greenyellow",
+  "grey",
+  "honeydew",
+  "hotpink",
+  "indianred",
+  "indigo",
+  "ivory",
+  "khaki",
+  "lavender",
+  "lavenderblush",
+  "lawngreen",
+  "lemonchiffon",
+  "lightblue",
+  "lightcoral",
+  "lightcyan",
+  "lightgoldenrodyellow",
+  "lightgray",
+  "lightgreen",
+  "lightgrey",
+  "lightpink",
+  "lightsalmon",
+  "lightseagreen",
+  "lightskyblue",
+  "lightslategray",
+  "lightslategrey",
+  "lightsteelblue",
+  "lightyellow",
+  "lime",
+  "limegreen",
+  "linen",
+  "magenta",
+  "maroon",
+  "mediumaquamarine",
+  "mediumblue",
+  "mediumorchid",
+  "mediumpurple",
+  "mediumseagreen",
+  "mediumslateblue",
+  "mediumspringgreen",
+  "mediumturquoise",
+  "mediumvioletred",
+  "midnightblue",
+  "mintcream",
+  "mistyrose",
+  "moccasin",
+  "navajowhite",
+  "navy",
+  "oldlace",
+  "olive",
+  "olivedrab",
+  "orange",
+  "orangered",
+  "orchid",
+  "palegoldenrod",
+  "palegreen",
+  "paleturquoise",
+  "palevioletred",
+  "papayawhip",
+  "peachpuff",
+  "peru",
+  "pink",
+  "plum",
+  "powderblue",
+  "purple",
+  "rebeccapurple",
+  "red",
+  "rosybrown",
+  "royalblue",
+  "saddlebrown",
+  "salmon",
+  "sandybrown",
+  "seagreen",
+  "seashell",
+  "sienna",
+  "silver",
+  "skyblue",
+  "slateblue",
+  "slategray",
+  "slategrey",
+  "snow",
+  "springgreen",
+  "steelblue",
+  "tan",
+  "teal",
+  "thistle",
+  "tomato",
+  "turquoise",
+  "violet",
+  "wheat",
+  "white",
+  "whitesmoke",
+  "yellow",
+  "yellowgreen",
+];
+const REGEX_COLOR_NOMBRADO = new RegExp(`(?<![\\w#-])(?:${COLORES_NOMBRADOS.join("|")})(?![\\w-])`, "gi");
+const REGEX_DECL_COLOR_CSS =
+  /(?<![\w-])(?:color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|fill|stroke|box-shadow|text-shadow|caret-color|accent-color|text-decoration-color|column-rule-color|stop-color|flood-color|lighting-color|scrollbar-color)\s*:\s*([^;{}]+)/gi;
+const REGEX_ATTR_COLOR_SVG =
+  /(?<![\w-])(?:fill|stroke|stopColor|stop-color|floodColor|flood-color|color|bgColor|bgcolor)\s*=\s*(?:\\?["']([^"'\\]*)\\?["']|\{\s*["'`]([^"'`]*)["'`]\s*\})/gi;
+const REGEX_PROP_COLOR_OBJ =
+  /(?:^|[,{\s])(?:color|background|backgroundColor|border|borderColor|borderTop|borderRight|borderBottom|borderLeft|borderTopColor|borderRightColor|borderBottomColor|borderLeftColor|outline|outlineColor|fill|stroke|stopColor|caretColor|accentColor|textDecorationColor|boxShadow|textShadow)\s*:\s*["'`]([^"'`]*)["'`]/gi;
+const REGEX_STYLE_INLINE_OBJ = /\bstyle\s*=\s*\{\{/g;
 const REGEX_POPUP_NATIVO =
   /(?:^|[^\w.$])(?:(?:window|globalThis|self)\.)?(?:alert|confirm|prompt)\s*\(/g;
 const REGEX_CONSOLE_LOG = /\bconsole\.(?:log|debug|info)\s*\(/g;
@@ -194,6 +361,41 @@ function primeraLineaSnippet(texto, indice) {
   return texto.slice(inicio, fin === -1 ? texto.length : fin).trim();
 }
 
+function limpiarRefsNoColor(valor) {
+  let actual = valor.replace(/url\s*\([^)]*\)/gi, " ");
+  let previo = "";
+  while (actual !== previo) {
+    previo = actual;
+    actual = actual.replace(/var\s*\([^()]*\)/gi, " ");
+  }
+  return actual;
+}
+
+function revisarColoresNombrados(sinComentarios, esCss, rel, hallazgos) {
+  const regexes = esCss
+    ? [REGEX_DECL_COLOR_CSS]
+    : [REGEX_ATTR_COLOR_SVG, REGEX_PROP_COLOR_OBJ];
+
+  for (const regex of regexes) {
+    regex.lastIndex = 0;
+    let m;
+    while ((m = regex.exec(sinComentarios)) !== null) {
+      const valorCrudo = m[1] ?? m[2] ?? "";
+      if (!valorCrudo) continue;
+      const limpio = limpiarRefsNoColor(valorCrudo);
+      const coincidencias = limpio.match(REGEX_COLOR_NOMBRADO);
+      if (coincidencias && coincidencias.length > 0) {
+        hallazgos.push({
+          regla: "sin-color-nombrado",
+          archivo: rel,
+          linea: calcularLinea(sinComentarios, m.index),
+          detalle: `${[...new Set(coincidencias.map((c) => c.toLowerCase()))].join(", ")} en: ${primeraLineaSnippet(sinComentarios, m.index)}`,
+        });
+      }
+    }
+  }
+}
+
 function revisarCoincidencias(texto, regex, regla, rel, hallazgos) {
   regex.lastIndex = 0;
   let m;
@@ -300,7 +502,14 @@ for (const abs of archivos) {
   const sinComentarios = quitarComentariosConservandoLineas(crudo, esCss);
   const sinCadenas = esCss ? sinComentarios : quitarLiteralesCadena(sinComentarios);
 
+  if (!permiteHex) {
+    revisarColoresNombrados(sinComentarios, esCss, rel, hallazgos);
+  }
+
   if (!esCss) {
+    if (rel.endsWith(".tsx") && !ARCHIVOS_PERMITIDOS_STYLE_INLINE.has(rel)) {
+      revisarCoincidencias(sinCadenas, REGEX_STYLE_INLINE_OBJ, "sin-style-inline", rel, hallazgos);
+    }
     revisarTargetBlank(sinComentarios, rel, hallazgos);
     revisarWindowOpen(sinComentarios, rel, hallazgos);
     revisarCoincidencias(sinCadenas, /\bdangerouslySetInnerHTML\b/g, "sin-xss", rel, hallazgos);

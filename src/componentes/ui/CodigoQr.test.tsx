@@ -121,7 +121,7 @@ describe("CodigoQr", () => {
     expect(toastSuccessMock).not.toHaveBeenCalled();
   });
 
-  it("descarga un archivo SVG válido con el contenido de la geometría", () => {
+  it("descarga un archivo SVG válido usando tokens CSS sin colores nombrados white/black", async () => {
     let blobCapturado: Blob | null = null;
     const createObjectURL = vi.fn((blob: Blob) => {
       blobCapturado = blob;
@@ -147,6 +147,14 @@ describe("CodigoQr", () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(blobCapturado).toBeInstanceOf(Blob);
     expect((blobCapturado as Blob | null)?.type).toBe("image/svg+xml;charset=utf-8");
+    const svgTexto = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+      reader.onerror = () => reject(reader.error ?? new Error("Error leyendo blob SVG"));
+      reader.readAsText(blobCapturado as Blob);
+    });
+    expect(svgTexto).not.toContain('fill="white"');
+    expect(svgTexto).not.toContain('fill="black"');
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:qr-mock");
   });

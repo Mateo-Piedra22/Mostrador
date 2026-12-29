@@ -7,32 +7,15 @@ import type {
   DatosComprobante,
   ItemComprobante,
 } from "../componentes/comprobantes/ComprobanteImprimible";
+import { etiquetaCondicionIvaLarga } from "./constantes";
 import { calcularIvaIncluido, parsearEnteroNoNegativo } from "./dinero";
 import type { PerfilComercio } from "./perfil";
 import type { ComprobanteVentaDto } from "./reportes_impresion";
 import type { PresupuestoDetalle, TurnoCaja, VentaDetalle } from "./transacciones";
 
-const ETIQUETAS_CONDICION_IVA: Record<string, string> = {
-  consumidor_final: "Consumidor Final",
-  cf: "Consumidor Final",
-  responsable_inscripto: "Responsable Inscripto",
-  ri: "Responsable Inscripto",
-  monotributo: "Responsable Monotributo",
-  responsable_monotributo: "Responsable Monotributo",
-  exento: "IVA Sujeto Exento",
-  sujeto_exento: "IVA Sujeto Exento",
-  no_responsable: "No Responsable",
-  no_categorizado: "Sujeto No Categorizado",
-  proveedor_exterior: "Proveedor del Exterior",
-  cliente_exterior: "Cliente del Exterior",
-  iva_no_alcanzado: "IVA No Alcanzado",
-};
-
 /** Convierte un código de condición frente al IVA del backend en etiqueta legible `es-AR`. */
 export function formatearCondicionIva(raw: string): string | undefined {
-  const limpio = raw.trim();
-  if (!limpio) return undefined;
-  return ETIQUETAS_CONDICION_IVA[limpio.toLowerCase()] ?? limpio;
+  return etiquetaCondicionIvaLarga(raw);
 }
 
 function calcularFechaVencimientoEs(fecha: string, validoDias: number): string | undefined {

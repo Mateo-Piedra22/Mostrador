@@ -60,12 +60,18 @@ function formatearBpsParaInput(bps: number): string {
     : sinPorcentaje;
 }
 
+export function claveColorCategoria(color: string | undefined): string {
+  const token = tokenCategoria(color);
+  const coincidencia = /^var\(--(cat-[1-8])\)$/.exec(token);
+  return coincidencia?.[1] ?? "cat-1";
+}
+
 function SwatchCategoria({ color }: { color: string }) {
   return (
     <span
       aria-hidden="true"
       className="cat-swatch cat-swatch-md"
-      style={{ backgroundColor: tokenCategoria(color) }}
+      data-cat-color={claveColorCategoria(color)}
     />
   );
 }

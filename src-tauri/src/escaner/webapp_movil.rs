@@ -136,9 +136,9 @@ pub const HTML_VIA_B: &str = r#"<!doctype html>
 </html>
 "#;
 
-/// CSS embebido con paleta oficial Mostrador (`#1D4ED8`, `#0F172A`), objetivos táctiles `>= 48px`.
+/// CSS embebido sincronizado con los tokens `obsidiana` de `src/estilos/tokens.css`, objetivos táctiles `>= 48px`.
 pub const CSS_MOVIL: &str = r#"
-:root{color-scheme:dark light;--bg:#0f172a;--card:#1e293b;--line:#334155;--fg:#f8fafc;--muted:#94a3b8;--accent:#1d4ed8;--accent-fg:#ffffff;--ok:#16a34a;--err:#dc2626}
+:root{color-scheme:dark light;--bg:#0b0f17;--card:#111827;--line:#5c6f8b;--fg:#f8fafc;--muted:#cbd5e1;--accent:#2563eb;--accent-fg:#ffffff;--ok:#10b981;--err:#ef4444;--warn:#fcd34d;--warn-bg:#451a03;--visor-bg:#080b12;--guia:#60a5fa}
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);min-height:100dvh}
 .contenedor{max-width:480px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:12px}
@@ -159,17 +159,17 @@ body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;bac
 .btn-bloque{width:100%}
 .acciones{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .manual{display:grid;grid-template-columns:1fr auto;gap:8px}
-.visor-wrap{position:relative;width:100%;aspect-ratio:4/3;background:#020617;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.visor-wrap{position:relative;width:100%;aspect-ratio:4/3;background:var(--visor-bg);border-radius:10px;overflow:hidden;border:1px solid var(--line)}
 .visor{width:100%;height:100%;object-fit:cover}
-.guia{position:absolute;inset:18% 12%;border:2px solid #60a5fa;border-radius:10px;pointer-events:none}
+.guia{position:absolute;inset:18% 12%;border:2px solid var(--guia);border-radius:10px;pointer-events:none}
 .sas{display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--accent)}
 .sas-lbl{font-size:.82rem;color:var(--muted)}
 .sas-num{font-size:2rem;letter-spacing:.25em;font-variant-numeric:tabular-nums}
 .resultado{padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);font-size:.95rem;line-height:1.4}
 .resultado.ok{border-color:var(--ok)}
 .resultado.err{border-color:var(--err)}
-.cola{font-size:.85rem;color:#fbbf24}
-.banner{padding:10px 12px;border-radius:10px;border:1px solid #fbbf24;background:#1e293b;color:#fbbf24;font-size:.9rem;line-height:1.4}
+.cola{font-size:.85rem;color:var(--warn)}
+.banner{padding:10px 12px;border-radius:10px;border:1px solid var(--warn);background:var(--warn-bg);color:var(--warn);font-size:.9rem;line-height:1.4}
 .oculto,.oculto-file{display:none}
 .cert-box{gap:10px}
 "#;
@@ -765,3 +765,105 @@ pub const JS_MOVIL: &str = r#"
   guardarCola(leerCola());
 })();
 "#;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn extraer_vars_hex(bloque: &str) -> BTreeMap<String, String> {
+        let mut mapa = BTreeMap::new();
+        for segmento in bloque.split([';', '\n', '{', '}']) {
+            let limpio = segmento.trim();
+            if !limpio.starts_with("--") {
+                continue;
+            }
+            let Some((clave, valor_raw)) = limpio.split_once(':') else {
+                continue;
+            };
+            let valor_sin_comentario = valor_raw.split("/*").next().unwrap_or(valor_raw).trim();
+            if valor_sin_comentario.starts_with('#') {
+                mapa.insert(
+                    clave.trim().to_string(),
+                    valor_sin_comentario.to_ascii_lowercase(),
+                );
+            }
+        }
+        mapa
+    }
+
+    #[test]
+    fn css_movil_coincide_exactamente_con_tokens_obsidiana() -> Result<(), String> {
+        let tokens_css = include_str!("../../../src/estilos/tokens.css");
+        let selector = ":root[data-theme=\"obsidiana\"] {";
+        let inicio_obs = tokens_css.find(selector).ok_or_else(|| {
+            "No se encontró :root[data-theme=\"obsidiana\"] en tokens.css.".to_string()
+        })? + selector.len();
+        let resto_obs = tokens_css
+            .get(inicio_obs..)
+            .ok_or_else(|| "Rango inválido en tokens.css.".to_string())?;
+        let fin_obs = resto_obs
+            .find('}')
+            .ok_or_else(|| "Falta cierre del bloque obsidiana en tokens.css.".to_string())?;
+        let bloque_obs = resto_obs
+            .get(..fin_obs)
+            .ok_or_else(|| "Bloque obsidiana inválido en tokens.css.".to_string())?;
+        let tokens_obs = extraer_vars_hex(bloque_obs);
+
+        let inicio_root = CSS_MOVIL
+            .find(":root{")
+            .ok_or_else(|| "No se encontró :root{} en CSS_MOVIL.".to_string())?
+            + ":root{".len();
+        let resto_root = CSS_MOVIL
+            .get(inicio_root..)
+            .ok_or_else(|| "Rango inválido en CSS_MOVIL.".to_string())?;
+        let fin_root = resto_root
+            .find('}')
+            .ok_or_else(|| "Falta cierre de :root{} en CSS_MOVIL.".to_string())?;
+        let bloque_root = resto_root
+            .get(..fin_root)
+            .ok_or_else(|| "Bloque :root{} inválido en CSS_MOVIL.".to_string())?;
+        let cuerpo_sin_root = resto_root
+            .get(fin_root + 1..)
+            .ok_or_else(|| "Falta cuerpo CSS después de :root{}.".to_string())?;
+
+        // Ninguna regla fuera de :root puede contener literales hex sueltos.
+        assert!(
+            !cuerpo_sin_root.contains('#'),
+            "CSS_MOVIL no debe contener colores hex fuera de :root{{}}."
+        );
+
+        let vars_movil = extraer_vars_hex(bloque_root);
+        let mapeo: &[(&str, &str)] = &[
+            ("--bg", "--bg"),
+            ("--card", "--surface"),
+            ("--line", "--line"),
+            ("--fg", "--ink"),
+            ("--muted", "--ink-muted"),
+            ("--accent", "--accent"),
+            ("--accent-fg", "--accent-ink"),
+            ("--ok", "--ok"),
+            ("--err", "--err"),
+            ("--warn", "--warn-text"),
+            ("--warn-bg", "--warn-soft"),
+            ("--visor-bg", "--sidebar-bg"),
+            ("--guia", "--focus-ring"),
+        ];
+
+        assert_eq!(vars_movil.len(), mapeo.len());
+        for (var_movil, token_css) in mapeo {
+            let hex_movil = vars_movil
+                .get(*var_movil)
+                .ok_or_else(|| format!("Falta {var_movil} en CSS_MOVIL."))?;
+            let hex_token = tokens_obs
+                .get(*token_css)
+                .ok_or_else(|| format!("Falta {token_css} en tokens.css obsidiana."))?;
+            assert_eq!(
+                hex_movil, hex_token,
+                "Desfase entre CSS_MOVIL {var_movil} ({hex_movil}) y tokens.css {token_css} ({hex_token})."
+            );
+        }
+        Ok(())
+    }
+}

@@ -3,6 +3,7 @@
  * Mantiene paridad con `src-tauri/src/transacciones/ventas.rs` y `src-tauri/src/core/dinero.rs`.
  */
 
+import { CLAVE_SESION_CARRITO_FALLBACK } from "../../lib/constantes";
 import {
   aplicarBpsHalfUp,
   calcularIvaIncluido,
@@ -18,7 +19,7 @@ import type {
 } from "../../lib/transacciones";
 
 export const LIMITE_CATALOGO_POS = 500;
-export const CLAVE_SESION_CARRITO_DEFAULT = "caja-1";
+export const CLAVE_SESION_CARRITO_DEFAULT = CLAVE_SESION_CARRITO_FALLBACK;
 
 export const ESTADO_CARRITO_VACIO: EstadoCarrito = {
   lineas: [],

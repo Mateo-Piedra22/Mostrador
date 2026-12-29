@@ -225,13 +225,13 @@ export function PosCatalogo({
                 p.stock_milli <= 0;
               const agotadoEnTicket = !sinStockInicial && restante !== null && restante <= 0;
               const bloqueado = sinStockInicial || agotadoEnTicket;
-              const umbralBajo =
-                p.stock_min_milli && p.stock_min_milli > 0 ? p.stock_min_milli : 5000;
+              const umbralBajo = p.stock_min_milli ?? 0;
               const stockBajo =
                 !sinStockInicial &&
                 !agotadoEnTicket &&
                 p.controla_stock &&
                 !p.es_combo &&
+                umbralBajo > 0 &&
                 (restante ?? p.stock_milli) <= umbralBajo;
               const enTicket = cantidadEnTicketPorId.get(p.id) ?? 0;
 

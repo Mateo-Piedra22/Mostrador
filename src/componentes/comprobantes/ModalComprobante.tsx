@@ -154,7 +154,7 @@ export function ModalComprobante({
       </div>
 
       <div className="modal-body form-stack">
-        <div className="acciones-fila no-print" style={{ justifyContent: "space-between" }}>
+        <div className="acciones-fila no-print justify-between">
           <div className="acciones-fila" role="group" aria-label="Formato de papel">
             {(["58mm", "80mm", "a4"] as const).map((fmt) => (
               <button

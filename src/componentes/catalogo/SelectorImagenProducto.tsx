@@ -19,22 +19,26 @@ function obtenerIniciales(nombre: string): string {
   return `${(palabras[0] ?? "P")[0] ?? ""}${(palabras[1] ?? "R")[0] ?? ""}`.toUpperCase();
 }
 
+function claseTamanoMiniatura(tamano: number): string {
+  if (tamano <= 32) return "miniatura-32";
+  if (tamano <= 36) return "miniatura-36";
+  if (tamano >= 80) return "miniatura-80";
+  return "miniatura-48";
+}
+
 /** Miniatura reutilizable con `width`/`height` fijos, `loading="lazy"` y `decoding="async"`. */
 export function MiniaturaProducto({
   src,
   alt,
   nombre,
-  colorFondo = "var(--cat-default-bg)",
-  colorTexto = "var(--cat-default-ink)",
   tamano = 48,
 }: {
   src?: string | null | undefined;
   alt?: string | undefined;
   nombre: string;
-  colorFondo?: string | undefined;
-  colorTexto?: string | undefined;
   tamano?: number | undefined;
 }) {
+  const claseTam = claseTamanoMiniatura(tamano);
   if (src) {
     return (
       <img
@@ -44,37 +48,14 @@ export function MiniaturaProducto({
         height={tamano}
         loading="lazy"
         decoding="async"
-        style={{
-          width: tamano,
-          height: tamano,
-          aspectRatio: "1 / 1",
-          objectFit: "cover",
-          borderRadius: 6,
-          border: "1px solid var(--line)",
-          background: "var(--surface-sub)",
-          flexShrink: 0,
-        }}
+        className={`miniatura-producto miniatura-img ${claseTam}`}
       />
     );
   }
   return (
     <span
       aria-hidden="true"
-      style={{
-        width: tamano,
-        height: tamano,
-        aspectRatio: "1 / 1",
-        borderRadius: 6,
-        background: colorFondo,
-        color: colorTexto,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        fontWeight: 700,
-        fontSize: Math.max(11, Math.round(tamano * 0.32)),
-        border: "1px solid var(--line)",
-        flexShrink: 0,
-      }}
+      className={`miniatura-producto miniatura-placeholder ${claseTam}`}
     >
       {obtenerIniciales(nombre)}
     </span>
@@ -141,28 +122,22 @@ export function SelectorImagenProducto({
 
   return (
     <div
-      className="form-stack"
+      className={`form-stack selector-imagen-drop ${arrastrando ? "arrastrando" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
         if (!deshabilitado && !cargando) setArrastrando(true);
       }}
       onDragLeave={() => setArrastrando(false)}
       onDrop={manejarDrop}
-      style={{
-        border: arrastrando ? "2px dashed var(--accent)" : "1px dashed var(--line-strong)",
-        borderRadius: "var(--radius-sm)",
-        padding: 12,
-        background: arrastrando ? "var(--accent-soft)" : "var(--surface-sub)",
-      }}
     >
-      <div className="acciones-fila" style={{ alignItems: "center" }}>
+      <div className="acciones-fila selector-imagen-fila">
         <MiniaturaProducto
           src={dataUrl}
           alt={alt || nombreReferencia}
           nombre={nombreReferencia || "Producto"}
           tamano={80}
         />
-        <div className="form-stack" style={{ flex: "1 1 100%", minWidth: 0, gap: 8 }}>
+        <div className="form-stack selector-imagen-campos">
           <div className="campo">
             <label htmlFor={inputId}>
               Texto alternativo (accesibilidad)

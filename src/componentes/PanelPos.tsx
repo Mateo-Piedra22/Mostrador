@@ -187,7 +187,7 @@ export function PanelPos() {
   const [nota, setNota] = useState("");
   const [presupuestoId, setPresupuestoId] = useState<number | null>(null);
   const [tramos, setTramos] = useState<TramoPagoUi[]>([
-    { id: "p-1", codigo: "efectivo", montoTexto: "", cuotas: 1, referencia: "" },
+    { id: "p-1", codigo: "", montoTexto: "", cuotas: 1, referencia: "" },
   ]);
   const [abonadoTexto, setAbonadoTexto] = useState("");
   const [tokenAutorizacion, setTokenAutorizacion] = useState<string | null>(null);
@@ -249,7 +249,7 @@ export function PanelPos() {
   const lineasRef = useRef<LineaCarrito[]>(lineas);
   lineasRef.current = lineas;
 
-  const claveSesion = CLAVE_SESION_CARRITO_DEFAULT;
+  const claveSesion = turnoActivo ? `caja-${turnoActivo.caja_id}` : CLAVE_SESION_CARRITO_DEFAULT;
 
   const errorDescuento = useMemo(() => {
     const limpio = descuentoTexto.trim();
@@ -410,7 +410,8 @@ export function PanelPos() {
         setProductos(prods);
         cargarThumbsDe(prods);
       }
-      setMedios(mps);
+      const mpsOrdenados = [...mps].sort((a, b) => a.orden - b.orden);
+      setMedios(mpsOrdenados);
       setClientes(clis);
       setListasPrecios(lsts);
       setCategorias(cats);
@@ -435,10 +436,11 @@ export function PanelPos() {
       setClienteId(ce.activo.cliente_id);
       setNota(ce.activo.nota);
       setPresupuestoId(ce.activo.presupuesto_origen_id);
-      if (mps[0]) {
-        const primerCodigo = mps[0].codigo;
+      const primerMedio = mpsOrdenados.find((m) => m.activo) ?? mpsOrdenados[0];
+      if (primerMedio) {
+        const primerCodigo = primerMedio.codigo;
         setTramos((prev) =>
-          prev.length === 1 && !mps.some((m) => m.codigo === prev[0]?.codigo)
+          prev.length === 1 && (!prev[0]?.codigo || !mpsOrdenados.some((m) => m.codigo === prev[0]?.codigo))
             ? [{ id: "p-1", codigo: primerCodigo, montoTexto: "", cuotas: 1, referencia: "" }]
             : prev,
         );
@@ -626,8 +628,8 @@ export function PanelPos() {
         return false;
       }
       if (soloBajoStock) {
-        const min = p.stock_min_milli && p.stock_min_milli > 0 ? p.stock_min_milli : 5000;
-        if (!p.controla_stock || p.es_combo || p.stock_milli <= 0 || p.stock_milli > min) {
+        const min = p.stock_min_milli ?? 0;
+        if (!p.controla_stock || p.es_combo || p.stock_milli <= 0 || min <= 0 || p.stock_milli > min) {
           return false;
         }
       }
@@ -1501,11 +1503,20 @@ export function PanelPos() {
       notaLineaTimerRef.current = null;
     }
 
+    const codigoPrincipal = tramos[0]?.codigo || medios[0]?.codigo || "";
+    if (tramos.length === 1 && !codigoPrincipal) {
+      notificar({
+        id: "pos-sin-medio-pago",
+        tono: "error",
+        texto: "No hay medios de pago activos configurados.",
+      });
+      return;
+    }
     const pagos =
       tramos.length === 1
         ? [
             {
-              medio_pago_codigo: tramos[0]?.codigo ?? "efectivo",
+              medio_pago_codigo: codigoPrincipal,
               monto_centavos: calculo.totalNeto,
               cuotas: tramos[0]?.cuotas ?? 1,
               referencia: tramos[0]?.referencia ?? "",
@@ -1558,7 +1569,7 @@ export function PanelPos() {
       setTramos([
         {
           id: "p-1",
-          codigo: medios[0]?.codigo ?? "efectivo",
+          codigo: medios[0]?.codigo ?? "",
           montoTexto: "",
           cuotas: 1,
           referencia: "",

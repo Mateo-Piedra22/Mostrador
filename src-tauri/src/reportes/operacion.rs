@@ -32,6 +32,12 @@ pub const ALERTA_IDS_VALIDAS: &[&str] = &[
     "cert_arca_vence_dias",
 ];
 
+/// Umbral en días para marcar como crítico el vencimiento del certificado X.509 de ARCA.
+pub const UMBRAL_CERT_ARCA_CRITICO_DIAS: i64 = 15;
+
+/// Umbral en días para avisar preventivamente el vencimiento del certificado X.509 de ARCA.
+pub const UMBRAL_CERT_ARCA_AVISO_DIAS: i64 = 30;
+
 /// IDs de alertas críticas globales que requieren `config.manage` o `reports.view` para
 /// descartarse o restaurarse cuando la seguridad por PIN está activa.
 pub const ALERTA_IDS_CRITICAS: &[&str] = &[
@@ -79,7 +85,14 @@ pub struct AlertasOperativas {
     /// Cantidad de lotes con stock cuya fecha de vencimiento ya pasó.
     pub lotes_vencidos: i64,
     /// Horas de atraso respecto a `frecuencia_horas` (`Some(0)` si nunca se hizo respaldo automático; `None` si está al día o deshabilitado).
+    /// Se conserva por compatibilidad; equivale a [`Self::horas_atraso`].
     pub respaldo_atrasado_horas: Option<i64>,
+    /// Horas reales transcurridas desde el último respaldo registrado (`None` si nunca hubo respaldo o formato inválido).
+    #[serde(default)]
+    pub ultimo_respaldo_hace_horas: Option<i64>,
+    /// Horas de atraso respecto a `frecuencia_horas` (`Some(0)` si nunca se hizo respaldo automático; `None` si está al día o deshabilitado).
+    #[serde(default)]
+    pub horas_atraso: Option<i64>,
     /// Cantidad de comprobantes en `cola_arca` con estado `'error'` (0 si `mod_arca_fiscal` está desactivado).
     pub comprobantes_arca_error: i64,
     /// Días restantes para vencimiento del certificado X.509 de ARCA (`<= 30` o vencido; `None` si no aplica).
@@ -167,33 +180,39 @@ pub fn obtener_alertas_operativas(conn: &Connection) -> Result<AlertasOperativas
     )?;
 
     let cfg_bk = respaldos::obtener_config_respaldo(conn)?;
+    let ult = cfg_bk.ultimo_respaldo_en.trim();
+    let ultimo_respaldo_hace_horas: Option<i64> = if ult.is_empty() {
+        None
+    } else {
+        DateTime::parse_from_rfc3339(ult)
+            .map(|d| d.with_timezone(&Utc))
+            .ok()
+            .or_else(|| {
+                NaiveDateTime::parse_from_str(ult, "%Y-%m-%d %H:%M:%S")
+                    .ok()
+                    .and_then(|ndt| ndt.and_local_timezone(offset_argentina()).single())
+                    .map(|d| d.with_timezone(&Utc))
+            })
+            .map(|anterior| {
+                Utc::now()
+                    .signed_duration_since(anterior)
+                    .num_hours()
+                    .max(0)
+            })
+    };
     let mut respaldo_atrasado_horas = if !cfg_bk.automatico_habilitado {
         None
     } else {
-        let ult = cfg_bk.ultimo_respaldo_en.trim();
-        if ult.is_empty() {
-            Some(0)
-        } else {
-            let anterior_opt = DateTime::parse_from_rfc3339(ult)
-                .map(|d| d.with_timezone(&Utc))
-                .ok()
-                .or_else(|| {
-                    NaiveDateTime::parse_from_str(ult, "%Y-%m-%d %H:%M:%S")
-                        .ok()
-                        .and_then(|ndt| ndt.and_local_timezone(offset_argentina()).single())
-                        .map(|d| d.with_timezone(&Utc))
-                });
-            match anterior_opt {
-                Some(anterior) => {
-                    let horas = Utc::now().signed_duration_since(anterior).num_hours();
-                    if horas > cfg_bk.frecuencia_horas.max(1) {
-                        Some(horas.saturating_sub(cfg_bk.frecuencia_horas.max(1)))
-                    } else {
-                        None
-                    }
+        match ultimo_respaldo_hace_horas {
+            Some(horas) => {
+                let frec = cfg_bk.frecuencia_horas.max(1);
+                if horas > frec {
+                    Some(horas.saturating_sub(frec))
+                } else {
+                    None
                 }
-                None => Some(0),
             }
+            None => Some(0),
         }
     };
 
@@ -220,8 +239,8 @@ pub fn obtener_alertas_operativas(conn: &Connection) -> Result<AlertasOperativas
                 )
                 .optional()?
                 .unwrap_or_default();
-            let dias_opt =
-                crate::arca::wsfe::dias_hasta_vto_certificado(&cert_vto).filter(|d| *d <= 30);
+            let dias_opt = crate::arca::wsfe::dias_hasta_vto_certificado(&cert_vto)
+                .filter(|d| *d <= UMBRAL_CERT_ARCA_AVISO_DIAS);
             (errs, dias_opt)
         } else {
             (0, None)
@@ -259,6 +278,8 @@ pub fn obtener_alertas_operativas(conn: &Connection) -> Result<AlertasOperativas
         cert_arca_vence_dias = None;
     }
 
+    let horas_atraso = respaldo_atrasado_horas;
+
     Ok(AlertasOperativas {
         turno_dia_anterior,
         turno_abierto_desde,
@@ -267,6 +288,8 @@ pub fn obtener_alertas_operativas(conn: &Connection) -> Result<AlertasOperativas
         lotes_por_vencer_30d,
         lotes_vencidos,
         respaldo_atrasado_horas,
+        ultimo_respaldo_hace_horas,
+        horas_atraso,
         comprobantes_arca_error,
         cert_arca_vence_dias,
         turnos_abiertos_duplicados,

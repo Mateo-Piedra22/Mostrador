@@ -36,7 +36,7 @@ export function ListaEditable<T>({
           <span className="lista-editable-etiqueta" title={obtenerTexto(elemento)}>
             {renderEtiqueta(elemento)}
           </span>
-          <div className="acciones-fila" style={{ gap: 6 }}>
+          <div className="acciones-fila lista-editable-acciones">
             {renderAcciones(elemento, indice)}
           </div>
         </li>

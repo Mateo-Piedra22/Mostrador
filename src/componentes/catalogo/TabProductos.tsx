@@ -6,7 +6,7 @@ import { useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Pencil, Plus, Power, RefreshCw, Search, Sparkles } from "lucide-react";
 import { MiniaturaProducto } from "./SelectorImagenProducto";
-import { tokenCategoria } from "./TabAuxiliares";
+import { claveColorCategoria } from "./TabAuxiliares";
 import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { Combobox } from "../ui/Combobox";
@@ -136,7 +136,7 @@ export function TabProductos({
   }
 
   const categoriaColorPorNombre = new Map(
-    categorias.map((c) => [c.nombre, tokenCategoria(c.color)]),
+    categorias.map((c) => [c.nombre, claveColorCategoria(c.color)]),
   );
   const usaFiltroLocalPagina =
     estadoFiltro === "inactivos" || soloSinStock || tipoFiltro !== "todos";
@@ -356,9 +356,9 @@ export function TabProductos({
                             <span
                               aria-hidden="true"
                               className="cat-swatch"
-                              style={{
-                                backgroundColor: categoriaColorPorNombre.get(p.categoria_nombre),
-                              }}
+                              data-cat-color={
+                                categoriaColorPorNombre.get(p.categoria_nombre) ?? "cat-1"
+                              }
                             />
                           )}
                           <span className="virtual-celda-trunc">

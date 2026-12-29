@@ -1489,12 +1489,6 @@ table.data thead th {
   }
 }
 
-.etiquetas-preview-scroll {
-  max-height: var(--tabla-max-h-sec);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
 .arqueo-scroll {
   max-height: min(58dvh, 520px);
   overflow-y: auto;

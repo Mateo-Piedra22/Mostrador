@@ -11,6 +11,7 @@ import { SeccionCard } from "../ui/SeccionCard";
 import { Switch } from "../ui/Switch";
 import { TablaDatos } from "../ui/TablaDatos";
 import type { ConfigArca, ItemColaArca } from "../../lib/arca";
+import { CONDICIONES_IVA_EMISOR } from "../../lib/constantes";
 import { parsearEnteroNoNegativo } from "../../lib/dinero";
 import { enEntornoTauri } from "../../lib/ipc";
 import { formatearCuitEnVivo } from "../../lib/validacion";
@@ -254,9 +255,11 @@ export function TabConfigFiscal({
               disabled={!puedeConfig}
               onChange={(e) => onChangeArca({ ...arca, condicion_iva: e.target.value })}
             >
-              <option value="monotributo">Responsable Monotributo (C)</option>
-              <option value="responsable_inscripto">IVA Responsable Inscripto (A/B)</option>
-              <option value="exento">IVA Sujeto Exento (C)</option>
+              {CONDICIONES_IVA_EMISOR.map((c) => (
+                <option key={c.codigo} value={c.codigo}>
+                  {c.etiqueta} ({c.codigo === "responsable_inscripto" ? "A/B" : "C"})
+                </option>
+              ))}
             </select>
           </div>
           <div className="campo">

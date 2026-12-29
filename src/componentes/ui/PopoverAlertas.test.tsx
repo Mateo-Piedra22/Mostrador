@@ -302,4 +302,19 @@ describe("PopoverAlertas", () => {
 
     expect(screen.getByText(/Mostrador v0\.9\.0/)).toBeInTheDocument();
   });
+
+  it("muestra ultimo_respaldo_hace_horas y horas_atraso cuando el backend los informa", () => {
+    renderPopover({
+      alertas: {
+        ...ALERTAS_BASE,
+        productos_sin_stock: 0,
+        lotes_vencidos: 0,
+        respaldo_atrasado_horas: 12,
+        ultimo_respaldo_hace_horas: 36,
+        horas_atraso: 12,
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Alertas del sistema/i }));
+    expect(screen.getByText("Último respaldo hace 36 h (atraso: 12 h).")).toBeInTheDocument();
+  });
 });

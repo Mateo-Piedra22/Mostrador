@@ -1226,13 +1226,12 @@ function AppInterna() {
               )}
               <button
                 type="button"
-                className="btn btn-sm btn-escaner-topbar"
+                className="btn btn-sm btn-escaner-topbar topbar-btn-nowrap"
                 title={
                   escanerActivoResumen
                     ? "Escáner móvil activo — clic para gestionar o calibrar lector USB"
                     : "Escáner móvil por QR y calibrador de lector USB"
                 }
-                style={{ whiteSpace: "nowrap" }}
                 onClick={() => setEscanerAbierto(true)}
               >
                 <QrCode size={14} aria-hidden="true" />
@@ -1243,9 +1242,8 @@ function AppInterna() {
               </button>
               <button
                 type="button"
-                className="btn btn-sm btn-buscar-topbar"
+                className="btn btn-sm btn-buscar-topbar topbar-btn-nowrap"
                 title="Buscar o ir a una sección (Ctrl+K)"
-                style={{ whiteSpace: "nowrap" }}
                 onClick={() => setPaletaAbierta(true)}
               >
                 <Search size={14} aria-hidden="true" />
@@ -1308,16 +1306,9 @@ function AppInterna() {
         </div>
 
         <Drawer abierto={drawerMovil} titulo="Menú" onCerrar={() => setDrawerMovil(false)}>
-          <div
-            style={{
-              background: "var(--sidebar-bg)",
-              color: "var(--sidebar-ink)",
-              borderRadius: "var(--radius-md)",
-              padding: 10,
-            }}
-          >
+          <div className="drawer-sidebar-wrap">
             {renderMenuNav(true)}
-            <div className="sb-footer" style={{ marginTop: 12 }}>
+            <div className="sb-footer drawer-sb-footer">
               <MenuUsuario
                 nombre={sesion?.usuario_nombre ?? "Mostrador"}
                 rol={sesion?.rol_nombre ?? "Operador"}

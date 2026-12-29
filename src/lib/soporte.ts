@@ -3,6 +3,7 @@
  * y exportación de diagnóstico de soporte (sin secretos ni hashes).
  */
 
+import { ALERTA_IDS_SOLO_UI, ALERTA_IDS_VALIDAS } from "./constantes";
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 import type {
   ClienteResumen,
@@ -11,18 +12,7 @@ import type {
   VentaResumen,
 } from "./transacciones";
 
-export const ALERTA_IDS_VALIDAS = [
-  "turno_dia_anterior",
-  "productos_stock_bajo",
-  "productos_sin_stock",
-  "lotes_por_vencer_30d",
-  "lotes_vencidos",
-  "respaldo_atrasado_horas",
-  "comprobantes_arca_error",
-  "cert_arca_vence_dias",
-] as const;
-
-export const ALERTA_IDS_SOLO_UI = ["preview", "actualizacion"] as const;
+export { ALERTA_IDS_SOLO_UI, ALERTA_IDS_VALIDAS };
 
 export const ALERTA_IDS_CRITICAS = [
   "cert_arca_vence_dias",
@@ -67,6 +57,8 @@ export interface AlertasOperativas {
   lotes_por_vencer_30d: number;
   lotes_vencidos: number;
   respaldo_atrasado_horas: number | null;
+  ultimo_respaldo_hace_horas?: number | null | undefined;
+  horas_atraso?: number | null | undefined;
   comprobantes_arca_error: number;
   cert_arca_vence_dias?: number | null | undefined;
   turnos_abiertos_duplicados?: number | undefined;
@@ -106,6 +98,8 @@ const ALERTAS_PREVIEW: AlertasOperativas = {
   lotes_por_vencer_30d: 0,
   lotes_vencidos: 0,
   respaldo_atrasado_horas: null,
+  ultimo_respaldo_hace_horas: null,
+  horas_atraso: null,
   comprobantes_arca_error: 0,
   cert_arca_vence_dias: null,
   descartadas: [],

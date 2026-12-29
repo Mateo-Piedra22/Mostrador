@@ -235,7 +235,7 @@ export function ModalCobroDigital({
           </button>
         </div>
 
-        <div className="modal-body form-stack" style={{ alignItems: "center", textAlign: "center" }}>
+        <div className="modal-body form-stack cobro-digital-body">
           <div className="pos-total-monto">
             {formatearCentavosEs(montoValido ? montoCentavos : 0)}
           </div>

@@ -11,6 +11,7 @@ import { SeccionCard } from "./ui/SeccionCard";
 import { Select } from "./ui/Select";
 import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
+import { CONDICIONES_IVA, etiquetaCondicionIvaCorta } from "../lib/constantes";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
@@ -82,7 +83,7 @@ export function PanelClientes() {
 
   const [pagoMonto, setPagoMonto] = useState("");
   const [pagoTipo, setPagoTipo] = useState<"cobro" | "sena">("cobro");
-  const [pagoMedio, setPagoMedio] = useState("efectivo");
+  const [pagoMedio, setPagoMedio] = useState("");
   const [pagoAAnularId, setPagoAAnularId] = useState<number | null>(null);
   const [clienteAAnonimizar, setClienteAAnonimizar] = useState<ClienteResumen | null>(null);
   const [procesando, setProcesando] = useState(false);
@@ -93,8 +94,17 @@ export function PanelClientes() {
   const cargar = useCallback(async () => {
     try {
       const [cs, mps] = await Promise.all([listarClientes(), listarMediosPago(true)]);
+      const mediosFiltrados = mps
+        .filter((m) => m.activo && !m.requiere_cliente)
+        .sort((a, b) => a.orden - b.orden);
       setClientes(cs);
-      setMedios(mps.filter((m) => !m.requiere_cliente));
+      setMedios(mediosFiltrados);
+      if (mediosFiltrados[0]) {
+        const primero = mediosFiltrados[0].codigo;
+        setPagoMedio((prev) =>
+          prev && mediosFiltrados.some((m) => m.codigo === prev) ? prev : primero,
+        );
+      }
     } catch (err) {
       setAviso({
         tipo: "err",
@@ -179,13 +189,11 @@ export function PanelClientes() {
       arr.push({ clave: "est", etiqueta: etq[filtroEstado], onQuitar: () => setFiltroEstado("todos") });
     }
     if (filtroIva) {
-      const etqIva: Record<string, string> = {
-        consumidor_final: "Consumidor final",
-        responsable_inscripto: "Resp. Inscripto",
-        monotributo: "Monotributo",
-        exento: "Exento",
-      };
-      arr.push({ clave: "iva", etiqueta: etqIva[filtroIva] ?? filtroIva, onQuitar: () => setFiltroIva("") });
+      arr.push({
+        clave: "iva",
+        etiqueta: etiquetaCondicionIvaCorta(filtroIva) || filtroIva,
+        onQuitar: () => setFiltroIva(""),
+      });
     }
     return arr;
   }, [filtroEstado, filtroIva]);
@@ -495,10 +503,11 @@ export function PanelClientes() {
                   value={condicionIva}
                   onChange={(e) => setCondicionIva(e.target.value)}
                 >
-                  <option value="consumidor_final">Consumidor Final</option>
-                  <option value="responsable_inscripto">IVA Responsable Inscripto</option>
-                  <option value="monotributo">Responsable Monotributo</option>
-                  <option value="exento">IVA Sujeto Exento</option>
+                  {CONDICIONES_IVA.map((c) => (
+                    <option key={c.codigo} value={c.codigo}>
+                      {c.etiqueta}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -642,10 +651,10 @@ export function PanelClientes() {
                 onChange={(e) => setFiltroIva(e.target.value)}
                 opciones={[
                   { valor: "", etiqueta: "Todas" },
-                  { valor: "consumidor_final", etiqueta: "Consumidor final" },
-                  { valor: "monotributo", etiqueta: "Monotributo" },
-                  { valor: "responsable_inscripto", etiqueta: "IVA Responsable Inscripto" },
-                  { valor: "exento", etiqueta: "Exento" },
+                  ...CONDICIONES_IVA.map((c) => ({
+                    valor: c.codigo,
+                    etiqueta: c.etiqueta_corta,
+                  })),
                 ]}
               />
             </FiltrosColapsables>

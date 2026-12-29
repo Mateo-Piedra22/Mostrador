@@ -3,13 +3,14 @@
  */
 
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { EVENTOS_ACTUALIZADOR, obtenerPresetRubroLocal } from "./constantes";
 import { enEntornoTauri, invocarSeguro, obtenerTokenSesion } from "./ipc";
 import { registrarErrorFront } from "./soporte";
 import { VERSION_APP } from "./version";
 
 export { enEntornoTauri };
 
-export const EVENTO_ACTUALIZACION_PROGRESO = "actualizacion://progreso";
+export const EVENTO_ACTUALIZACION_PROGRESO = EVENTOS_ACTUALIZADOR[0] ?? "actualizacion://progreso";
 
 export type FaseActualizacion = "respaldo" | "descargando" | "instalando" | "reiniciando";
 
@@ -120,26 +121,7 @@ export async function obtenerEstadoSistema(): Promise<EstadoSistema> {
 
 export async function obtenerPresetRubro(rubro: string): Promise<ModulosRubro> {
   if (!enEntornoTauri()) {
-    return {
-      rubro_activo: rubro,
-      mod_variantes: rubro === "indumentaria" || rubro === "ferreteria" || rubro === "electronica",
-      mod_balanzas_ean13: rubro === "almacen_fiambreria" || rubro === "dietetica_farmacia",
-      mod_lotes_vencimientos:
-        rubro === "kiosco" || rubro === "almacen_fiambreria" || rubro === "dietetica_farmacia",
-      mod_series_garantia: rubro === "electronica",
-      mod_listas_precios:
-        rubro === "almacen_fiambreria" ||
-        rubro === "indumentaria" ||
-        rubro === "ferreteria" ||
-        rubro === "electronica",
-      mod_combos_promos:
-        rubro === "kiosco" ||
-        rubro === "almacen_fiambreria" ||
-        rubro === "indumentaria" ||
-        rubro === "dietetica_farmacia",
-      mod_cuentas_corrientes: true,
-      mod_arca_fiscal: false,
-    };
+    return obtenerPresetRubroLocal(rubro);
   }
   return invocarSeguro<ModulosRubro>("obtener_preset_rubro", { rubro });
 }

@@ -163,22 +163,9 @@ function padIzq(num: number, digitos: number): string {
 function QrFiscalNoDisponible({ clase }: { clase: string }) {
   return (
     <div
-      className={clase}
+      className={`${clase} comp-qr-vacio`}
       role="note"
       aria-label="QR fiscal no disponible"
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        textAlign: "center",
-        padding: 4,
-        border: "1px dashed var(--paper-muted)",
-        background: "var(--paper-sub)",
-        color: "var(--paper-muted)",
-        fontSize: "0.72em",
-        fontWeight: 600,
-        lineHeight: 1.2,
-      }}
     >
       QR fiscal no disponible
     </div>
@@ -370,7 +357,7 @@ export function ComprobanteImprimible({
             <span>Cantidad de ventas</span>
             <span className="mono">{datos.reporte_z.cantidad_ventas}</span>
           </div>
-          <div className="comp-items-termico" style={{ marginTop: 6 }}>
+          <div className="comp-items-termico comp-seccion-sep-sm">
             <div className="comp-total-fila">
               <span>Fondo inicial</span>
               <span className="mono">{fmt(datos.reporte_z.fondo_inicial_centavos)}</span>
@@ -415,7 +402,7 @@ export function ComprobanteImprimible({
             </div>
           </div>
           {datos.reporte_z.por_medio.length > 0 && (
-            <div style={{ marginTop: 8 }}>
+            <div className="comp-seccion-sep-md">
               <strong>Totales por medio de pago</strong>
               {datos.reporte_z.por_medio.map((pm) => (
                 <div key={pm.nombre} className="comp-total-fila">
@@ -530,7 +517,7 @@ export function ComprobanteImprimible({
 
           {/* Discriminación de IVA por alícuota para Factura A */}
           {esA && datos.desglose_iva.length > 0 && (
-            <div className="comp-bloque" style={{ marginTop: 4 }}>
+            <div className="comp-bloque comp-seccion-sep-xs">
               <strong>Discriminación de IVA</strong>
               {datos.desglose_iva.map((d) => (
                 <div key={d.alicuota_bps} className="comp-total-fila">
@@ -549,7 +536,7 @@ export function ComprobanteImprimible({
           </div>
 
           {datos.pagos.length > 0 && (
-            <div style={{ marginTop: 4 }}>
+            <div className="comp-seccion-sep-xs">
               {datos.pagos.map((p, idx) => (
                 <div key={`${p.medio_nombre}-${idx}`} className="comp-total-fila">
                   <span>
@@ -592,7 +579,7 @@ export function ComprobanteImprimible({
       )}
 
       {datos.nota && (
-        <div style={{ marginTop: 4 }}>
+        <div className="comp-seccion-sep-xs">
           <strong>Observaciones:</strong> {datos.nota}
         </div>
       )}

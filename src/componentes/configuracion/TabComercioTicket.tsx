@@ -10,7 +10,17 @@ import {
   type DatosComprobante,
 } from "../comprobantes/ComprobanteImprimible";
 import { SeccionCard } from "../ui/SeccionCard";
-import { parsearEnteroNoNegativo } from "../../lib/dinero";
+import {
+  CONDICIONES_IVA_EMISOR,
+  etiquetaCondicionIvaLarga,
+  TOPES_NORMATIVOS,
+} from "../../lib/constantes";
+import { useSesion } from "../../lib/ContextoSesion";
+import {
+  formatearEnteroEs,
+  hoyArgentinaYmd,
+  parsearEnteroNoNegativo,
+} from "../../lib/dinero";
 import type {
   AnchoTicketPerfil,
   DensidadUi,
@@ -21,20 +31,25 @@ import type {
 } from "../../lib/perfil";
 import { formatearCuitEnVivo } from "../../lib/validacion";
 
-const OPCIONES_REDONDEO = [
-  { valor: 0, etiqueta: "Sin redondeo" },
-  { valor: 100, etiqueta: "Múltiplo de $1" },
-  { valor: 500, etiqueta: "Múltiplo de $5" },
-  { valor: 1000, etiqueta: "Múltiplo de $10" },
-  { valor: 5000, etiqueta: "Múltiplo de $50" },
-  { valor: 10000, etiqueta: "Múltiplo de $100" },
-];
+const OPCIONES_REDONDEO = TOPES_NORMATIVOS.redondeo_opciones_centavos.map((valor) => ({
+  valor,
+  etiqueta:
+    valor === 0
+      ? "Sin redondeo"
+      : `Múltiplo de $${formatearEnteroEs(Math.trunc(valor / 100))}`,
+}));
 
-const ETIQUETAS_CONDICION_IVA_EMISOR: Record<string, string> = {
-  monotributo: "Responsable Monotributo",
-  responsable_inscripto: "IVA Responsable Inscripto",
-  exento: "IVA Sujeto Exento",
-};
+function fechaHoraArgentinaActual(): string {
+  const ahora = new Date();
+  const fecha = hoyArgentinaYmd(ahora);
+  const hora = new Intl.DateTimeFormat("es-AR", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(ahora);
+  return `${fecha} ${hora}`;
+}
 
 export function TabComercioTicket({
   form,
@@ -75,14 +90,14 @@ export function TabComercioTicket({
   onCambiarToastPosicion: (pos: ToastPosicionUi) => void;
   onGuardar: (ev: FormEvent) => void;
 }) {
+  const { sesion } = useSesion();
   const temaActual = tema ?? form.tema;
-  const condicionIvaPreview =
-    ETIQUETAS_CONDICION_IVA_EMISOR[form.condicion_iva] ?? form.condicion_iva;
+  const condicionIvaPreview = etiquetaCondicionIvaLarga(form.condicion_iva) ?? form.condicion_iva;
   const comprobanteDemo: DatosComprobante = {
     id: 1042,
     modo: "venta",
-    fecha: "2026-12-28 10:30",
-    vendedor: "Mostrador Principal",
+    fecha: fechaHoraArgentinaActual(),
+    vendedor: sesion?.usuario_nombre || "Operador",
     emisor: {
       nombre_comercial: form.nombre_comercio || "Mi Comercio",
       razon_social: form.razon_social,
@@ -177,9 +192,11 @@ export function TabComercioTicket({
                 disabled={!puedeConfig}
                 onChange={(e) => setForm((p) => ({ ...p, condicion_iva: e.target.value }))}
               >
-                <option value="monotributo">Responsable Monotributo</option>
-                <option value="responsable_inscripto">IVA Responsable Inscripto</option>
-                <option value="exento">IVA Sujeto Exento</option>
+                {CONDICIONES_IVA_EMISOR.map((c) => (
+                  <option key={c.codigo} value={c.codigo}>
+                    {c.etiqueta}
+                  </option>
+                ))}
               </select>
             </div>
             <div className="campo">

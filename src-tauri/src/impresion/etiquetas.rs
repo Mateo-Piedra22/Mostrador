@@ -43,6 +43,10 @@ pub struct GeometriaEtiqueta {
     pub aria_label: String,
 }
 
+const COLOR_FONDO_ETIQUETA_SVG: &str = "#ffffff";
+const COLOR_TINTA_ETIQUETA_SVG: &str = "#000000";
+const FUENTE_ETIQUETA_SVG: &str = "monospace";
+
 /// Escapa caracteres especiales XML/HTML (incluyendo comillas dobles y simples).
 fn escapar_xml(texto: &str) -> String {
     texto
@@ -51,6 +55,32 @@ fn escapar_xml(texto: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+/// Renderiza una [`GeometriaEtiqueta`] como SVG vectorial único con escapado XML completo.
+#[must_use]
+pub fn renderizar_svg_etiqueta(geometria: &GeometriaEtiqueta) -> String {
+    let mut rects = String::new();
+    for b in &geometria.bars {
+        rects.push_str(&format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
+            b.x, b.y, b.width, b.height
+        ));
+    }
+    let aria_esc = escapar_xml(&geometria.aria_label);
+    let txt_esc = escapar_xml(&geometria.text);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{aria_esc}\"><rect width=\"{}\" height=\"{}\" fill=\"{COLOR_FONDO_ETIQUETA_SVG}\"/><g fill=\"{COLOR_TINTA_ETIQUETA_SVG}\">{rects}</g><text x=\"{}\" y=\"{}\" font-family=\"{FUENTE_ETIQUETA_SVG}\" font-size=\"{}\" text-anchor=\"middle\" fill=\"{COLOR_TINTA_ETIQUETA_SVG}\">{txt_esc}</text></svg>",
+        geometria.width,
+        geometria.height,
+        geometria.width,
+        geometria.height,
+        geometria.width,
+        geometria.height,
+        geometria.text_x,
+        geometria.text_y,
+        geometria.font_size
+    )
 }
 
 const EAN_L: [&str; 10] = [
@@ -170,19 +200,7 @@ pub fn generar_geometria_ean13(codigo: &str) -> Result<GeometriaEtiqueta, ErrorM
 /// Genera un SVG vectorial de código de barras EAN-13 (acepta 12 o 13 dígitos válidos).
 pub fn generar_svg_ean13(codigo: &str) -> Result<String, ErrorMostrador> {
     let g = generar_geometria_ean13(codigo)?;
-    let mut rects = String::new();
-    for b in &g.bars {
-        rects.push_str(&format!(
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
-            b.x, b.y, b.width, b.height
-        ));
-    }
-    let aria_esc = escapar_xml(&g.aria_label);
-    let txt_esc = escapar_xml(&g.text);
-    Ok(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{aria_esc}\"><rect width=\"{}\" height=\"{}\" fill=\"#ffffff\"/><g fill=\"#000000\">{rects}</g><text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"{}\" text-anchor=\"middle\" fill=\"#000000\">{txt_esc}</text></svg>",
-        g.width, g.height, g.width, g.height, g.width, g.height, g.text_x, g.text_y, g.font_size
-    ))
+    Ok(renderizar_svg_etiqueta(&g))
 }
 
 /// Genera la geometría estructurada de un código de barras Code 128B para renderizado declarativo JSX.
@@ -243,17 +261,5 @@ pub fn generar_geometria_code128(texto: &str) -> Result<GeometriaEtiqueta, Error
 /// Genera un SVG vectorial de código de barras Code 128B con escapado XML completo.
 pub fn generar_svg_code128(texto: &str) -> Result<String, ErrorMostrador> {
     let g = generar_geometria_code128(texto)?;
-    let mut rects = String::new();
-    for b in &g.bars {
-        rects.push_str(&format!(
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
-            b.x, b.y, b.width, b.height
-        ));
-    }
-    let aria_esc = escapar_xml(&g.aria_label);
-    let txt_esc = escapar_xml(&g.text);
-    Ok(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{aria_esc}\"><rect width=\"{}\" height=\"{}\" fill=\"#ffffff\"/><g fill=\"#000000\">{rects}</g><text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"{}\" text-anchor=\"middle\" fill=\"#000000\">{txt_esc}</text></svg>",
-        g.width, g.height, g.width, g.height, g.width, g.height, g.text_x, g.text_y, g.font_size
-    ))
+    Ok(renderizar_svg_etiqueta(&g))
 }

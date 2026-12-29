@@ -7,6 +7,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Bell, Download, Info, RefreshCw, RotateCcw, X } from "lucide-react";
+import { TOPES_NORMATIVOS } from "../../lib/constantes";
 import type { VistaApp } from "../../lib/navegacion";
 import type { AlertaId, AlertasOperativas } from "../../lib/soporte";
 import type { EstadoActualizacion } from "../../lib/tauri";
@@ -210,15 +211,17 @@ export function PopoverAlertas({
         },
       });
     }
+    const { critico: umbralCertCritico, aviso: umbralCertAviso } =
+      TOPES_NORMATIVOS.umbrales_cert_arca_dias;
     if (
       alertas &&
       alertas.cert_arca_vence_dias !== null &&
       alertas.cert_arca_vence_dias !== undefined &&
-      alertas.cert_arca_vence_dias <= 30
+      alertas.cert_arca_vence_dias <= umbralCertAviso
     ) {
       lista.push({
         id: "cert_arca_vence_dias",
-        tono: alertas.cert_arca_vence_dias <= 15 ? "err" : "warn",
+        tono: alertas.cert_arca_vence_dias <= umbralCertCritico ? "err" : "warn",
         texto:
           alertas.cert_arca_vence_dias < 0
             ? "El certificado de facturación electrónica está vencido."
@@ -270,18 +273,26 @@ export function PopoverAlertas({
         },
       });
     }
-    if (alertas && alertas.respaldo_atrasado_horas !== null && alertas.respaldo_atrasado_horas >= 24) {
-      lista.push({
-        id: "respaldo_atrasado_horas",
-        tono: "warn",
-        texto: `Último respaldo hace ${alertas.respaldo_atrasado_horas} h.`,
-        claveEntidad: "",
-        accionLabel: "Respaldos",
-        onAccion: () => {
-          setAbierto(false);
-          onIrAVista("configuracion");
-        },
-      });
+    if (alertas && alertas.respaldo_atrasado_horas !== null) {
+      const haceHoras = alertas.ultimo_respaldo_hace_horas ?? null;
+      const atrasoHoras = alertas.horas_atraso ?? alertas.respaldo_atrasado_horas;
+      if (atrasoHoras >= 24 || (haceHoras !== null && atrasoHoras > 0)) {
+        const textoRespaldo =
+          haceHoras !== null
+            ? `Último respaldo hace ${haceHoras} h (atraso: ${atrasoHoras} h).`
+            : `Último respaldo atrasado por ${atrasoHoras} h.`;
+        lista.push({
+          id: "respaldo_atrasado_horas",
+          tono: "warn",
+          texto: textoRespaldo,
+          claveEntidad: "",
+          accionLabel: "Respaldos",
+          onAccion: () => {
+            setAbierto(false);
+            onIrAVista("configuracion");
+          },
+        });
+      }
     }
     if (
       actualizacion &&
@@ -465,7 +476,7 @@ export function PopoverAlertas({
           >
             <div className="popover-alertas-head">
               <strong>Avisos y alertas ({visibles.length})</strong>
-              <div className="acciones-fila" style={{ gap: 4 }}>
+              <div className="acciones-fila popover-alertas-head-acciones">
                 {onRefrescar && (
                   <button
                     type="button"
@@ -488,15 +499,11 @@ export function PopoverAlertas({
               </div>
             </div>
             {onDescartar && visibles.length > 0 && (
-              <div
-                className="popover-alertas-snooze"
-                style={{
-                  padding: "6px 10px",
-                  borderBottom: "1px solid var(--line)",
-                  justifyContent: "space-between",
-                }}
-              >
-                <label htmlFor={`${popoverId}-snooze`} className="texto-suave" style={{ fontSize: "0.78rem" }}>
+              <div className="popover-alertas-snooze popover-alertas-snooze-bar">
+                <label
+                  htmlFor={`${popoverId}-snooze`}
+                  className="texto-suave popover-alertas-snooze-label"
+                >
                   Aplazar al descartar
                 </label>
                 <select
@@ -514,7 +521,7 @@ export function PopoverAlertas({
             )}
             <div className="popover-alertas-body">
               {visibles.length === 0 ? (
-                <p className="texto-suave" style={{ padding: "8px 4px" }}>
+                <p className="texto-suave popover-alertas-vacio">
                   No hay alertas operativas activas.
                 </p>
               ) : (
@@ -532,12 +539,24 @@ export function PopoverAlertas({
                         <div className="alerta-popover-texto">
                           {it.tono === "info" ? (
                             it.id === "actualizacion" ? (
-                              <Download size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+                              <Download
+                                size={15}
+                                aria-hidden="true"
+                                className="popover-alertas-icono"
+                              />
                             ) : (
-                              <Info size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+                              <Info
+                                size={15}
+                                aria-hidden="true"
+                                className="popover-alertas-icono"
+                              />
                             )
                           ) : (
-                            <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+                            <AlertTriangle
+                              size={15}
+                              aria-hidden="true"
+                              className="popover-alertas-icono"
+                            />
                           )}
                           <div className="alerta-popover-copy">
                             <span>{it.texto}</span>
@@ -546,7 +565,7 @@ export function PopoverAlertas({
                             )}
                           </div>
                         </div>
-                        <div className="acciones-fila" style={{ gap: 6 }}>
+                        <div className="acciones-fila popover-alertas-item-acciones">
                           {it.accionLabel && it.onAccion && (
                             <button
                               type="button"
