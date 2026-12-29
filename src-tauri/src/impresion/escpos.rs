@@ -118,36 +118,136 @@ pub struct DatosTicket {
     pub pie: String,
 }
 
+/// Convierte un texto UTF-8 a bytes según el `codepage_escpos` configurado.
+///
+/// Soporta PC858 (`19`, con `€` y acentos `es-AR`), CP850 (`2`), PC437 (`0`),
+/// WPC1252 (`16`) y transliteración ASCII segura para codepages desconocidos.
+#[must_use]
+pub fn texto_a_codepage(texto: &str, codepage_escpos: i64) -> Vec<u8> {
+    match codepage_escpos {
+        19 => texto_a_pc858(texto),
+        2 => {
+            // CP850 coincide con PC858 salvo en 0xD5 ('€' en PC858 es 'ı' en CP850).
+            let mut out = Vec::with_capacity(texto.len());
+            for ch in texto.chars() {
+                if ch == '€' {
+                    out.push(b'?');
+                } else {
+                    out.extend_from_slice(&texto_a_pc858_char(ch));
+                }
+            }
+            out
+        }
+        0 => {
+            // PC437 no posee Á, Í, Ó, Ú ni € en las posiciones latinas extendidas de CP850/PC858.
+            let mut out = Vec::with_capacity(texto.len());
+            for ch in texto.chars() {
+                let b = match ch {
+                    'Á' => b'A',
+                    'Í' => b'I',
+                    'Ó' => b'O',
+                    'Ú' => b'U',
+                    '€' => b'?',
+                    otro => texto_a_pc858_char(otro)[0],
+                };
+                out.push(b);
+            }
+            out
+        }
+        16 => {
+            let mut out = Vec::with_capacity(texto.len());
+            for ch in texto.chars() {
+                let b = match ch {
+                    '\n' | '\r' | ' '..='~' => ch as u8,
+                    'á' => 0xE1,
+                    'é' => 0xE9,
+                    'í' => 0xED,
+                    'ó' => 0xF3,
+                    'ú' => 0xFA,
+                    'ñ' => 0xF1,
+                    'Ñ' => 0xD1,
+                    'Á' => 0xC1,
+                    'É' => 0xC9,
+                    'Í' => 0xCD,
+                    'Ó' => 0xD3,
+                    'Ú' => 0xDA,
+                    'ü' => 0xFC,
+                    'Ü' => 0xDC,
+                    '¿' => 0xBF,
+                    '¡' => 0xA1,
+                    '°' => 0xB0,
+                    '€' => 0x80,
+                    '—' | '–' => b'-',
+                    '×' => b'x',
+                    _ => b'?',
+                };
+                out.push(b);
+            }
+            out
+        }
+        _ => {
+            let mut out = Vec::with_capacity(texto.len());
+            for ch in texto.chars() {
+                let b = match ch {
+                    '\n' | '\r' | ' '..='~' => ch as u8,
+                    'á' => b'a',
+                    'é' => b'e',
+                    'í' => b'i',
+                    'ó' => b'o',
+                    'ú' | 'ü' => b'u',
+                    'ñ' => b'n',
+                    'Á' => b'A',
+                    'É' => b'E',
+                    'Í' => b'I',
+                    'Ó' => b'O',
+                    'Ú' | 'Ü' => b'U',
+                    'Ñ' => b'N',
+                    '—' | '–' => b'-',
+                    '×' => b'x',
+                    '¿' | '¡' => b' ',
+                    _ => b'?',
+                };
+                out.push(b);
+            }
+            out
+        }
+    }
+}
+
+fn texto_a_pc858_char(ch: char) -> [u8; 1] {
+    let b = match ch {
+        '\n' | '\r' | ' '..='~' => ch as u8,
+        'á' => 0xA0,
+        'í' => 0xA1,
+        'ó' => 0xA2,
+        'ú' => 0xA3,
+        'ñ' => 0xA4,
+        'Ñ' => 0xA5,
+        'Á' => 0xB5,
+        'É' => 0x90,
+        'Í' => 0xD6,
+        'Ó' => 0xE0,
+        'Ú' => 0xE9,
+        'é' => 0x82,
+        'ü' => 0x81,
+        'Ü' => 0x9A,
+        '¿' => 0xA8,
+        '¡' => 0xAD,
+        '°' => 0xF8,
+        '€' => 0xD5,
+        '—' | '–' => b'-',
+        '×' => b'x',
+        _ => b'?',
+    };
+    [b]
+}
+
 /// Convierte un texto UTF-8 a bytes PC858/CP850 soportando acentos y eñe rioplatenses.
 #[must_use]
 pub fn texto_a_pc858(texto: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(texto.len());
     for ch in texto.chars() {
-        let b = match ch {
-            '\n' | '\r' | ' '..='~' => ch as u8,
-            'á' => 0xA0,
-            'í' => 0xA1,
-            'ó' => 0xA2,
-            'ú' => 0xA3,
-            'ñ' => 0xA4,
-            'Ñ' => 0xA5,
-            'Á' => 0xB5,
-            'É' => 0x90,
-            'Í' => 0xD6,
-            'Ó' => 0xE0,
-            'Ú' => 0xE9,
-            'é' => 0x82,
-            'ü' => 0x81,
-            'Ü' => 0x9A,
-            '¿' => 0xA8,
-            '¡' => 0xAD,
-            '°' => 0xF8,
-            '€' => 0xD5,
-            '—' | '–' => b'-',
-            '×' => b'x',
-            _ => b'?',
-        };
-        out.push(b);
+        out.extend_from_slice(&texto_a_pc858_char(ch));
     }
     out
 }
@@ -221,29 +321,30 @@ pub fn generar_bytes_ticket(datos: &DatosTicket, cfg: &ConfigImpresora) -> Vec<u
     let mut bytes = Vec::with_capacity(512);
 
     // Inicializar y seleccionar tabla configurada (PC858 = 19 por defecto)
+    let codificar = |txt: &str| texto_a_codepage(txt, cfg.codepage_escpos);
     bytes.extend_from_slice(&[0x1B, 0x40, 0x1B, 0x74, cp]);
     // Centrar encabezado en negrita
     bytes.extend_from_slice(&[0x1B, 0x61, 0x01, 0x1B, 0x45, 0x01]);
-    bytes.extend_from_slice(&texto_a_pc858(&format!("{}\n", datos.comercio)));
+    bytes.extend_from_slice(&codificar(&format!("{}\n", datos.comercio)));
     bytes.extend_from_slice(&[0x1B, 0x45, 0x00]);
     if !datos.subtitulo.trim().is_empty() {
-        bytes.extend_from_slice(&texto_a_pc858(&format!("{}\n", datos.subtitulo)));
+        bytes.extend_from_slice(&codificar(&format!("{}\n", datos.subtitulo)));
     }
     bytes.extend_from_slice(&[0x1B, 0x61, 0x00]);
-    bytes.extend_from_slice(&texto_a_pc858(&format!("{sep}\n")));
-    bytes.extend_from_slice(&texto_a_pc858(&format!(
+    bytes.extend_from_slice(&codificar(&format!("{sep}\n")));
+    bytes.extend_from_slice(&codificar(&format!(
         "{}\n",
         linea_dos_columnas(&datos.numero, &datos.fecha, cols)
     )));
     if !datos.cliente.trim().is_empty() {
-        bytes.extend_from_slice(&texto_a_pc858(&format!("Cliente: {}\n", datos.cliente)));
+        bytes.extend_from_slice(&codificar(&format!("Cliente: {}\n", datos.cliente)));
     }
-    bytes.extend_from_slice(&texto_a_pc858(&format!("{sep}\n")));
+    bytes.extend_from_slice(&codificar(&format!("{sep}\n")));
 
     for it in &datos.items {
-        bytes.extend_from_slice(&texto_a_pc858(&format!("{}\n", it.nombre)));
+        bytes.extend_from_slice(&codificar(&format!("{}\n", it.nombre)));
         if !it.cantidad_texto.is_empty() || !it.total_texto.is_empty() {
-            bytes.extend_from_slice(&texto_a_pc858(&format!(
+            bytes.extend_from_slice(&codificar(&format!(
                 "{}\n",
                 linea_dos_columnas(&format!("  {}", it.cantidad_texto), &it.total_texto, cols)
             )));
@@ -251,9 +352,9 @@ pub fn generar_bytes_ticket(datos: &DatosTicket, cfg: &ConfigImpresora) -> Vec<u
     }
 
     if !datos.total_texto.is_empty() {
-        bytes.extend_from_slice(&texto_a_pc858(&format!("{sep}\n")));
+        bytes.extend_from_slice(&codificar(&format!("{sep}\n")));
         bytes.extend_from_slice(&[0x1B, 0x45, 0x01]);
-        bytes.extend_from_slice(&texto_a_pc858(&format!(
+        bytes.extend_from_slice(&codificar(&format!(
             "{}\n",
             linea_dos_columnas("TOTAL", &datos.total_texto, cols)
         )));
@@ -261,13 +362,13 @@ pub fn generar_bytes_ticket(datos: &DatosTicket, cfg: &ConfigImpresora) -> Vec<u
     }
 
     for (medio, monto) in &datos.pagos {
-        bytes.extend_from_slice(&texto_a_pc858(&format!(
+        bytes.extend_from_slice(&codificar(&format!(
             "{}\n",
             linea_dos_columnas(medio, monto, cols)
         )));
     }
     if let Some(ref vuelto) = datos.vuelto_texto {
-        bytes.extend_from_slice(&texto_a_pc858(&format!(
+        bytes.extend_from_slice(&codificar(&format!(
             "{}\n",
             linea_dos_columnas("Vuelto", vuelto, cols)
         )));
@@ -278,16 +379,16 @@ pub fn generar_bytes_ticket(datos: &DatosTicket, cfg: &ConfigImpresora) -> Vec<u
         if !limpio.is_empty() {
             if let Ok(qr_bytes) = comando_qr_escpos(limpio) {
                 bytes.extend_from_slice(&[0x1B, 0x61, 0x01]);
-                bytes.extend_from_slice(&texto_a_pc858("\n"));
+                bytes.extend_from_slice(&codificar("\n"));
                 bytes.extend_from_slice(&qr_bytes);
-                bytes.extend_from_slice(&texto_a_pc858("\n"));
+                bytes.extend_from_slice(&codificar("\n"));
                 bytes.extend_from_slice(&[0x1B, 0x61, 0x00]);
             }
         }
     }
 
     bytes.extend_from_slice(&[0x1B, 0x61, 0x01]);
-    bytes.extend_from_slice(&texto_a_pc858(&format!("\n{}\n\n\n", datos.pie)));
+    bytes.extend_from_slice(&codificar(&format!("\n{}\n\n\n", datos.pie)));
     bytes.extend_from_slice(&[0x1B, 0x61, 0x00]);
 
     if cfg.abrir_cajon_efectivo {
@@ -327,9 +428,12 @@ pub fn enviar_tcp_9100(host: &str, puerto: u16, bytes: &[u8]) -> Result<(), Erro
             "No se encontró dirección para {host_l}:{puerto}."
         )));
     };
-    if addr.ip().is_loopback() || addr.ip().is_unspecified() {
+    if addrs
+        .iter()
+        .any(|a| !crate::escaner::es_ip_privada_rfc1918(a.ip()))
+    {
         return Err(ErrorMostrador::Validacion(
-            "No se permite apuntar la impresora TCP a direcciones loopback o indefinidas."
+            "Solo se permite imprimir por TCP hacia direcciones LAN privadas RFC1918 (10.x.x.x, 172.16–31.x.x o 192.168.x.x)."
                 .to_string(),
         ));
     }
@@ -394,6 +498,36 @@ fn ejecutar_powershell_con_timeout(
     let mut child = cmd
         .spawn()
         .map_err(|e| ErrorMostrador::Io(format!("No se pudo invocar {contexto}: {e}")))?;
+    // Drenar stdout y stderr en hilos concurrentes antes de wait() para evitar deadlock de pipe en Windows.
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let lector_stdout = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stdout_pipe {
+            if let Err(err) = s.read_to_end(&mut buf) {
+                eprintln!("Error leyendo stdout del subproceso: {err}");
+            }
+        }
+        buf
+    });
+    let lector_stderr = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr_pipe {
+            if let Err(err) = s.read_to_end(&mut buf) {
+                eprintln!("Error leyendo stderr del subproceso: {err}");
+            }
+        }
+        buf
+    });
+    let esperar_lector = |h: std::thread::JoinHandle<Vec<u8>>, canal: &str| -> Vec<u8> {
+        match h.join() {
+            Ok(b) => b,
+            Err(_) => {
+                eprintln!("El hilo lector de {canal} de {contexto} finalizó de forma inesperada.");
+                Vec::new()
+            }
+        }
+    };
     let inicio = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -406,6 +540,8 @@ fn ejecutar_powershell_con_timeout(
                     if let Err(err) = child.wait() {
                         eprintln!("Error esperando cierre de {contexto}: {err}");
                     }
+                    drop(esperar_lector(lector_stdout, "stdout"));
+                    drop(esperar_lector(lector_stderr, "stderr"));
                     return Err(ErrorMostrador::Io(format!(
                         "{contexto} superó el tiempo máximo ({} s).",
                         timeout.as_secs()
@@ -414,24 +550,16 @@ fn ejecutar_powershell_con_timeout(
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(e) => {
+                drop(esperar_lector(lector_stdout, "stdout"));
+                drop(esperar_lector(lector_stderr, "stderr"));
                 return Err(ErrorMostrador::Io(format!(
                     "Error esperando {contexto}: {e}"
                 )));
             }
         }
     };
-    let mut stdout = Vec::new();
-    if let Some(mut s) = child.stdout.take() {
-        if let Err(err) = s.read_to_end(&mut stdout) {
-            eprintln!("Error leyendo stdout de {contexto}: {err}");
-        }
-    }
-    let mut stderr = Vec::new();
-    if let Some(mut s) = child.stderr.take() {
-        if let Err(err) = s.read_to_end(&mut stderr) {
-            eprintln!("Error leyendo stderr de {contexto}: {err}");
-        }
-    }
+    let stdout = esperar_lector(lector_stdout, "stdout");
+    let stderr = esperar_lector(lector_stderr, "stderr");
     Ok((status.success(), stdout, stderr))
 }
 
@@ -702,9 +830,9 @@ pub fn obtener_config_impresora(conn: &Connection) -> Result<ConfigImpresora, Er
     })
 }
 
-/// Guarda y valida la configuración de impresora térmica.
+/// Guarda y valida la configuración de impresora térmica de forma atómica en transacción.
 pub fn guardar_config_impresora(
-    conn: &Connection,
+    conn: &mut Connection,
     cfg: &ConfigImpresora,
 ) -> Result<ConfigImpresora, ErrorMostrador> {
     if !matches!(cfg.tipo_conexion.as_str(), "navegador" | "tcp" | "spooler") {
@@ -716,7 +844,8 @@ pub fn guardar_config_impresora(
     let copias = cfg.copias.clamp(1, 5);
     let cp = cfg.codepage_escpos.clamp(0, 255);
     let ahora = ahora_local_iso();
-    conn.execute(
+    let tx = conn.transaction()?;
+    tx.execute(
         "INSERT INTO impresora_config
             (id, tipo_conexion, ancho_mm, host_tcp, puerto_tcp, nombre_spooler,
              abrir_cajon_efectivo, cortar_papel, copias, actualizado_en)
@@ -743,9 +872,98 @@ pub fn guardar_config_impresora(
             ahora,
         ],
     )?;
-    conn.execute(
+    tx.execute(
         "UPDATE perfil_comercio SET codepage_escpos = ?1, actualizado_en = ?2 WHERE id = 1",
         params![cp, ahora],
     )?;
-    obtener_config_impresora(conn)
+    let guardada = obtener_config_impresora(&tx)?;
+    tx.commit()?;
+    Ok(guardada)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::BaseDatos;
+
+    #[test]
+    fn enviar_tcp_9100_bloquea_ips_no_rfc1918() {
+        for host in [
+            "127.0.0.1",
+            "::1",
+            "localhost",
+            "169.254.169.254",
+            "224.0.0.1",
+            "8.8.8.8",
+            "0.0.0.0",
+            "100.64.0.1",
+        ] {
+            assert!(
+                enviar_tcp_9100(host, 9100, b"test").is_err(),
+                "debió bloquear {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn codepage_escpos_codifica_segun_tabla_configurada() {
+        assert_eq!(texto_a_codepage("€", 19), vec![0xD5]);
+        assert_eq!(texto_a_codepage("€", 2), vec![b'?']);
+        assert_eq!(texto_a_codepage("ÁÍÓÚ", 0), b"AIOU".to_vec());
+        assert_eq!(texto_a_codepage("á€", 16), vec![0xE1, 0x80]);
+        assert_eq!(texto_a_codepage("niño café", 99), b"nino cafe".to_vec());
+
+        let cfg = ConfigImpresora {
+            codepage_escpos: 16,
+            ..ConfigImpresora::default()
+        };
+        let bytes = generar_bytes_ticket(
+            &DatosTicket {
+                comercio: "Café".to_string(),
+                subtitulo: String::new(),
+                numero: "#1".to_string(),
+                fecha: "2026-12-28".to_string(),
+                cliente: String::new(),
+                items: Vec::new(),
+                total_texto: "$ 100,00".to_string(),
+                pagos: Vec::new(),
+                vuelto_texto: None,
+                qr_contenido: None,
+                pie: "Gracias".to_string(),
+            },
+            &cfg,
+        );
+        assert!(bytes.starts_with(&[0x1B, 0x40, 0x1B, 0x74, 16]));
+        // 'é' en WPC1252 es 0xE9 (no 0x82 de PC858).
+        assert!(bytes.contains(&0xE9));
+        assert!(!bytes.contains(&0x82));
+    }
+
+    #[test]
+    fn guardar_config_impresora_es_transaccional() -> Result<(), ErrorMostrador> {
+        let bd = BaseDatos::en_memoria()?;
+        bd.con_conexion(|conn| {
+            let cfg = ConfigImpresora {
+                tipo_conexion: "tcp".to_string(),
+                ancho_mm: 58,
+                host_tcp: "192.168.1.25".to_string(),
+                puerto_tcp: 9100,
+                nombre_spooler: String::new(),
+                abrir_cajon_efectivo: true,
+                cortar_papel: true,
+                copias: 2,
+                codepage_escpos: 16,
+            };
+            let guardada = guardar_config_impresora(conn, &cfg)?;
+            assert_eq!(guardada.codepage_escpos, 16);
+            assert_eq!(guardada.ancho_mm, 58);
+            let cp_perfil: i64 = conn.query_row(
+                "SELECT codepage_escpos FROM perfil_comercio WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(cp_perfil, 16);
+            Ok(())
+        })
+    }
 }

@@ -332,7 +332,10 @@ fn exportar_diagnostico_soporte_no_filtra_secretos_ni_hashes() -> TestRes {
     assert!(diag.nombre_archivo.ends_with(".json"));
     let parsed: serde_json::Value = serde_json::from_str(&diag.contenido_json)?;
     assert_eq!(parsed["version_app"], "0.4.0");
-    assert_eq!(parsed["version_esquema"], 16);
+    assert_eq!(
+        parsed["version_esquema"],
+        crate::db::migraciones::VERSION_ESQUEMA_ACTUAL
+    );
     assert!(parsed["en_onedrive"].is_boolean());
     assert!(parsed["errores_recientes"].is_array());
     assert_eq!(parsed["integridad_ok"], true);

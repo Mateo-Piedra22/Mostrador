@@ -356,46 +356,166 @@ pub fn construir_soap_fe_comp_consultar(
     )
 }
 
-/// Parsea `FECompConsultarResponse` y devuelve `Some((cae, cae_vto))` si ARCA ya aprobó ese comprobante.
+/// Resultado estructurado de `FECompConsultar` para distinguir inexistencia real (`602`/`R`)
+/// de fallos de transporte, HTTP 5xx, SOAP Fault o respuestas malformadas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResultadoConsultaArca {
+    /// ARCA confirmó que el comprobante ya fue autorizado.
+    Aprobado {
+        /// Código de autorización electrónico (CAE).
+        cae: String,
+        /// Vencimiento del CAE (`YYYY-MM-DD`).
+        cae_vto: String,
+        /// Fecha real del comprobante (`YYYY-MM-DD`) si vino en `<CbteFch>`.
+        cbte_fch: Option<String>,
+    },
+    /// ARCA confirmó explícitamente que el comprobante no existe (`Err 602` o `Resultado = R` sin error de servidor).
+    NoExiste,
+    /// Respuesta HTTP no exitosa, SOAP Fault, XML inválido u otro error de ARCA: NO reemitir a ciegas.
+    Error {
+        /// Descripción legible del problema.
+        mensaje: String,
+    },
+}
+
+fn formatear_fecha_arca_yyyymmdd(raw: &str) -> Option<String> {
+    let limpio = raw.trim();
+    if limpio.len() == 8 && limpio.bytes().all(|b| b.is_ascii_digit()) {
+        Some(format!(
+            "{}-{}-{}",
+            &limpio[0..4],
+            &limpio[4..6],
+            &limpio[6..8]
+        ))
+    } else {
+        None
+    }
+}
+
+/// Interpreta una respuesta HTTP/SOAP de `FECompConsultar` con criterio *fail-closed*:
+/// solo devuelve [`ResultadoConsultaArca::NoExiste`] ante código `602` o rechazo `R` explícito
+/// con HTTP 2xx y XML válido sin `<faultstring>`.
 #[must_use]
-pub fn parsear_respuesta_fe_comp_consultar(xml: &str) -> Option<(String, String)> {
+pub fn interpretar_respuesta_fe_comp_consultar(status: u16, xml: &str) -> ResultadoConsultaArca {
+    if status >= 400 {
+        let fault = extraer_primer_tag(xml, "faultstring");
+        let mensaje = match fault {
+            Some(f) => format!("FECompConsultar devolvió HTTP {status} (SOAP Fault): {f}"),
+            None => format!("FECompConsultar devolvió HTTP {status}."),
+        };
+        return ResultadoConsultaArca::Error { mensaje };
+    }
+    if let Some(fault) = extraer_primer_tag(xml, "faultstring") {
+        return ResultadoConsultaArca::Error {
+            mensaje: format!("Error SOAP de ARCA en FECompConsultar: {fault}"),
+        };
+    }
+
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut tag = String::new();
+    let mut en_err = false;
     let mut resultado = String::new();
     let mut cae = String::new();
     let mut fch_vto = String::new();
+    let mut cbte_fch = String::new();
+    let mut err_codes: Vec<String> = Vec::new();
+    let mut err_msgs: Vec<String> = Vec::new();
     let mut buf = Vec::new();
+    let mut error_xml: Option<String> = None;
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => tag = e.local_name().as_ref().to_string(),
+            Ok(Event::Start(e)) => {
+                let loc = e.local_name().as_ref().to_string();
+                if loc == "Err" {
+                    en_err = true;
+                }
+                tag = loc;
+            }
             Ok(Event::Text(e)) => {
                 let val = e
                     .xml_content(quick_xml::XmlVersion::Implicit1_0)
                     .into_owned();
-                match tag.as_str() {
-                    "Resultado" => resultado = val,
-                    "CodAutorizacion" | "CAE" => cae = val,
-                    "FchVto" | "CAEFchVto" => fch_vto = val,
-                    _ => {}
+                if en_err {
+                    match tag.as_str() {
+                        "Code" => err_codes.push(val.trim().to_string()),
+                        "Msg" => err_msgs.push(val.trim().to_string()),
+                        _ => {}
+                    }
+                } else {
+                    match tag.as_str() {
+                        "Resultado" => resultado = val,
+                        "CodAutorizacion" | "CAE" => cae = val,
+                        "FchVto" | "CAEFchVto" => fch_vto = val,
+                        "CbteFch" => cbte_fch = val,
+                        _ => {}
+                    }
                 }
             }
-            Ok(Event::End(_)) => tag.clear(),
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::End(e)) => {
+                if e.local_name().as_ref() == "Err" {
+                    en_err = false;
+                }
+                tag.clear();
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                error_xml = Some(e.to_string());
+                break;
+            }
             _ => {}
         }
         buf.clear();
     }
+    if let Some(err) = error_xml {
+        return ResultadoConsultaArca::Error {
+            mensaje: format!("XML inválido en respuesta FECompConsultar: {err}"),
+        };
+    }
+
     let cae_limpio = cae.trim().to_string();
     if resultado.trim() == "A" && !cae_limpio.is_empty() {
-        let vto = if fch_vto.len() == 8 && fch_vto.bytes().all(|b| b.is_ascii_digit()) {
-            format!("{}-{}-{}", &fch_vto[0..4], &fch_vto[4..6], &fch_vto[6..8])
-        } else {
-            fch_vto
+        let vto = formatear_fecha_arca_yyyymmdd(&fch_vto).unwrap_or(fch_vto);
+        let fch = formatear_fecha_arca_yyyymmdd(&cbte_fch);
+        return ResultadoConsultaArca::Aprobado {
+            cae: cae_limpio,
+            cae_vto: vto,
+            cbte_fch: fch,
         };
-        Some((cae_limpio, vto))
-    } else {
-        None
+    }
+
+    if !err_codes.is_empty() {
+        // Código oficial ARCA 602 = "Sin Resultados" (el comprobante realmente no existe).
+        if err_codes.iter().all(|c| c == "602") {
+            return ResultadoConsultaArca::NoExiste;
+        }
+        let detalle = err_codes
+            .iter()
+            .zip(err_msgs.iter().chain(std::iter::repeat(&String::new())))
+            .map(|(c, m)| format!("[{c}] {m}").trim().to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        return ResultadoConsultaArca::Error {
+            mensaje: format!("FECompConsultar devolvió error de ARCA: {detalle}"),
+        };
+    }
+
+    if resultado.trim() == "R" {
+        return ResultadoConsultaArca::NoExiste;
+    }
+
+    ResultadoConsultaArca::Error {
+        mensaje: "Respuesta ambigua de FECompConsultar (sin CAE, ni código 602, ni resultado R)."
+            .to_string(),
+    }
+}
+
+/// Parsea `FECompConsultarResponse` y devuelve `Some((cae, cae_vto))` si ARCA ya aprobó ese comprobante.
+#[must_use]
+pub fn parsear_respuesta_fe_comp_consultar(xml: &str) -> Option<(String, String)> {
+    match interpretar_respuesta_fe_comp_consultar(200, xml) {
+        ResultadoConsultaArca::Aprobado { cae, cae_vto, .. } => Some((cae, cae_vto)),
+        _ => None,
     }
 }
 
@@ -454,10 +574,27 @@ pub struct SolicitudFecae<'a> {
 /// Construye el envelope SOAP `FECAESolicitar` completo con `quick-xml` escaping y montos exactos.
 #[must_use]
 pub fn construir_soap_fecae(req: &SolicitudFecae<'_>) -> String {
-    let neto_centavos = (req.total_centavos - req.iva_centavos).max(0);
+    let (neto_centavos, iva_centavos) =
+        if !req.alicuotas_iva.is_empty() && !matches!(req.tipo_comprobante, 11 | 13) {
+            // Calcular ImpNeto e ImpIVA directamente desde SUM(AlicIva) para evitar descuadres de redondeo.
+            let suma_neto = req
+                .alicuotas_iva
+                .iter()
+                .fold(0_i64, |acc, a| acc.saturating_add(a.base_imp_centavos));
+            let suma_iva = req
+                .alicuotas_iva
+                .iter()
+                .fold(0_i64, |acc, a| acc.saturating_add(a.importe_centavos));
+            (suma_neto, suma_iva)
+        } else {
+            (
+                (req.total_centavos - req.iva_centavos).max(0),
+                req.iva_centavos,
+            )
+        };
     let imp_total = centavos_a_decimal_arca(req.total_centavos);
     let imp_neto = centavos_a_decimal_arca(neto_centavos);
-    let imp_iva = centavos_a_decimal_arca(req.iva_centavos);
+    let imp_iva = centavos_a_decimal_arca(iva_centavos);
 
     let alic_xml = if !req.alicuotas_iva.is_empty() && !matches!(req.tipo_comprobante, 11 | 13) {
         let inner: String = req
@@ -634,6 +771,11 @@ fn extraer_bloques_code_msg(xml: &str, tag_padre: &str) -> Vec<String> {
 
 /// Parsea `CbteNro` de la respuesta SOAP `FECompUltimoAutorizado`.
 pub fn parsear_ultimo_autorizado(xml: &str) -> Result<i64, ErrorMostrador> {
+    if let Some(fault) = extraer_primer_tag(xml, "faultstring") {
+        return Err(ErrorMostrador::Validacion(format!(
+            "Error SOAP de ARCA en FECompUltimoAutorizado: {fault}"
+        )));
+    }
     let errores = extraer_bloques_code_msg(xml, "Err");
     if let Some(nro_str) = extraer_primer_tag(xml, "CbteNro") {
         let nro = nro_str.trim().parse::<i64>().map_err(|_| {
@@ -652,8 +794,13 @@ pub fn parsear_ultimo_autorizado(xml: &str) -> Result<i64, ErrorMostrador> {
     ))
 }
 
-/// Parsea el resultado completo de `FECAESolicitar` incluyendo observaciones y errores.
+/// Parsea el resultado completo de `FECAESolicitar` incluyendo observaciones, errores y `<faultstring>`.
 pub fn parsear_respuesta_fecae(xml: &str) -> Result<RespuestaFecae, ErrorMostrador> {
+    if let Some(fault) = extraer_primer_tag(xml, "faultstring") {
+        return Err(ErrorMostrador::Validacion(format!(
+            "Error SOAP de ARCA en FECAESolicitar: {fault}"
+        )));
+    }
     let errores = extraer_bloques_code_msg(xml, "Err");
     let observaciones = extraer_bloques_code_msg(xml, "Obs");
     let resultado = extraer_primer_tag(xml, "Resultado").unwrap_or_else(|| "R".to_string());
@@ -890,7 +1037,19 @@ pub fn obtener_config_arca(conn: &Connection) -> Result<ConfigArca, ErrorMostrad
     })
 }
 
-/// Guarda la configuración de ARCA validando el CUIT emisor (Módulo 11) si está presente.
+/// Valida la condición frente al IVA del emisor contra la allowlist estricta de ARCA.
+fn validar_condicion_iva_emisor(raw: &str) -> Result<&'static str, ErrorMostrador> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "monotributo" => Ok("monotributo"),
+        "responsable_inscripto" => Ok("responsable_inscripto"),
+        "exento" => Ok("exento"),
+        otro => Err(ErrorMostrador::Validacion(format!(
+            "Condición frente al IVA del emisor no permitida ('{otro}'). Usá 'monotributo', 'responsable_inscripto' o 'exento'."
+        ))),
+    }
+}
+
+/// Guarda la configuración de ARCA validando ambiente, `condicion_iva` y CUIT emisor (Módulo 11).
 pub fn guardar_config_arca(
     conn: &Connection,
     cfg: &ConfigArca,
@@ -900,6 +1059,7 @@ pub fn guardar_config_arca(
             "El ambiente ARCA debe ser 'homologacion' o 'produccion'.".to_string(),
         ));
     }
+    let condicion_iva = validar_condicion_iva_emisor(&cfg.condicion_iva)?;
     let cuit_raw = cfg.cuit_emisor.trim();
     let cuit = if cuit_raw.is_empty() {
         String::new()
@@ -931,7 +1091,7 @@ pub fn guardar_config_arca(
             cuit,
             cfg.razon_social.trim(),
             pto,
-            cfg.condicion_iva.trim(),
+            condicion_iva,
             cfg.inicio_actividades.trim(),
             i64::from(cfg.emitir_nc_automatica),
             i64::from(cfg.emision_automatica),
@@ -941,16 +1101,35 @@ pub fn guardar_config_arca(
     obtener_config_arca(conn)
 }
 
-/// Cancela comprobantes pendientes de una venta anulada o encola su Nota de Crédito si ya tenía CAE (`BE-18`).
+/// Cancela comprobantes pendientes/error o `'en_proceso'` sin número reservado de una venta anulada,
+/// marca los `'en_proceso'` con número reservado para resolución al volver ARCA, y encola Nota de Crédito
+/// si ya tenía CAE (`BE-18`, sin duplicar NC).
 pub fn cancelar_o_nc_venta_anulada(conn: &Connection, venta_id: i64) -> Result<(), ErrorMostrador> {
     let cfg = obtener_config_arca(conn)?;
     let ahora = ahora_local_iso();
     conn.execute(
         "UPDATE cola_arca
          SET estado = 'anulado',
+             proceso_id = NULL,
+             lease_expira_en = NULL,
              error_ultimo = 'Venta anulada antes de emisión fiscal',
              actualizado_en = ?1
-         WHERE venta_id = ?2 AND devolucion_id IS NULL AND estado IN ('pendiente', 'error')",
+         WHERE venta_id = ?2
+           AND devolucion_id IS NULL
+           AND (estado IN ('pendiente', 'error')
+                OR (estado = 'en_proceso' AND numero_comprobante IS NULL))",
+        params![ahora, venta_id],
+    )?;
+    // Si un comprobante en vuelo ya reservó número, NO se anula a ciegas: se advierte para que
+    // al finalizar la consulta/emisión el worker programe la NC o anule según respuesta real de ARCA.
+    conn.execute(
+        "UPDATE cola_arca
+         SET error_ultimo = 'Venta anulada en curso: pendiente de verificación fiscal para anular o emitir Nota de Crédito',
+             actualizado_en = ?1
+         WHERE venta_id = ?2
+           AND devolucion_id IS NULL
+           AND estado = 'en_proceso'
+           AND numero_comprobante IS NOT NULL",
         params![ahora, venta_id],
     )?;
 
@@ -977,11 +1156,25 @@ pub fn cancelar_o_nc_venta_anulada(conn: &Connection, venta_id: i64) -> Result<(
 
     if let Some((tipo_orig, pto_vta_orig, nro_orig, cond_rec_id, doc_tipo, doc_nro)) = emitida {
         if cfg.emitir_nc_automatica {
+            let ya_hay_nc: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM cola_arca
+                 WHERE venta_id = ?1 AND devolucion_id IS NULL
+                   AND cbte_asoc_tipo = ?2 AND cbte_asoc_pto_vta = ?3 AND cbte_asoc_nro = ?4
+                   AND estado <> 'anulado'",
+                params![venta_id, tipo_orig, pto_vta_orig, nro_orig],
+                |r| r.get(0),
+            )?;
+            if ya_hay_nc > 0 {
+                return Ok(());
+            }
             let (total, iva): (i64, i64) = conn.query_row(
                 "SELECT total_centavos, iva_centavos FROM ventas WHERE id = ?1",
                 [venta_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
+            if total <= 0 {
+                return Ok(());
+            }
             let tipo_nc = match tipo_orig {
                 1 => 3,
                 6 => 8,
@@ -1041,6 +1234,12 @@ pub fn encolar_venta_arca(conn: &Connection, venta_id: i64) -> Result<i64, Error
         [venta_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    if total <= 0 {
+        return Err(ErrorMostrador::Validacion(
+            "No se puede emitir un comprobante fiscal ARCA por $0,00 o un importe negativo."
+                .to_string(),
+        ));
+    }
     let (cond_cli, doc_cli) = if let Some(cid) = cli_id {
         conn.query_row(
             "SELECT condicion_iva, documento FROM clientes WHERE id = ?1",
@@ -1081,6 +1280,13 @@ pub fn encolar_venta_arca(conn: &Connection, venta_id: i64) -> Result<i64, Error
     }
     let cond_rec_id = condicion_iva_receptor_id(&cond_cli)?;
     let tipo_cmp = determinar_tipo_comprobante(&cfg.condicion_iva, &cond_cli, doc_es_cuit, false);
+    // RG 5616: Factura B no admite receptores RI (1) ni Monotributo (6); requieren CUIT y Factura A.
+    if matches!(tipo_cmp, 6 | 8) && matches!(cond_rec_id, 1 | 6) {
+        return Err(ErrorMostrador::Validacion(
+            "RG 5616: no se puede emitir Factura B a un Responsable Inscripto o Monotributista. Cargá un CUIT válido del cliente para emitir Factura A."
+                .to_string(),
+        ));
+    }
     let alicuotas = construir_alicuotas_venta(conn, venta_id, total)?;
     let payload = serde_json::json!({
         "venta_id": venta_id,
@@ -1561,6 +1767,12 @@ where
     F: FnMut(i64, i64) -> Result<(), ErrorMostrador>,
 {
     let it = &prep.item;
+    if prep.total_centavos <= 0 {
+        return Err(ErrorMostrador::Validacion(
+            "No se puede emitir un comprobante fiscal ARCA por $0,00 o un importe negativo."
+                .to_string(),
+        ));
+    }
     let hoy = hoy_ar_naive();
     let fecha_ymd = hoy.format("%Y%m%d").to_string();
     let fecha_iso = hoy.format("%Y-%m-%d").to_string();
@@ -1581,22 +1793,33 @@ where
             "http://ar.gov.afip.dif.FEV1/FECompConsultar",
             &soap_cons,
         )?;
-        if let Some((cae_ok, cae_vto_ok)) = parsear_respuesta_fe_comp_consultar(&resp_cons.cuerpo) {
-            let qr_url = construir_qr_emitido(
-                cuit_digitos,
-                it,
-                nro_prev,
-                prep.total_centavos,
-                &cae_ok,
-                &fecha_iso,
-            )?;
-            return Ok(ResultadoItemWsfe::Emitido {
-                nro_cmp: nro_prev,
+        match interpretar_respuesta_fe_comp_consultar(resp_cons.status, &resp_cons.cuerpo) {
+            ResultadoConsultaArca::Aprobado {
                 cae: cae_ok,
                 cae_vto: cae_vto_ok,
-                qr_url,
-                obs_json: "[]".to_string(),
-            });
+                cbte_fch,
+            } => {
+                let fecha_qr = cbte_fch.as_deref().unwrap_or(&fecha_iso);
+                let qr_url = construir_qr_emitido(
+                    cuit_digitos,
+                    it,
+                    nro_prev,
+                    prep.total_centavos,
+                    &cae_ok,
+                    fecha_qr,
+                )?;
+                return Ok(ResultadoItemWsfe::Emitido {
+                    nro_cmp: nro_prev,
+                    cae: cae_ok,
+                    cae_vto: cae_vto_ok,
+                    qr_url,
+                    obs_json: "[]".to_string(),
+                });
+            }
+            ResultadoConsultaArca::NoExiste => {}
+            ResultadoConsultaArca::Error { mensaje } => {
+                return Err(ErrorMostrador::Io(mensaje));
+            }
         }
     }
 
@@ -1613,6 +1836,16 @@ where
         "http://ar.gov.afip.dif.FEV1/FECompUltimoAutorizado",
         &soap_ult,
     )?;
+    if resp_ult.status >= 400 {
+        let mensaje = match extraer_primer_tag(&resp_ult.cuerpo, "faultstring") {
+            Some(f) => format!(
+                "FECompUltimoAutorizado devolvió HTTP {} (SOAP Fault): {f}",
+                resp_ult.status
+            ),
+            None => format!("FECompUltimoAutorizado devolvió HTTP {}.", resp_ult.status),
+        };
+        return Ok(ResultadoItemWsfe::ErrorUltimoAut { mensaje });
+    }
     let ultimo_nro = match parsear_ultimo_autorizado(&resp_ult.cuerpo) {
         Ok(n) => n,
         Err(err) => {
@@ -1647,6 +1880,16 @@ where
         "http://ar.gov.afip.dif.FEV1/FECAESolicitar",
         &soap_cae,
     )?;
+    if resp_cae.status >= 400 {
+        let mensaje = match extraer_primer_tag(&resp_cae.cuerpo, "faultstring") {
+            Some(f) => format!(
+                "FECAESolicitar devolvió HTTP {} (SOAP Fault): {f}",
+                resp_cae.status
+            ),
+            None => format!("FECAESolicitar devolvió HTTP {}.", resp_cae.status),
+        };
+        return Err(ErrorMostrador::Io(mensaje));
+    }
     let parsed = parsear_respuesta_fecae(&resp_cae.cuerpo)?;
     let obs_json = serde_json::to_string(&parsed.observaciones)?;
 
@@ -1736,10 +1979,58 @@ pub(crate) fn persistir_resultado_item_wsfe(
                     ],
                 )?
             };
-            Ok(n > 0)
+            let ok_emitido = n > 0;
+            if ok_emitido {
+                // Si la venta fue anulada mientras el comprobante estaba 'en_proceso', programar su NC ahora.
+                let venta_anulada_id: Option<i64> = conn
+                    .query_row(
+                        "SELECT c.venta_id FROM cola_arca c
+                         JOIN ventas v ON v.id = c.venta_id
+                         WHERE c.id = ?1 AND c.devolucion_id IS NULL AND v.anulada = 1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(vid) = venta_anulada_id {
+                    cancelar_o_nc_venta_anulada(conn, vid)?;
+                }
+            }
+            Ok(ok_emitido)
         }
         ResultadoItemWsfe::Rechazado { mensaje, obs_json } => {
-            registrar_error_con_backoff(conn, id, intentos_prev, &mensaje, &obs_json, proceso_id)?;
+            let venta_anulada: bool = conn.query_row(
+                "SELECT EXISTS(
+                         SELECT 1 FROM cola_arca c
+                         JOIN ventas v ON v.id = c.venta_id
+                         WHERE c.id = ?1 AND c.devolucion_id IS NULL AND v.anulada = 1
+                     )",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )? != 0;
+            if venta_anulada {
+                conn.execute(
+                    "UPDATE cola_arca
+                     SET estado = 'anulado', error_ultimo = ?1, observaciones_json = ?2,
+                         proceso_id = NULL, lease_expira_en = NULL, actualizado_en = ?3
+                     WHERE id = ?4 AND proceso_id = ?5 AND estado = 'en_proceso'",
+                    params![
+                        format!("Venta anulada y comprobante rechazado por ARCA: {mensaje}"),
+                        obs_json,
+                        ahora_utc_rfc3339(),
+                        id,
+                        proceso_id
+                    ],
+                )?;
+            } else {
+                registrar_error_con_backoff(
+                    conn,
+                    id,
+                    intentos_prev,
+                    &mensaje,
+                    &obs_json,
+                    proceso_id,
+                )?;
+            }
             Ok(false)
         }
         ResultadoItemWsfe::ErrorUltimoAut { mensaje } => {
@@ -1806,12 +2097,12 @@ pub(crate) fn recuperar_leases_vencidos_cola_arca(
     Ok(n)
 }
 
-/// Lista los IDs candidatos del ciclo; el reclamo efectivo se hace después con CAS/lease (P0-D).
+/// Lista los IDs candidatos del ciclo; filtra `proximo_reintento_en <= ahora` antes de `LIMIT 100`
+/// para evitar *head-of-line starvation* cuando hay muchos ítems en backoff futuro.
 fn listar_ids_candidatos_cola_arca(
     conn: &Connection,
     forzar_reintento_id: Option<i64>,
 ) -> Result<Vec<i64>, ErrorMostrador> {
-    let ahora = Utc::now();
     if let Some(target_id) = forzar_reintento_id {
         let item = obtener_item_cola_arca(conn, target_id)?;
         if item.estado == "emitido" || item.estado == "anulado" {
@@ -1821,33 +2112,20 @@ fn listar_ids_candidatos_cola_arca(
         }
         return Ok(vec![item.id]);
     }
+    let ahora = ahora_utc_rfc3339();
     let mut stmt = conn.prepare(
-        "SELECT id, estado, proximo_reintento_en FROM cola_arca
-         WHERE estado IN ('pendiente', 'error')
+        "SELECT id FROM cola_arca
+         WHERE estado = 'pendiente'
+            OR (estado = 'error'
+                AND (proximo_reintento_en IS NULL
+                     OR datetime(proximo_reintento_en) IS NULL
+                     OR datetime(proximo_reintento_en) <= datetime(?1)))
          ORDER BY id ASC LIMIT 100",
     )?;
-    let filas = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-        ))
-    })?;
+    let filas = stmt.query_map([&ahora], |r| r.get::<_, i64>(0))?;
     let mut ids = Vec::new();
     for f in filas {
-        let (id, estado, prox) = f?;
-        if estado == "pendiente" {
-            ids.push(id);
-        } else {
-            let vencido = prox.as_deref().is_none_or(|p| {
-                chrono::DateTime::parse_from_rfc3339(p)
-                    .map(|d| d.with_timezone(&Utc) <= ahora)
-                    .unwrap_or(true)
-            });
-            if vencido {
-                ids.push(id);
-            }
-        }
+        ids.push(f?);
     }
     Ok(ids)
 }
@@ -1868,7 +2146,10 @@ pub(crate) fn reclamar_y_preparar_item_cola_arca(
          SET estado = 'en_proceso', proceso_id = ?2, lease_expira_en = ?3, actualizado_en = ?4
          WHERE id = ?1
            AND estado IN ('pendiente', 'error')
-           AND (?5 = 1 OR proximo_reintento_en IS NULL OR proximo_reintento_en <= ?4)
+           AND (?5 = 1
+                OR proximo_reintento_en IS NULL
+                OR datetime(proximo_reintento_en) IS NULL
+                OR datetime(proximo_reintento_en) <= datetime(?4))
          RETURNING {COLUMNAS_COLA_ARCA}"
     );
     let reclamado: Option<FilaItemCola> = tx

@@ -48,18 +48,20 @@ pub async fn iniciar_sesion(
     .map_err(|e| ErrorMostrador::Io(format!("Error iniciando sesión: {e}")))?
 }
 
-/// Cierra y revoca la sesión activa, deteniendo el servidor del escáner móvil.
+/// Cierra y revoca la sesión activa; detiene el escáner móvil solo si el token correspondía a una sesión válida.
 #[tauri::command]
 pub fn cerrar_sesion(
     token: String,
     gestor_escaner: State<'_, crate::escaner::servidor::GestorEscanerMovil>,
     bd: State<'_, BaseDatos>,
 ) -> Result<(), ErrorMostrador> {
-    bd.con_conexion(|conn| seguridad::cerrar_sesion(conn, &token))?;
-    gestor_escaner.detener_con_motivo(
-        "sesion_cerrada",
-        "Se cerró la sesión de usuario y se detuvo el escáner móvil.",
-    );
+    let revoco = bd.con_conexion(|conn| seguridad::cerrar_sesion_verificando(conn, &token))?;
+    if revoco {
+        gestor_escaner.detener_con_motivo(
+            "sesion_cerrada",
+            "Se cerró la sesión de usuario y se detuvo el escáner móvil.",
+        );
+    }
     Ok(())
 }
 
@@ -193,17 +195,21 @@ pub fn listar_usuarios(
     })
 }
 
-/// Crea o actualiza un usuario y su PIN Argon2id (requiere `users.manage`).
+/// Crea o actualiza un usuario y su PIN Argon2id fuera del lock SQLite y del hilo IPC síncrono (`users.manage`).
 #[tauri::command]
-pub fn guardar_usuario(
+pub async fn guardar_usuario(
     token: Option<String>,
     entrada: EntradaUsuario,
     bd: State<'_, BaseDatos>,
 ) -> Result<UsuarioResumen, ErrorMostrador> {
-    bd.con_conexion(|conn| {
-        let actor = seguridad::exigir_permiso(conn, token.as_deref(), "users.manage")?;
-        seguridad::guardar_usuario(conn, &actor, &entrada)
+    let actor =
+        bd.con_conexion(|conn| seguridad::exigir_permiso(conn, token.as_deref(), "users.manage"))?;
+    let bd_clon = bd.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        seguridad::guardar_usuario_sin_lock(&bd_clon, &actor, &entrada)
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error guardando usuario: {e}")))?
 }
 
 /// Consulta el registro inmutable de auditoría (requiere `audit.view`).

@@ -73,6 +73,11 @@ pub async fn cargar_credencial_arca(
     tauri::async_runtime::spawn_blocking(move || {
         let (ruta, info_cert) =
             certificados::guardar_credencial_pem(&dir, nombre, &contenido_pem, es_clave)?;
+        // Si ya existe la contraparte y todavía no coincide (ej. rotación de certificado),
+        // registramos advertencia; al usar las credenciales se exigirá coincidencia estricta.
+        if let Err(err_par) = certificados::cargar_credenciales_arca(&dir) {
+            eprintln!("Aviso al cargar credencial ARCA ({tipo}): {err_par}");
+        }
         let ahora = crate::core::fecha::ahora_local_iso();
         bd_clon.con_conexion(|conn| {
             conn.execute(

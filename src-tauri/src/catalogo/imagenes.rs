@@ -226,6 +226,67 @@ fn construir_alt(alt_raw: Option<&str>, nombre: &str, variante: &str) -> String 
     }
 }
 
+/// Asocia una imagen WebP optimizada a un producto ejecutando decodificación, redimensionado,
+/// compresión WebP y escritura a disco **fuera** del `Mutex<Connection>`.
+pub fn guardar_imagen_producto_sin_lock(
+    bd: &crate::db::BaseDatos,
+    actor: &ContextoSesion,
+    dir_datos: &Path,
+    producto_id: i64,
+    bytes_base64: &str,
+    alt: Option<&str>,
+) -> Result<ImagenGuardada, ErrorMostrador> {
+    let prod: Option<(String, String)> = bd.con_conexion(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT nombre, variante FROM productos WHERE id = ?1",
+                [producto_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    })?;
+    let Some((nombre, variante)) = prod else {
+        return Err(ErrorMostrador::NoEncontrado(format!(
+            "Producto #{producto_id}"
+        )));
+    };
+
+    let (hash, thumb_bytes, full_bytes, deduplicada) =
+        procesar_y_guardar_imagen(dir_datos, bytes_base64)?;
+    let alt_final = construir_alt(alt, &nombre, &variante);
+
+    bd.con_conexion(|conn| {
+        let filas = conn.execute(
+            "UPDATE productos SET imagen_hash = ?1, imagen_alt = ?2, actualizado_en = ?3 WHERE id = ?4",
+            params![hash, alt_final, ahora_local_iso(), producto_id],
+        )?;
+        if filas == 0 {
+            return Err(ErrorMostrador::NoEncontrado(format!(
+                "Producto #{producto_id}"
+            )));
+        }
+        seguridad::registrar_auditoria(
+            conn,
+            Some(actor),
+            "imagen_producto_guardar",
+            "producto",
+            Some(producto_id),
+            &format!(
+                "Imagen WebP guardada (hash={}, dedup={deduplicada})",
+                &hash[..12]
+            ),
+        )
+    })?;
+
+    Ok(ImagenGuardada {
+        hash,
+        alt: alt_final,
+        thumb_bytes,
+        full_bytes,
+        deduplicada,
+    })
+}
+
 /// Asocia una imagen WebP optimizada a un producto.
 pub fn guardar_imagen_producto(
     conn: &Connection,
@@ -267,6 +328,67 @@ pub fn guardar_imagen_producto(
             &hash[..12]
         ),
     )?;
+
+    Ok(ImagenGuardada {
+        hash,
+        alt: alt_final,
+        thumb_bytes,
+        full_bytes,
+        deduplicada,
+    })
+}
+
+/// Asocia una imagen WebP optimizada a una variante ejecutando decodificación, redimensionado,
+/// compresión WebP y escritura a disco **fuera** del `Mutex<Connection>`.
+pub fn guardar_imagen_variante_sin_lock(
+    bd: &crate::db::BaseDatos,
+    actor: &ContextoSesion,
+    dir_datos: &Path,
+    variante_id: i64,
+    bytes_base64: &str,
+    alt: Option<&str>,
+) -> Result<ImagenGuardada, ErrorMostrador> {
+    let var_row: Option<(String, String)> = bd.con_conexion(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT p.nombre, v.sku_variante
+                 FROM producto_variantes v
+                 JOIN productos p ON p.id = v.producto_id
+                 WHERE v.id = ?1",
+                [variante_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    })?;
+    let Some((nombre, sku_var)) = var_row else {
+        return Err(ErrorMostrador::NoEncontrado(format!(
+            "Variante #{variante_id}"
+        )));
+    };
+
+    let (hash, thumb_bytes, full_bytes, deduplicada) =
+        procesar_y_guardar_imagen(dir_datos, bytes_base64)?;
+    let alt_final = construir_alt(alt, &nombre, &sku_var);
+
+    bd.con_conexion(|conn| {
+        let filas = conn.execute(
+            "UPDATE producto_variantes SET imagen_hash = ?1, imagen_alt = ?2 WHERE id = ?3",
+            params![hash, alt_final, variante_id],
+        )?;
+        if filas == 0 {
+            return Err(ErrorMostrador::NoEncontrado(format!(
+                "Variante #{variante_id}"
+            )));
+        }
+        seguridad::registrar_auditoria(
+            conn,
+            Some(actor),
+            "imagen_variante_guardar",
+            "producto_variante",
+            Some(variante_id),
+            &format!("Imagen WebP de variante guardada (hash={})", &hash[..12]),
+        )
+    })?;
 
     Ok(ImagenGuardada {
         hash,

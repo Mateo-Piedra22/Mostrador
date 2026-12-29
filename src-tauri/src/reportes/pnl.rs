@@ -144,15 +144,14 @@ pub fn generar_reporte_pnl(
     } else {
         hasta.trim().chars().take(10).collect()
     };
-    let ini_ts = format!("{d_ini} 00:00:00");
-    let fin_ts = format!("{d_fin} 23:59:59");
-
+    // Comparación por prefijo YYYY-MM-DD: compatible con 'YYYY-MM-DD HH:MM:SS' e ISO 8601 con 'T'.
     let (cantidad_ventas, ventas_brutas_centavos, cmv_bruto_centavos): (i64, i64, i64) = conn
         .query_row(
         "SELECT COUNT(*), COALESCE(SUM(total_centavos), 0), COALESCE(SUM(costo_total_centavos), 0)
              FROM ventas
-             WHERE anulada = 0 AND fecha >= ?1 AND fecha <= ?2",
-        params![ini_ts, fin_ts],
+             WHERE anulada = 0
+               AND substr(fecha, 1, 10) >= ?1 AND substr(fecha, 1, 10) <= ?2",
+        params![d_ini, d_fin],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
 
@@ -161,8 +160,8 @@ pub fn generar_reporte_pnl(
         "SELECT COALESCE(SUM(reembolso_centavos), 0),
                 COALESCE(SUM(CASE WHEN repone_stock = 1 THEN costo_centavos ELSE 0 END), 0)
          FROM devoluciones
-         WHERE fecha >= ?1 AND fecha <= ?2",
-        params![ini_ts, fin_ts],
+         WHERE substr(fecha, 1, 10) >= ?1 AND substr(fecha, 1, 10) <= ?2",
+        params![d_ini, d_fin],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
 
@@ -172,8 +171,8 @@ pub fn generar_reporte_pnl(
          FROM movimientos_caja
          WHERE anulado = 0 AND tipo = 'egreso'
            AND referencia_tipo NOT IN ('compra', 'pago_proveedor')
-           AND fecha >= ?1 AND fecha <= ?2",
-        params![ini_ts, fin_ts],
+           AND substr(fecha, 1, 10) >= ?1 AND substr(fecha, 1, 10) <= ?2",
+        params![d_ini, d_fin],
         |r| r.get(0),
     )?;
 
@@ -230,12 +229,13 @@ pub fn generar_reporte_pnl(
         "SELECT vp.medio_pago_codigo, COUNT(*), COALESCE(SUM(vp.monto_centavos), 0)
          FROM venta_pagos vp
          JOIN ventas v ON v.id = vp.venta_id
-         WHERE v.anulada = 0 AND v.fecha >= ?1 AND v.fecha <= ?2
+         WHERE v.anulada = 0
+           AND substr(v.fecha, 1, 10) >= ?1 AND substr(v.fecha, 1, 10) <= ?2
          GROUP BY vp.medio_pago_codigo
          ORDER BY SUM(vp.monto_centavos) DESC",
     )?;
     let medios_pago = stmt_mp
-        .query_map(params![ini_ts, fin_ts], |r| {
+        .query_map(params![d_ini, d_fin], |r| {
             Ok(ResumenMedioPago {
                 medio_pago_codigo: r.get(0)?,
                 cantidad_pagos: r.get(1)?,
@@ -244,27 +244,52 @@ pub fn generar_reporte_pnl(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Total real sin LIMIT para no distorsionar clasificación ABC (BE-26).
+    // Ranking ABC neto (descontando devoluciones del período) y total real sin LIMIT (BE-26).
     let total_abc: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(vi.total_linea_centavos), 0)
-         FROM venta_items vi
-         JOIN ventas v ON v.id = vi.venta_id
-         WHERE v.anulada = 0 AND v.fecha >= ?1 AND v.fecha <= ?2",
-        params![ini_ts, fin_ts],
+        "WITH movimientos AS (
+             SELECT vi.sku AS sku, vi.nombre AS nombre, vi.total_linea_centavos AS fact
+             FROM venta_items vi
+             JOIN ventas v ON v.id = vi.venta_id
+             WHERE v.anulada = 0
+               AND substr(v.fecha, 1, 10) >= ?1 AND substr(v.fecha, 1, 10) <= ?2
+             UNION ALL
+             SELECT di.sku AS sku, di.nombre AS nombre, -di.monto_centavos AS fact
+             FROM devolucion_items di
+             JOIN devoluciones d ON d.id = di.devolucion_id
+             WHERE substr(d.fecha, 1, 10) >= ?1 AND substr(d.fecha, 1, 10) <= ?2
+         ),
+         neto AS (
+             SELECT SUM(fact) AS fact_neta FROM movimientos GROUP BY sku, nombre HAVING SUM(fact) > 0
+         )
+         SELECT COALESCE(SUM(fact_neta), 0) FROM neto",
+        params![d_ini, d_fin],
         |r| r.get(0),
     )?;
 
     let mut stmt_abc = conn.prepare(
-        "SELECT vi.sku, vi.nombre, COALESCE(SUM(vi.cantidad_milli), 0), COALESCE(SUM(vi.total_linea_centavos), 0)
-         FROM venta_items vi
-         JOIN ventas v ON v.id = vi.venta_id
-         WHERE v.anulada = 0 AND v.fecha >= ?1 AND v.fecha <= ?2
-         GROUP BY vi.sku, vi.nombre
-         ORDER BY SUM(vi.total_linea_centavos) DESC
+        "WITH movimientos AS (
+             SELECT vi.sku AS sku, vi.nombre AS nombre,
+                    vi.cantidad_milli AS cant, vi.total_linea_centavos AS fact
+             FROM venta_items vi
+             JOIN ventas v ON v.id = vi.venta_id
+             WHERE v.anulada = 0
+               AND substr(v.fecha, 1, 10) >= ?1 AND substr(v.fecha, 1, 10) <= ?2
+             UNION ALL
+             SELECT di.sku AS sku, di.nombre AS nombre,
+                    -di.cantidad_milli AS cant, -di.monto_centavos AS fact
+             FROM devolucion_items di
+             JOIN devoluciones d ON d.id = di.devolucion_id
+             WHERE substr(d.fecha, 1, 10) >= ?1 AND substr(d.fecha, 1, 10) <= ?2
+         )
+         SELECT sku, nombre, COALESCE(SUM(cant), 0) AS cant_neta, COALESCE(SUM(fact), 0) AS fact_neta
+         FROM movimientos
+         GROUP BY sku, nombre
+         HAVING SUM(fact) > 0
+         ORDER BY fact_neta DESC
          LIMIT 100",
     )?;
     let crudos = stmt_abc
-        .query_map(params![ini_ts, fin_ts], |r| {
+        .query_map(params![d_ini, d_fin], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -361,4 +386,60 @@ pub fn generar_reporte_pnl(
         alertas_stock,
         alertas_vencimiento,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::BaseDatos;
+
+    #[test]
+    fn pnl_soporta_iso_t_y_ranking_abc_neto_descuenta_devoluciones() -> Result<(), ErrorMostrador> {
+        let bd = BaseDatos::en_memoria()?;
+        bd.con_conexion(|conn| {
+            // Venta con separador 'T' (ISO 8601) y dos ítems.
+            conn.execute(
+                "INSERT INTO ventas (fecha, subtotal_centavos, total_centavos, costo_total_centavos, anulada)
+                 VALUES ('2026-12-28T18:45:10-03:00', 10000, 10000, 4000, 0)",
+                [],
+            )?;
+            let vid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO venta_items (venta_id, sku, nombre, cantidad_milli, precio_unit_centavos, costo_unit_centavos, total_linea_centavos)
+                 VALUES (?1, 'SKU-A', 'Alfa', 1000, 7000, 2000, 7000)",
+                [vid],
+            )?;
+            let vi_a = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO venta_items (venta_id, sku, nombre, cantidad_milli, precio_unit_centavos, costo_unit_centavos, total_linea_centavos)
+                 VALUES (?1, 'SKU-B', 'Beta', 1000, 3000, 2000, 3000)",
+                [vid],
+            )?;
+            // Devolución parcial de SKU-A por 5000 (queda neto 2000 para A y 3000 para B).
+            conn.execute(
+                "INSERT INTO devoluciones (fecha, venta_id, medio_pago_codigo, reembolso_centavos, costo_centavos, iva_centavos, repone_stock, motivo)
+                 VALUES ('2026-12-28T19:00:00-03:00', ?1, 'efectivo', 5000, 1000, 0, 1, 'Parcial')",
+                [vid],
+            )?;
+            let did = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO devolucion_items (devolucion_id, venta_item_id, sku, nombre, cantidad_milli, monto_centavos, costo_centavos)
+                 VALUES (?1, ?2, 'SKU-A', 'Alfa', 500, 5000, 1000)",
+                params![did, vi_a],
+            )?;
+
+            let rep = generar_reporte_pnl(conn, "2026-12-28", "2026-12-28")?;
+            assert_eq!(rep.cantidad_ventas, 1);
+            assert_eq!(rep.ventas_brutas_centavos, 10_000);
+            assert_eq!(rep.devoluciones_centavos, 5_000);
+            assert_eq!(rep.ventas_netas_centavos, 5_000);
+            // Ranking ABC neto: SKU-B (3000) lidera por sobre SKU-A (7000 - 5000 = 2000).
+            assert_eq!(rep.ranking_abc.len(), 2);
+            assert_eq!(rep.ranking_abc[0].sku, "SKU-B");
+            assert_eq!(rep.ranking_abc[0].facturacion_centavos, 3_000);
+            assert_eq!(rep.ranking_abc[1].sku, "SKU-A");
+            assert_eq!(rep.ranking_abc[1].facturacion_centavos, 2_000);
+            Ok(())
+        })
+    }
 }

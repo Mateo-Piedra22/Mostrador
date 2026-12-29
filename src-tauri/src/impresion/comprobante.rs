@@ -346,15 +346,24 @@ pub fn obtener_comprobante_venta(
         filas_it
     {
         let (lote, series) = if let Some(pid) = pid_opt {
-            let l: String = conn
-                .query_row(
-                    "SELECT lote FROM producto_lotes WHERE producto_id = ?1 AND cantidad_milli > 0
-                     ORDER BY CASE WHEN TRIM(vence_el) = '' THEN 1 ELSE 0 END, vence_el ASC, id ASC LIMIT 1",
-                    [pid],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or_default();
+            let mut stmt_l = conn.prepare(
+                "SELECT pl.lote
+                 FROM venta_item_lotes vil
+                 JOIN producto_lotes pl ON pl.id = vil.lote_id
+                 WHERE vil.venta_id = ?1 AND vil.producto_id = ?2
+                 ORDER BY vil.id ASC",
+            )?;
+            let lotes_raw = stmt_l
+                .query_map(rusqlite::params![venta_id, pid], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut lotes_unicos = Vec::new();
+            for lt in lotes_raw {
+                let limpio = lt.trim();
+                if !limpio.is_empty() && !lotes_unicos.iter().any(|x: &String| x == limpio) {
+                    lotes_unicos.push(limpio.to_string());
+                }
+            }
+            let l = lotes_unicos.join(", ");
             let mut stmt_s = conn.prepare(
                 "SELECT serie FROM producto_series WHERE venta_id = ?1 AND producto_id = ?2 ORDER BY id ASC",
             )?;

@@ -50,8 +50,8 @@
 | `registrar_pago_proveedor` | Sync | Sí | `purchases.manage` | `src-tauri/src/comandos/catalogo.rs` | Registra un pago a proveedor. |
 | `listar_movimientos_proveedor` | Sync | Sí | `suppliers.manage` o `purchases.manage` | `src-tauri/src/comandos/catalogo.rs` | Lista movimientos de cuenta corriente de un proveedor (requiere `suppliers.manage` o `purchases.manage`, `BE-06`). |
 | `obtener_ultimo_costo_producto` | Sync | Sí | `purchases.manage` o `catalog.see_cost` | `src-tauri/src/comandos/catalogo.rs` | Obtiene el costo actual y el último costo de compra de un producto. |
-| `guardar_imagen_producto` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Guarda y optimiza una imagen de producto a WebP (`thumb` 160px y `full` 800px, sin EXIF). |
-| `guardar_imagen_variante` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Guarda y optimiza una imagen de variante a WebP (`thumb` 160px y `full` 800px, sin EXIF). |
+| `guardar_imagen_producto` | Async | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Guarda y optimiza una imagen de producto a WebP (`thumb` 160px y `full` 800px, sin EXIF) fuera de `Mutex<Connection>` y del hilo principal. |
+| `guardar_imagen_variante` | Async | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Guarda y optimiza una imagen de variante a WebP (`thumb` 160px y `full` 800px, sin EXIF) fuera de `Mutex<Connection>` y del hilo principal. |
 | `eliminar_imagen_producto` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Quita la referencia de imagen de un producto. |
 | `eliminar_imagen_variante` | Sync | Sí | `catalog.edit` | `src-tauri/src/comandos/catalogo.rs` | Quita la referencia de imagen de una variante. |
 | `obtener_imagen_data_url` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/catalogo.rs` | Devuelve una imagen WebP almacenada como `data:image/webp;base64,...` (sin ampliar CSP). |
@@ -79,7 +79,7 @@
 | `guardar_perfil_comercio` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/mod.rs` | Valida y actualiza el perfil completo del comercio (requiere `config.manage`). |
 | `guardar_preferencias_ui` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/mod.rs` | Actualiza tema, paleta y preferencias de interfaz del comercio (requiere solo sesión activa). |
 | `registrar_error_front` | Sync | Sí | Sin `exigir_permiso` explícito | `src-tauri/src/comandos/mod.rs` | Registra un error del frontend en `registro_errores` sin exigir sesión (un crash puede ocurrir antes del login), aplicando sanitización, deduplicación, rate-limit y truncado. |
-| `obtener_estado_sistema` | Sync | Sí | Público (mínimo); conteos con sesión; `ruta_bd` con `config.manage` | `src-tauri/src/comandos/mod.rs` | Devuelve el estado operativo del sistema. Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` requiere `config.manage` (`BE-06`). |
+| `obtener_estado_sistema` | Sync | Sí | Público (mínimo); conteos con sesión; `ruta_bd` con `config.manage` | `src-tauri/src/comandos/mod.rs` | Devuelve el estado operativo del sistema. Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` y `verificar_integridad = true` requieren `config.manage` (`BE-06`). |
 | `actualizar_modulos_rubro` | Sync | Sí | `config.manage` | `src-tauri/src/comandos/mod.rs` | Actualiza el perfil multirubro y los módulos activos en una sola transacción auditada (`BE-34`). |
 | `obtener_preset_rubro` | Sync | Sí | Público (lectura estática de preset) | `src-tauri/src/comandos/mod.rs` | Devuelve la configuración de módulos sugerida para un perfil de rubro. |
 | `migrar_desde_legacy_json` | Sync | Sí | `backup.manage` | `src-tauri/src/comandos/mod.rs` | Importa un respaldo `mostrador.json` (prototipo Blood v1–v7) dentro de SQLite (requiere `backup.manage`). |
@@ -109,7 +109,7 @@
 | `listar_usuarios_login` | Sync | Sí | Público (pantalla de login) | `src-tauri/src/comandos/seguridad.rs` | Devuelve la lista mínima de usuarios activos con PIN para la pantalla de ingreso. |
 | `obtener_sesion_actual` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/seguridad.rs` | Resuelve el contexto de sesión efectivo a partir del token guardado en el cliente. |
 | `iniciar_sesion` | Async | Sí | Público (login + rate-limit) | `src-tauri/src/comandos/seguridad.rs` | Inicia sesión con usuario y PIN (Argon2id fuera del lock y del hilo principal + rate-limiting). |
-| `cerrar_sesion` | Sync | Sí | Token de sesión | `src-tauri/src/comandos/seguridad.rs` | Cierra y revoca la sesión activa, deteniendo el servidor del escáner móvil. |
+| `cerrar_sesion` | Sync | Sí | Sin `exigir_permiso` explícito | `src-tauri/src/comandos/seguridad.rs` | Cierra y revoca la sesión activa; detiene el escáner móvil solo si el token correspondía a una sesión válida. |
 | `listar_supervisores_autorizacion` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/seguridad.rs` | Lista los supervisores activos con PIN que poseen el permiso requerido (`BE-19`). |
 | `autorizar_supervisor` | Async | Sí | Sesión activa | `src-tauri/src/comandos/seguridad.rs` | Solicita autorización puntual con PIN de supervisor fuera del lock y del hilo principal (`BE-04`, `BE-19`, `N-P1-22`). |
 | `obtener_config_seguridad` | Sync | Sí | `config.manage` o `users.manage` | `src-tauri/src/comandos/seguridad.rs` | Lee las políticas de seguridad vigentes (requiere `config.manage` o `users.manage`, `BE-06`). |
@@ -118,7 +118,7 @@
 | `guardar_rol` | Sync | Sí | `roles.manage` | `src-tauri/src/comandos/seguridad.rs` | Crea o actualiza un rol y sus permisos (requiere `roles.manage`). |
 | `eliminar_rol` | Sync | Sí | `roles.manage` | `src-tauri/src/comandos/seguridad.rs` | Elimina un rol personalizado sin usuarios asignados (requiere `roles.manage`). |
 | `listar_usuarios` | Sync | Sí | `users.manage` | `src-tauri/src/comandos/seguridad.rs` | Lista todos los usuarios del sistema sin exponer hashes (requiere `users.manage`). |
-| `guardar_usuario` | Sync | Sí | `users.manage` | `src-tauri/src/comandos/seguridad.rs` | Crea o actualiza un usuario y su PIN Argon2id (requiere `users.manage`). |
+| `guardar_usuario` | Async | Sí | `users.manage` | `src-tauri/src/comandos/seguridad.rs` | Crea o actualiza un usuario y su PIN Argon2id fuera del lock SQLite y del hilo IPC síncrono (`users.manage`). |
 | `listar_auditoria` | Sync | Sí | `audit.view` | `src-tauri/src/comandos/seguridad.rs` | Consulta el registro inmutable de auditoría (requiere `audit.view`). |
 | `listar_medios_pago` | Sync | Sí | Público si `solo_activos = true`; sesión activa si `false` | `src-tauri/src/comandos/transacciones.rs` | Lista los medios de pago configurados dinámicamente (exige sesión si `!solo_activos`). |
 | `listar_denominaciones_efectivo` | Sync | Sí | Sesión activa | `src-tauri/src/comandos/transacciones.rs` | Lista las denominaciones de billetes/monedas para arqueo (requiere sesión válida). |
@@ -127,7 +127,7 @@
 | `guardar_carrito_activo` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Persiste el carrito activo actual. |
 | `aparcar_carrito` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Pone en espera el carrito actual y limpia el ticket activo. |
 | `retomar_carrito` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Retoma un ticket en espera. |
-| `confirmar_venta` | Sync | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Confirma una venta en una única transacción ACID (requiere `pos.sell`). Si `impresion_automatica` está activa y falla la impresora, NO revierte la venta e informa en `advertencia_impresion`. |
+| `confirmar_venta` | Async | Sí | `pos.sell` | `src-tauri/src/comandos/transacciones.rs` | Confirma una venta en una única transacción ACID (requiere `pos.sell`). Si `impresion_automatica` está activa y falla la impresora, NO revierte la venta e informa en `advertencia_impresion`. La impresión TCP/Spooler se ejecuta en `spawn_blocking` fuera de `Mutex<Connection>` y del hilo IPC. |
 | `listar_ventas` | Sync | Sí | `sales.view` | `src-tauri/src/comandos/transacciones.rs` | Lista ventas con filtros combinables (requiere `sales.view`). |
 | `obtener_venta_detalle` | Sync | Sí | `sales.view` | `src-tauri/src/comandos/transacciones.rs` | Obtiene el detalle completo de un ticket de venta (requiere `sales.view`). |
 | `anular_venta` | Sync | Sí | `sales.void` | `src-tauri/src/comandos/transacciones.rs` | Anula una venta sin devoluciones previas (requiere `sales.void`). |

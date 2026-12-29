@@ -103,7 +103,7 @@ pub fn insertar_error_front(
 }
 
 /// Devuelve el estado operativo del sistema.
-/// Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` requiere `config.manage` (`BE-06`).
+/// Sin sesión oculta `ruta_bd` y conteos; `ruta_bd` y `verificar_integridad = true` requieren `config.manage` (`BE-06`).
 #[tauri::command]
 pub fn obtener_estado_sistema(
     app: AppHandle,
@@ -120,12 +120,9 @@ pub fn obtener_estado_sistema(
             ),
             Err(_) => (false, false),
         };
-    bd.obtener_estado_con_verificacion(
-        &version,
-        mostrar_ruta,
-        mostrar_conteos,
-        verificar_integridad.unwrap_or(false),
-    )
+    // Evitar DoS de `PRAGMA integrity_check` sin autorización explícita `config.manage`.
+    let forzar_integridad = verificar_integridad.unwrap_or(false) && mostrar_ruta;
+    bd.obtener_estado_con_verificacion(&version, mostrar_ruta, mostrar_conteos, forzar_integridad)
 }
 
 /// Actualiza el perfil multirubro y los módulos activos en una sola transacción auditada (`BE-34`).

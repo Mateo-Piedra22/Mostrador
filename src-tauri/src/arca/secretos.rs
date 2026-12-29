@@ -42,6 +42,7 @@ fn dpapi_transformar(datos: &[u8], proteger: bool) -> Result<Vec<u8>, ErrorMostr
     use std::time::{Duration, Instant};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const TIMEOUT_DPAPI: Duration = Duration::from_secs(10);
+    const MAX_SALIDA_DPAPI_BYTES: u64 = 1024 * 1024;
 
     let entrada_b64 = B64.encode(datos);
     // BED-009: transmitir payload por stdin (no por variable de entorno ni args CLI) y aplicar timeout.
@@ -79,11 +80,33 @@ $raw = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [Sys
         .spawn()
         .map_err(|e| ErrorMostrador::Io(format!("No se pudo invocar DPAPI de Windows: {e}")))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(entrada_b64.as_bytes())
-            .map_err(|e| ErrorMostrador::Io(format!("No se pudo enviar datos a DPAPI: {e}")))?;
-    }
+    // Drenar stdout y stderr (y escribir stdin) en hilos concurrentes antes de esperar al proceso
+    // para evitar deadlock del buffer de pipe de 4 KiB en Windows.
+    let hilo_stdout = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || -> Result<Vec<u8>, std::io::Error> {
+            let mut out = Vec::new();
+            stdout
+                .take(MAX_SALIDA_DPAPI_BYTES.saturating_add(1))
+                .read_to_end(&mut out)?;
+            Ok(out)
+        })
+    });
+    let hilo_stderr = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || -> Result<Vec<u8>, std::io::Error> {
+            let mut err_buf = Vec::new();
+            stderr.take(64 * 1024).read_to_end(&mut err_buf)?;
+            Ok(err_buf)
+        })
+    });
+    let hilo_stdin = child.stdin.take().map(|mut stdin| {
+        let bytes = entrada_b64.into_bytes();
+        std::thread::spawn(move || -> Result<(), std::io::Error> {
+            stdin.write_all(&bytes)?;
+            stdin.flush()?;
+            drop(stdin);
+            Ok(())
+        })
+    });
 
     let inicio = Instant::now();
     let status = loop {
@@ -96,6 +119,21 @@ $raw = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [Sys
                     }
                     if let Err(err) = child.wait() {
                         eprintln!("Error esperando cierre DPAPI: {err}");
+                    }
+                    if let Some(h) = hilo_stdin {
+                        if h.join().is_err() {
+                            eprintln!("Hilo stdin DPAPI finalizó con error tras timeout.");
+                        }
+                    }
+                    if let Some(h) = hilo_stdout {
+                        if h.join().is_err() {
+                            eprintln!("Hilo stdout DPAPI finalizó con error tras timeout.");
+                        }
+                    }
+                    if let Some(h) = hilo_stderr {
+                        if h.join().is_err() {
+                            eprintln!("Hilo stderr DPAPI finalizó con error tras timeout.");
+                        }
                     }
                     return Err(ErrorMostrador::Io(
                         "La operación DPAPI de Windows superó el tiempo máximo (10 s).".to_string(),
@@ -111,16 +149,43 @@ $raw = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [Sys
         }
     };
 
+    let stdin_res = hilo_stdin
+        .map(|h| {
+            h.join()
+                .map_err(|_| ErrorMostrador::Io("Fallo hilo de escritura stdin DPAPI.".to_string()))
+                .and_then(|r| {
+                    r.map_err(|e| {
+                        ErrorMostrador::Io(format!("No se pudo enviar datos a DPAPI: {e}"))
+                    })
+                })
+        })
+        .transpose();
+    let out_raw = hilo_stdout
+        .map(|h| {
+            h.join()
+                .map_err(|_| ErrorMostrador::Io("Fallo hilo de lectura stdout DPAPI.".to_string()))
+                .and_then(|r| {
+                    r.map_err(|e| ErrorMostrador::Io(format!("Error leyendo salida DPAPI: {e}")))
+                })
+        })
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(h) = hilo_stderr {
+        if h.join().is_err() {
+            eprintln!("Hilo de lectura stderr DPAPI finalizó con error.");
+        }
+    }
+
     if !status.success() {
         return Err(ErrorMostrador::Io(
             "Error al cifrar o descifrar credenciales protegidas con DPAPI.".to_string(),
         ));
     }
-    let mut out_raw = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        stdout
-            .read_to_end(&mut out_raw)
-            .map_err(|e| ErrorMostrador::Io(format!("Error leyendo salida DPAPI: {e}")))?;
+    stdin_res?;
+    if u64::try_from(out_raw.len()).unwrap_or(u64::MAX) > MAX_SALIDA_DPAPI_BYTES {
+        return Err(ErrorMostrador::Io(
+            "La salida DPAPI excedió el tamaño máximo permitido.".to_string(),
+        ));
     }
     let out_b64 = String::from_utf8_lossy(&out_raw).trim().to_string();
     B64.decode(out_b64)

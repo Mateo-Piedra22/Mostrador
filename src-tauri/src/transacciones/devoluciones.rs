@@ -5,9 +5,9 @@
 //! - Si el medio de pago impacta caja física, se inserta un único `movimientos_caja(tipo='devolucion')`.
 //! - Si el medio de pago requiere cliente (`fiado`), se registra en `cliente_movimientos`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::core::dinero::{
@@ -80,6 +80,175 @@ pub struct DevolucionResumen {
     pub motivo: String,
 }
 
+const MAX_PROFUNDIDAD_COMBO: usize = 16;
+
+fn reponer_lotes_fefo_venta(
+    tx: &Transaction<'_>,
+    venta_id: i64,
+    producto_id: i64,
+    cantidad_milli: i64,
+) -> Result<(), ErrorMostrador> {
+    let mut rest_l = cantidad_milli;
+    let mut stmt_vil = tx.prepare(
+        "SELECT id, lote_id, cantidad_milli FROM venta_item_lotes
+         WHERE venta_id = ?1 AND producto_id = ?2
+         ORDER BY id DESC",
+    )?;
+    let lotes_v = stmt_vil
+        .query_map(params![venta_id, producto_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt_vil);
+    for (vil_id, lid, lqty) in lotes_v {
+        if rest_l <= 0 {
+            break;
+        }
+        let dev_l = rest_l.min(lqty);
+        tx.execute(
+            "UPDATE producto_lotes SET cantidad_milli = cantidad_milli + ?1 WHERE id = ?2",
+            params![dev_l, lid],
+        )?;
+        if dev_l >= lqty {
+            tx.execute("DELETE FROM venta_item_lotes WHERE id = ?1", [vil_id])?;
+        } else {
+            tx.execute(
+                "UPDATE venta_item_lotes SET cantidad_milli = cantidad_milli - ?1 WHERE id = ?2",
+                params![dev_l, vil_id],
+            )?;
+        }
+        rest_l -= dev_l;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reponer_componente_combo_recursivo(
+    tx: &Transaction<'_>,
+    venta_id: i64,
+    dev_id: i64,
+    combo_sku: &str,
+    ahora: &str,
+    usuario_id: i64,
+    cid: i64,
+    delta_comp: i64,
+    csku_fallback: &str,
+    cnom_fallback: &str,
+    cctrl_fallback: i64,
+    profundidad: usize,
+    en_ruta: &mut HashSet<i64>,
+) -> Result<(), ErrorMostrador> {
+    if delta_comp <= 0 || profundidad > MAX_PROFUNDIDAD_COMBO || !en_ruta.insert(cid) {
+        return Ok(());
+    }
+    let res = (|| -> Result<(), ErrorMostrador> {
+        let meta_opt: Option<(String, String, i64, i64)> = tx
+            .query_row(
+                "SELECT sku, nombre, controla_stock, es_combo FROM productos WHERE id = ?1",
+                [cid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((sku_act, nom_act, ctrl_act, es_combo_sub)) = meta_opt else {
+            return Ok(());
+        };
+        if es_combo_sub != 0 {
+            let mut stmt_sub = tx.prepare(
+                "SELECT cc.componente_producto_id, cc.cantidad_milli, p.sku, p.nombre, p.controla_stock
+                 FROM combo_componentes cc
+                 JOIN productos p ON p.id = cc.componente_producto_id
+                 WHERE cc.combo_producto_id = ?1",
+            )?;
+            let sub_comps = stmt_sub
+                .query_map([cid], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt_sub);
+            for (sub_id, sub_cant, sub_sku, sub_nom, sub_ctrl) in sub_comps {
+                let delta_sub = crate::core::dinero::div_redondear_half_up_i128(
+                    i128::from(sub_cant) * i128::from(delta_comp),
+                    1000,
+                )
+                .ok()
+                .and_then(|v| i64::try_from(v).ok())
+                .unwrap_or(0);
+                reponer_componente_combo_recursivo(
+                    tx,
+                    venta_id,
+                    dev_id,
+                    combo_sku,
+                    ahora,
+                    usuario_id,
+                    sub_id,
+                    delta_sub,
+                    &sub_sku,
+                    &sub_nom,
+                    sub_ctrl,
+                    profundidad + 1,
+                    en_ruta,
+                )?;
+            }
+            return Ok(());
+        }
+        if cctrl_fallback == 0 || ctrl_act == 0 {
+            return Ok(());
+        }
+        reponer_lotes_fefo_venta(tx, venta_id, cid, delta_comp)?;
+        let nuevo_c_opt: Option<i64> = tx
+            .query_row(
+                "UPDATE productos
+                 SET stock_milli = stock_milli + ?1, actualizado_en = ?2
+                 WHERE id = ?3 RETURNING stock_milli",
+                params![delta_comp, ahora, cid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(nuevo_c) = nuevo_c_opt {
+            let sku_k = if sku_act.is_empty() {
+                csku_fallback
+            } else {
+                &sku_act
+            };
+            let nom_k = if nom_act.is_empty() {
+                cnom_fallback
+            } else {
+                &nom_act
+            };
+            tx.execute(
+                "INSERT INTO movimientos_stock
+                    (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
+                     stock_resultante_milli, motivo, referencia_id, usuario_id)
+                 VALUES (?1, ?2, ?3, ?4, 'devolucion', ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    ahora,
+                    cid,
+                    sku_k,
+                    nom_k,
+                    delta_comp,
+                    nuevo_c,
+                    format!("Devolución #{dev_id} componente de combo '{combo_sku}'"),
+                    dev_id,
+                    usuario_id
+                ],
+            )?;
+        }
+        Ok(())
+    })();
+    en_ruta.remove(&cid);
+    res
+}
+
 fn prorratear_i64(total: i64, parte: i64, base: i64) -> i64 {
     if base <= 0 || total <= 0 || parte <= 0 {
         return 0;
@@ -126,15 +295,53 @@ pub fn registrar_devolucion(
         ));
     }
 
-    let medio = medios_pago::obtener_medio_por_codigo(&tx, &entrada.medio_pago_codigo)?
+    let codigo_medio = entrada.medio_pago_codigo.trim();
+    if codigo_medio.is_empty() {
+        return Err(ErrorMostrador::Validacion(
+            "Seleccioná un medio de reembolso válido.".to_string(),
+        ));
+    }
+    let medio = medios_pago::obtener_medio_por_codigo(&tx, codigo_medio)?
         .filter(|m| m.activo)
         .ok_or_else(|| {
             ErrorMostrador::Validacion("El medio de reembolso no está habilitado.".to_string())
         })?;
-    if medio.requiere_cliente && cliente_id.is_none() {
-        return Err(ErrorMostrador::Validacion(
-            "No podés reembolsar a Cuenta Corriente una venta sin cliente asociado.".to_string(),
-        ));
+    if medio.requiere_cliente {
+        let mod_cc: i64 = tx
+            .query_row(
+                "SELECT mod_cuentas_corrientes FROM perfil_comercio WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(1);
+        if mod_cc == 0 {
+            return Err(ErrorMostrador::Validacion(
+                "El módulo de Cuentas Corrientes está desactivado en Configuración.".to_string(),
+            ));
+        }
+        let Some(cid) = cliente_id else {
+            return Err(ErrorMostrador::Validacion(
+                "No podés reembolsar a Cuenta Corriente una venta sin cliente asociado."
+                    .to_string(),
+            ));
+        };
+        let cli_ok: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT activo, anonimizado FROM clientes WHERE id = ?1",
+                [cid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match cli_ok {
+            Some((act, anon)) if act != 0 && anon == 0 => {}
+            _ => {
+                return Err(ErrorMostrador::Validacion(
+                    "El cliente asociado no está activo o fue anonimizado; elegí otro medio de reembolso."
+                        .to_string(),
+                ));
+            }
+        }
     }
 
     let ya_reembolsado: i64 = tx.query_row(
@@ -304,6 +511,32 @@ pub fn registrar_devolucion(
     } else {
         prorratear_i64(total_venta, bruto_total, subtotal_venta).min(saldo_reembolso_disponible)
     };
+    // Validar que un reembolso real (efectivo/tarjeta/QR) no exceda lo cobrado fuera de cuenta corriente.
+    if !medio.requiere_cliente && reembolso > 0 {
+        let pagado_real: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(vp.monto_centavos), 0)
+             FROM venta_pagos vp
+             LEFT JOIN medios_pago mp ON LOWER(mp.codigo) = LOWER(vp.medio_pago_codigo)
+             WHERE vp.venta_id = ?1 AND COALESCE(mp.requiere_cliente, 0) = 0",
+            [entrada.venta_id],
+            |r| r.get(0),
+        )?;
+        let ya_reembolsado_real: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(d.reembolso_centavos), 0)
+             FROM devoluciones d
+             LEFT JOIN medios_pago mp ON LOWER(mp.codigo) = LOWER(d.medio_pago_codigo)
+             WHERE d.venta_id = ?1 AND COALESCE(mp.requiere_cliente, 0) = 0",
+            [entrada.venta_id],
+            |r| r.get(0),
+        )?;
+        let disponible_real = pagado_real.saturating_sub(ya_reembolsado_real).max(0);
+        if reembolso > disponible_real {
+            return Err(ErrorMostrador::Validacion(
+                "No podés reembolsar en efectivo o medio electrónico un importe mayor al cobrado fuera de Cuenta Corriente."
+                    .to_string(),
+            ));
+        }
+    }
     // BE-27: IVA calculado por alícuota real de cada línea devuelta (soporta alícuotas mixtas).
     let mut iva_dev = 0_i64;
     for l in &lineas_dev {
@@ -406,10 +639,9 @@ pub fn registrar_devolucion(
                                 filas
                             }
                         };
+                        let mut en_ruta = HashSet::new();
+                        en_ruta.insert(pid);
                         for (cid, cant_comp, csku, cnom, cctrl) in comps {
-                            if cctrl == 0 {
-                                continue;
-                            }
                             let delta_comp = crate::core::dinero::div_redondear_half_up_i128(
                                 i128::from(cant_comp) * i128::from(l.qty_milli),
                                 1000,
@@ -417,71 +649,25 @@ pub fn registrar_devolucion(
                             .ok()
                             .and_then(|v| i64::try_from(v).ok())
                             .unwrap_or(0);
-                            if delta_comp <= 0 {
-                                continue;
-                            }
-                            let nuevo_c: i64 = tx.query_row(
-                                "UPDATE productos
-                                 SET stock_milli = stock_milli + ?1, actualizado_en = ?2
-                                 WHERE id = ?3 RETURNING stock_milli",
-                                params![delta_comp, ahora, cid],
-                                |r| r.get(0),
-                            )?;
-                            tx.execute(
-                                "INSERT INTO movimientos_stock
-                                    (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
-                                     stock_resultante_milli, motivo, referencia_id, usuario_id)
-                                 VALUES (?1, ?2, ?3, ?4, 'devolucion', ?5, ?6, ?7, ?8, ?9)",
-                                params![
-                                    ahora,
-                                    cid,
-                                    csku,
-                                    cnom,
-                                    delta_comp,
-                                    nuevo_c,
-                                    format!("Devolución #{dev_id} componente de combo '{}'", l.sku),
-                                    dev_id,
-                                    actor.usuario_id
-                                ],
+                            reponer_componente_combo_recursivo(
+                                &tx,
+                                entrada.venta_id,
+                                dev_id,
+                                &l.sku,
+                                &ahora,
+                                actor.usuario_id,
+                                cid,
+                                delta_comp,
+                                &csku,
+                                &cnom,
+                                cctrl,
+                                1,
+                                &mut en_ruta,
                             )?;
                         }
                     } else if ctrl != 0 {
                         // BED-012: reponer lotes FEFO exactos descontados en la venta original.
-                        let mut rest_l = l.qty_milli;
-                        let mut stmt_vil = tx.prepare(
-                            "SELECT id, lote_id, cantidad_milli FROM venta_item_lotes
-                             WHERE venta_id = ?1 AND producto_id = ?2
-                             ORDER BY id DESC",
-                        )?;
-                        let lotes_v = stmt_vil
-                            .query_map(params![entrada.venta_id, pid], |r| {
-                                Ok((
-                                    r.get::<_, i64>(0)?,
-                                    r.get::<_, i64>(1)?,
-                                    r.get::<_, i64>(2)?,
-                                ))
-                            })?
-                            .collect::<Result<Vec<_>, _>>()?;
-                        drop(stmt_vil);
-                        for (vil_id, lid, lqty) in lotes_v {
-                            if rest_l <= 0 {
-                                break;
-                            }
-                            let dev_l = rest_l.min(lqty);
-                            tx.execute(
-                                "UPDATE producto_lotes SET cantidad_milli = cantidad_milli + ?1 WHERE id = ?2",
-                                params![dev_l, lid],
-                            )?;
-                            if dev_l >= lqty {
-                                tx.execute("DELETE FROM venta_item_lotes WHERE id = ?1", [vil_id])?;
-                            } else {
-                                tx.execute(
-                                    "UPDATE venta_item_lotes SET cantidad_milli = cantidad_milli - ?1 WHERE id = ?2",
-                                    params![dev_l, vil_id],
-                                )?;
-                            }
-                            rest_l -= dev_l;
-                        }
+                        reponer_lotes_fefo_venta(&tx, entrada.venta_id, pid, l.qty_milli)?;
                         // BED-012 / N-P2-18: liberar series exactas indicadas; en devolución parcial ambigua exigir selección explícita.
                         let cant_series = l.qty_milli / 1000;
                         if cant_series > 0 {
@@ -561,30 +747,34 @@ pub fn registrar_devolucion(
                             }
                         }
 
-                        let nuevo: i64 = tx.query_row(
-                            "UPDATE productos
-                             SET stock_milli = stock_milli + ?1, actualizado_en = ?2
-                             WHERE id = ?3 RETURNING stock_milli",
-                            params![l.qty_milli, ahora, pid],
-                            |r| r.get(0),
-                        )?;
-                        tx.execute(
-                            "INSERT INTO movimientos_stock
-                                (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
-                                 stock_resultante_milli, motivo, referencia_id, usuario_id)
-                             VALUES (?1, ?2, ?3, ?4, 'devolucion', ?5, ?6, ?7, ?8, ?9)",
-                            params![
-                                ahora,
-                                pid,
-                                l.sku,
-                                l.nombre,
-                                l.qty_milli,
-                                nuevo,
-                                format!("Devolución #{dev_id} (venta #{})", entrada.venta_id),
-                                dev_id,
-                                actor.usuario_id
-                            ],
-                        )?;
+                        let nuevo_opt: Option<i64> = tx
+                            .query_row(
+                                "UPDATE productos
+                                 SET stock_milli = stock_milli + ?1, actualizado_en = ?2
+                                 WHERE id = ?3 RETURNING stock_milli",
+                                params![l.qty_milli, ahora, pid],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if let Some(nuevo) = nuevo_opt {
+                            tx.execute(
+                                "INSERT INTO movimientos_stock
+                                    (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
+                                     stock_resultante_milli, motivo, referencia_id, usuario_id)
+                                 VALUES (?1, ?2, ?3, ?4, 'devolucion', ?5, ?6, ?7, ?8, ?9)",
+                                params![
+                                    ahora,
+                                    pid,
+                                    l.sku,
+                                    l.nombre,
+                                    l.qty_milli,
+                                    nuevo,
+                                    format!("Devolución #{dev_id} (venta #{})", entrada.venta_id),
+                                    dev_id,
+                                    actor.usuario_id
+                                ],
+                            )?;
+                        }
                     }
                 }
             }

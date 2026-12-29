@@ -170,7 +170,8 @@ pub fn guardar_config_respaldo(
     obtener_config_respaldo(conn)
 }
 
-/// Verifica la integridad física y referencial de un archivo SQLite externo (`BED-023`).
+/// Verifica la integridad física, referencial y compatibilidad de versión de esquema
+/// de un archivo SQLite externo (`BED-023` + rechazo de esquemas más nuevos).
 pub fn verificar_integridad_sqlite(ruta: &Path) -> Result<(), ErrorMostrador> {
     let conn = Connection::open(ruta)?;
     let check: String = conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
@@ -178,6 +179,30 @@ pub fn verificar_integridad_sqlite(ruta: &Path) -> Result<(), ErrorMostrador> {
         return Err(ErrorMostrador::BaseDatos(format!(
             "El archivo SQLite no superó la verificación de integridad: {check}"
         )));
+    }
+    let version_soportada = crate::db::migraciones::VERSION_ESQUEMA_ACTUAL;
+    let user_ver: i64 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+    if user_ver > version_soportada {
+        return Err(ErrorMostrador::Validacion(format!(
+            "El respaldo pertenece a una versión más nueva de Mostrador (user_version {user_ver}, actual {version_soportada}). Actualizá la aplicación antes de restaurar."
+        )));
+    }
+    let tiene_migraciones: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+        [],
+        |r| r.get(0),
+    )?;
+    if tiene_migraciones > 0 {
+        let ver_respaldo: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )?;
+        if ver_respaldo > version_soportada {
+            return Err(ErrorMostrador::Validacion(format!(
+                "El respaldo pertenece a una versión más nueva de Mostrador (esquema {ver_respaldo}, actual {version_soportada}). Actualizá la aplicación antes de restaurar."
+            )));
+        }
     }
     let mut stmt_fk = conn.prepare("PRAGMA foreign_key_check;")?;
     let fk_err: Option<String> = stmt_fk
@@ -307,7 +332,12 @@ fn empaquetar_imagenes_zip(dir_datos: &Path, ruta_zip: &Path) -> Result<bool, Er
     let entries = fs::read_dir(&dir_img)
         .map_err(|e| ErrorMostrador::Io(format!("No se pudo leer carpeta de imágenes: {e}")))?;
     let mut archivos = Vec::new();
-    for entry in entries.flatten() {
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| {
+            ErrorMostrador::Io(format!(
+                "No se pudo leer entrada de carpeta de imágenes: {e}"
+            ))
+        })?;
         let p = entry.path();
         if p.is_file() {
             archivos.push(p);
@@ -323,9 +353,16 @@ fn empaquetar_imagenes_zip(dir_datos: &Path, ruta_zip: &Path) -> Result<bool, Er
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let mut buf = Vec::new();
     for path in archivos {
-        let Some(name) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
-            continue;
-        };
+        let name = path
+            .file_name()
+            .ok_or_else(|| {
+                ErrorMostrador::Io(format!(
+                    "No se pudo obtener el nombre de archivo de '{}'.",
+                    path.display()
+                ))
+            })?
+            .to_string_lossy()
+            .to_string();
         zip.start_file(&name, opts)
             .map_err(|e| ErrorMostrador::Io(format!("Error agregando '{name}' al zip: {e}")))?;
         buf.clear();
@@ -411,7 +448,15 @@ fn finalizar_archivo_respaldo(
     if cfg.incluir_imagenes && prefijo == "mostrador" {
         let ruta_zip = dir_respaldos.join(format!("{base}.imagenes.zip"));
         if let Err(err) = empaquetar_imagenes_zip(dir_datos, &ruta_zip) {
-            eprintln!("Advertencia al respaldar imágenes: {err}");
+            if ruta_zip.exists() {
+                if let Err(rm_err) = fs::remove_file(&ruta_zip) {
+                    eprintln!("No se pudo limpiar zip de imágenes incompleto: {rm_err}");
+                }
+            }
+            return Err(ErrorMostrador::Io(format!(
+                "La base se respaldó en '{}', pero falló el empaquetado de imágenes: {err}",
+                ruta_final.display()
+            )));
         }
     }
 

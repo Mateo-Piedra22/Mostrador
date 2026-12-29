@@ -52,6 +52,16 @@ const INACTIVIDAD_PURGA_SEGUNDOS: u64 = 15 * 60;
 const RETENCION_LIMITADOR_SEGUNDOS: u64 = 15 * 60;
 /// Cantidad máxima de dispositivos vinculados simultáneamente.
 pub(crate) const MAX_DISPOSITIVOS: usize = 12;
+/// Máximo de conexiones TCP concurrentes entre HTTPS y HTTP fallback.
+const MAX_CONEXIONES_TCP: usize = 64;
+/// Máximo de tareas `spawn_blocking` concurrentes (decodificación, imágenes, consultas BD).
+const MAX_TAREAS_BLOCKING: usize = 8;
+/// Tiempo máximo para leer encabezados HTTP (protección contra slowloris).
+const TIMEOUT_HEADER_HTTP: Duration = Duration::from_secs(10);
+/// Tiempo máximo total de lectura/escritura de una conexión HTTP/1.1.
+const TIMEOUT_CONEXION_HTTP: Duration = Duration::from_secs(30);
+/// Tamaño máximo de buffer HTTP/1.1 en bytes.
+const MAX_HTTP_BUF_BYTES: usize = 64 * 1024;
 
 /// Limitador de tasa en memoria por `(ip, bucket)` con ventana deslizante simple.
 #[derive(Default)]
@@ -282,6 +292,7 @@ pub struct GestorEscanerMovil {
 struct ContextoHttp {
     gestor: GestorEscanerMovil,
     bd: BaseDatos,
+    sem_blocking: Arc<tokio::sync::Semaphore>,
 }
 
 impl GestorEscanerMovil {
@@ -408,14 +419,17 @@ impl GestorEscanerMovil {
         let ctx_http = ContextoHttp {
             gestor: self.clone(),
             bd: bd.clone(),
+            sem_blocking: Arc::new(tokio::sync::Semaphore::new(MAX_TAREAS_BLOCKING)),
         };
         let router = construir_router(ctx_http);
         let acceptor = TlsAcceptor::from(tls_material.server_config);
+        let sem_tcp = Arc::new(tokio::sync::Semaphore::new(MAX_CONEXIONES_TCP));
 
         // Listener HTTPS (Vía A)
         let router_https = router.clone();
         let mut rx_https = shutdown_rx.clone();
         let conns_https = Arc::clone(&conexiones_activas);
+        let sem_tcp_https = Arc::clone(&sem_tcp);
         tauri::async_runtime::spawn(async move {
             loop {
                 tokio::select! {
@@ -426,11 +440,16 @@ impl GestorEscanerMovil {
                     }
                     res = listener_https.accept() => {
                         let Ok((stream, peer)) = res else { break; };
+                        let Ok(permiso_tcp) = Arc::clone(&sem_tcp_https).try_acquire_owned() else {
+                            drop(stream);
+                            continue;
+                        };
                         let acc = acceptor.clone();
                         let app_conn = router_https.clone().layer(Extension(peer.ip()));
                         let mut rx_conn = rx_https.clone();
                         let conns_item = Arc::clone(&conns_https);
                         tauri::async_runtime::spawn(async move {
+                            let _permiso_tcp = permiso_tcp;
                             let _guard_conn = GuardConexion::entrar(&conns_item);
                             let Ok(Ok(tls_stream)) = tokio::time::timeout(
                                 Duration::from_secs(10),
@@ -438,9 +457,14 @@ impl GestorEscanerMovil {
                             ).await else { return; };
                             let io = TokioIo::new(tls_stream);
                             let svc = TowerToHyperService::new(app_conn);
-                            let mut conn = Box::pin(http1::Builder::new().serve_connection(io, svc));
+                            let mut builder = http1::Builder::new();
+                            builder
+                                .keep_alive(false)
+                                .header_read_timeout(TIMEOUT_HEADER_HTTP)
+                                .max_buf_size(MAX_HTTP_BUF_BYTES);
+                            let mut conn = Box::pin(builder.serve_connection(io, svc));
                             tokio::select! {
-                                _ = &mut conn => {}
+                                _ = tokio::time::timeout(TIMEOUT_CONEXION_HTTP, &mut conn) => {}
                                 _ = rx_conn.changed() => {
                                     // Margen corto de drenado para respuestas en vuelo.
                                     let _drenado = tokio::time::timeout(Duration::from_millis(500), conn).await;
@@ -455,6 +479,7 @@ impl GestorEscanerMovil {
         // Listener HTTP fallback (Vía B + descarga certificado)
         let mut rx_http = shutdown_rx.clone();
         let conns_http = Arc::clone(&conexiones_activas);
+        let sem_tcp_http = Arc::clone(&sem_tcp);
         tauri::async_runtime::spawn(async move {
             loop {
                 tokio::select! {
@@ -465,16 +490,26 @@ impl GestorEscanerMovil {
                     }
                     res = listener_http.accept() => {
                         let Ok((stream, peer)) = res else { break; };
+                        let Ok(permiso_tcp) = Arc::clone(&sem_tcp_http).try_acquire_owned() else {
+                            drop(stream);
+                            continue;
+                        };
                         let app_conn = router.clone().layer(Extension(peer.ip()));
                         let mut rx_conn = rx_http.clone();
                         let conns_item = Arc::clone(&conns_http);
                         tauri::async_runtime::spawn(async move {
+                            let _permiso_tcp = permiso_tcp;
                             let _guard_conn = GuardConexion::entrar(&conns_item);
                             let io = TokioIo::new(stream);
                             let svc = TowerToHyperService::new(app_conn);
-                            let mut conn = Box::pin(http1::Builder::new().serve_connection(io, svc));
+                            let mut builder = http1::Builder::new();
+                            builder
+                                .keep_alive(false)
+                                .header_read_timeout(TIMEOUT_HEADER_HTTP)
+                                .max_buf_size(MAX_HTTP_BUF_BYTES);
+                            let mut conn = Box::pin(builder.serve_connection(io, svc));
                             tokio::select! {
-                                _ = &mut conn => {}
+                                _ = tokio::time::timeout(TIMEOUT_CONEXION_HTTP, &mut conn) => {}
                                 _ = rx_conn.changed() => {
                                     let _drenado = tokio::time::timeout(Duration::from_millis(500), conn).await;
                                 }
@@ -936,7 +971,11 @@ fn construir_router(ctx: ContextoHttp) -> Router {
 /// Construye un router real para pruebas de integración TCP en `127.0.0.1:0` (sin Tauri `AppHandle`).
 #[cfg(test)]
 pub(crate) fn construir_router_prueba(gestor: GestorEscanerMovil, bd: BaseDatos) -> Router {
-    construir_router(ContextoHttp { gestor, bd })
+    construir_router(ContextoHttp {
+        gestor,
+        bd,
+        sem_blocking: Arc::new(tokio::sync::Semaphore::new(MAX_TAREAS_BLOCKING)),
+    })
 }
 
 /// Inicializa una sesión activa sintética para pruebas TCP reales (`axum`).
@@ -1371,8 +1410,15 @@ async fn ruta_lectura(
 
     let imagen_sanitizada = if modo == ModoEscanerMovil::AltaCatalogo {
         if let Some(ref b64) = req.imagen_base64 {
+            let Ok(permiso_img) = Arc::clone(&ctx.sem_blocking).try_acquire_owned() else {
+                return respuesta_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Servidor ocupado procesando lecturas. Reintentá en un segundo.",
+                );
+            };
             let b64_clon = b64.clone();
             match tokio::task::spawn_blocking(move || {
+                let _permiso = permiso_img;
                 escaner::validar_y_sanitizar_foto_alta(&b64_clon)
             })
             .await
@@ -1397,9 +1443,16 @@ async fn ruta_lectura(
 
     match modo {
         ModoEscanerMovil::ConsultaPrecio => {
+            let Ok(permiso_blk) = Arc::clone(&ctx.sem_blocking).try_acquire_owned() else {
+                return respuesta_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Servidor ocupado procesando lecturas. Reintentá en un segundo.",
+                );
+            };
             let bd_clon = ctx.bd.clone();
             let cod_clon = codigo.clone();
             let res = tokio::task::spawn_blocking(move || {
+                let _permiso = permiso_blk;
                 bd_clon.con_conexion(|conn| escaner::buscar_consulta_precio(conn, &cod_clon))
             })
             .await;
@@ -1433,11 +1486,18 @@ async fn ruta_lectura(
             }
         }
         ModoEscanerMovil::ConteoRapido => {
+            let Ok(permiso_blk) = Arc::clone(&ctx.sem_blocking).try_acquire_owned() else {
+                return respuesta_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Servidor ocupado procesando lecturas. Reintentá en un segundo.",
+                );
+            };
             let bd_clon = ctx.bd.clone();
             let cod_clon = codigo.clone();
             let key_clon = key.clone();
             let disp_clon = disp_nombre.clone();
             let res = tokio::task::spawn_blocking(move || {
+                let _permiso = permiso_blk;
                 bd_clon.con_conexion(|conn| {
                     escaner::registrar_conteo_movil_idempotente(
                         conn, &key_clon, &cod_clon, qty, &disp_clon,
@@ -1520,10 +1580,19 @@ async fn ruta_lectura(
     }
 }
 
-async fn ruta_decodificar_imagen(body: Bytes) -> Response {
+async fn ruta_decodificar_imagen(State(ctx): State<ContextoHttp>, body: Bytes) -> Response {
+    let Ok(permiso_blk) = Arc::clone(&ctx.sem_blocking).try_acquire_owned() else {
+        return respuesta_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Servidor ocupado decodificando imágenes. Reintentá en un segundo.",
+        );
+    };
     let bytes = body.to_vec();
-    match tokio::task::spawn_blocking(move || escaner::decodificar_codigo_desde_imagen(&bytes))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        let _permiso = permiso_blk;
+        escaner::decodificar_codigo_desde_imagen(&bytes)
+    })
+    .await
     {
         Ok(Ok(codigos)) => con_headers_seguridad(
             Json(serde_json::json!({ "ok": true, "codigos": codigos })).into_response(),

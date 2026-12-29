@@ -4,7 +4,10 @@ use std::fs;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use der::DecodePem;
+use der::{DecodePem, Encode};
+use pkcs8::DecodePrivateKey;
+use rsa::pkcs1::DecodeRsaPrivateKey;
+use x509_cert::spki::SubjectPublicKeyInfoOwned;
 use x509_cert::Certificate;
 
 use crate::arca::secretos;
@@ -50,27 +53,77 @@ pub fn parsear_certificado_pem(contenido: &str) -> Result<InfoCertificadoX509, E
     Ok(InfoCertificadoX509 { subject, vence_el })
 }
 
-/// Valida que el contenido sea una clave privada PEM (PKCS#8 o PKCS#1) decodificable por `rsa`.
-pub fn validar_pem_clave_privada(contenido: &str) -> Result<(), ErrorMostrador> {
-    use pkcs8::DecodePrivateKey;
-    use rsa::pkcs1::DecodeRsaPrivateKey;
-
+/// Decodifica una clave privada RSA PEM (PKCS#8 o PKCS#1).
+fn parsear_clave_privada_rsa(contenido: &str) -> Result<rsa::PrivateKey, ErrorMostrador> {
     if contenido.contains("-----BEGIN PRIVATE KEY-----") {
-        rsa::PrivateKey::from_pkcs8_pem(contenido).map_err(|e| {
+        return rsa::PrivateKey::from_pkcs8_pem(contenido).map_err(|e| {
             ErrorMostrador::Validacion(format!("Clave privada PKCS#8 inválida: {e}"))
-        })?;
-        return Ok(());
+        });
     }
     if contenido.contains("-----BEGIN RSA PRIVATE KEY-----") {
-        rsa::PrivateKey::from_pkcs1_pem(contenido).map_err(|e| {
+        return rsa::PrivateKey::from_pkcs1_pem(contenido).map_err(|e| {
             ErrorMostrador::Validacion(format!("Clave privada RSA PKCS#1 inválida: {e}"))
-        })?;
-        return Ok(());
+        });
     }
     Err(ErrorMostrador::Validacion(
         "El archivo no contiene una clave privada PEM válida (se admite PKCS#8 o PKCS#1)."
             .to_string(),
     ))
+}
+
+/// Valida que el contenido sea una clave privada PEM (PKCS#8 o PKCS#1) decodificable por `rsa`.
+pub fn validar_pem_clave_privada(contenido: &str) -> Result<(), ErrorMostrador> {
+    parsear_clave_privada_rsa(contenido)?;
+    Ok(())
+}
+
+/// Verifica criptográficamente que la clave pública del certificado X.509 coincida con la
+/// derivada de la clave privada RSA (comparando SPKI DER exacto).
+pub fn verificar_par_certificado_clave(
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<(), ErrorMostrador> {
+    let cert = Certificate::from_pem(cert_pem.as_bytes()).map_err(|e| {
+        ErrorMostrador::Validacion(format!("No se pudo decodificar el certificado X.509: {e}"))
+    })?;
+    let priv_key = parsear_clave_privada_rsa(key_pem)?;
+    let pub_key = priv_key.to_public_key();
+    let spki_clave = SubjectPublicKeyInfoOwned::from_key(&pub_key).map_err(|e| {
+        ErrorMostrador::Validacion(format!("No se pudo derivar clave pública de la .key: {e}"))
+    })?;
+    let der_cert = cert
+        .tbs_certificate()
+        .subject_public_key_info()
+        .to_der()
+        .map_err(|e| {
+            ErrorMostrador::Validacion(format!("No se pudo codificar SPKI del certificado: {e}"))
+        })?;
+    let der_clave = spki_clave.to_der().map_err(|e| {
+        ErrorMostrador::Validacion(format!(
+            "No se pudo codificar SPKI de la clave privada: {e}"
+        ))
+    })?;
+    if !crate::seguridad::crypto::igualdad_tiempo_constante(&der_cert, &der_clave) {
+        return Err(ErrorMostrador::Validacion(
+            "El certificado X.509 (.crt/.pem) y la clave privada (.key) no corresponden al mismo par criptográfico."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Guarda simultáneamente certificado y clave privada verificando primero que formen un par válido.
+pub fn guardar_par_credenciales_pem(
+    dir_datos: &Path,
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<(String, String, InfoCertificadoX509), ErrorMostrador> {
+    let info = parsear_certificado_pem(cert_pem)?;
+    validar_pem_clave_privada(key_pem)?;
+    verificar_par_certificado_clave(cert_pem, key_pem)?;
+    let (ruta_cert, _) = guardar_credencial_pem(dir_datos, "arca_cert.pem", cert_pem, false)?;
+    let (ruta_key, _) = guardar_credencial_pem(dir_datos, "arca_privada.key", key_pem, true)?;
+    Ok((ruta_cert, ruta_key, info))
 }
 
 /// Guarda de manera segura un certificado PEM público en `<data_dir>/certificados/`
@@ -110,7 +163,8 @@ pub fn guardar_credencial_pem(
     Ok((ruta.to_string_lossy().to_string(), Some(info)))
 }
 
-/// Lee el certificado público PEM y la clave privada descifrada desde el almacén seguro.
+/// Lee el certificado público PEM y la clave privada descifrada desde el almacén seguro,
+/// verificando criptográficamente que el par coincida antes de usarlo.
 pub fn cargar_credenciales_arca(dir_datos: &Path) -> Result<(String, String), ErrorMostrador> {
     let ruta_cert = dir_datos.join("certificados").join("arca_cert.pem");
     if !ruta_cert.exists() {
@@ -125,5 +179,6 @@ pub fn cargar_credenciales_arca(dir_datos: &Path) -> Result<(String, String), Er
             "Falta cargar la clave privada (.key) de ARCA en Facturación.".to_string(),
         )
     })?;
+    verificar_par_certificado_clave(&cert_pem, &key_pem)?;
     Ok((cert_pem, key_pem))
 }

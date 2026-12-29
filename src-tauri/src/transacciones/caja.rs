@@ -161,15 +161,18 @@ pub struct EntradaCerrarTurno {
 }
 
 fn es_arqueo_ciego(conn: &Connection) -> bool {
-    conn.query_row(
-        "SELECT valor FROM configuracion WHERE clave = 'arqueo_ciego'",
-        [],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .is_some_and(|v| v == "1")
+    // Fail-closed: ante error, clave ausente o valor corrupto se asume arqueo ciego.
+    let res = conn
+        .query_row(
+            "SELECT valor FROM configuracion WHERE clave = 'arqueo_ciego'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional();
+    match res {
+        Ok(Some(v)) => v.trim() != "0",
+        Ok(None) | Err(_) => true,
+    }
 }
 
 /// Devuelve el ID del turno abierto actualmente (si existe).
@@ -667,10 +670,17 @@ pub fn cerrar_turno(
                     d.valor_centavos
                 )));
             }
-            let parcial = d.valor_centavos.saturating_mul(d.cantidad);
-            total = total.saturating_add(parcial);
+            let parcial = d.valor_centavos.checked_mul(d.cantidad).ok_or_else(|| {
+                ErrorMostrador::Validacion("Overflow en conteo de billetes.".to_string())
+            })?;
+            total = total.checked_add(parcial).ok_or_else(|| {
+                ErrorMostrador::Validacion("Overflow en total de arqueo.".to_string())
+            })?;
             if d.cantidad > 0 {
-                mapa.insert(d.valor_centavos.to_string(), d.cantidad);
+                let entry = mapa.entry(d.valor_centavos.to_string()).or_insert(0);
+                *entry = entry.checked_add(d.cantidad).ok_or_else(|| {
+                    ErrorMostrador::Validacion("Overflow acumulando denominación.".to_string())
+                })?;
             }
         }
         (total, serde_json::to_string(&mapa)?)
@@ -741,4 +751,72 @@ pub fn listar_turnos(
         out.push(armar_turno(conn, actor, id?)?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::BaseDatos;
+
+    #[test]
+    fn es_arqueo_ciego_fail_closed_y_suma_denominaciones_duplicadas() -> Result<(), ErrorMostrador>
+    {
+        let bd = BaseDatos::en_memoria()?;
+        bd.con_conexion(|conn| {
+            // Valor explícito "0" → no ciego.
+            conn.execute(
+                "UPDATE configuracion SET valor = '0' WHERE clave = 'arqueo_ciego'",
+                [],
+            )?;
+            assert!(!es_arqueo_ciego(conn));
+            // Valor corrupto → ciego (fail-closed).
+            conn.execute(
+                "UPDATE configuracion SET valor = 'quizas' WHERE clave = 'arqueo_ciego'",
+                [],
+            )?;
+            assert!(es_arqueo_ciego(conn));
+            // Clave ausente → ciego (fail-closed).
+            conn.execute("DELETE FROM configuracion WHERE clave = 'arqueo_ciego'", [])?;
+            assert!(es_arqueo_ciego(conn));
+
+            // Denominaciones duplicadas deben sumarse en total y en arqueo_denominaciones_json.
+            let actor = seguridad::resolver_sesion(conn, None)?;
+            let _ = abrir_turno(
+                conn,
+                &actor,
+                &EntradaAbrirTurno {
+                    fondo_inicial_centavos: 0,
+                    nota: String::new(),
+                },
+            )?;
+            let denom: i64 = conn.query_row(
+                "SELECT valor_centavos FROM denominaciones_efectivo WHERE activa = 1 LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?;
+            let cerrado = cerrar_turno(
+                conn,
+                &actor,
+                &EntradaCerrarTurno {
+                    contado_centavos: None,
+                    denominaciones: vec![
+                        ConteoDenominacion {
+                            valor_centavos: denom,
+                            cantidad: 2,
+                        },
+                        ConteoDenominacion {
+                            valor_centavos: denom,
+                            cantidad: 3,
+                        },
+                    ],
+                    nota_cierre: String::new(),
+                },
+            )?;
+            assert_eq!(cerrado.contado_centavos, denom * 5);
+            let mapa: HashMap<String, i64> =
+                serde_json::from_str(&cerrado.arqueo_denominaciones_json)?;
+            assert_eq!(mapa.get(&denom.to_string()).copied(), Some(5));
+            Ok(())
+        })
+    }
 }

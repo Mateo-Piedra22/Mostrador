@@ -6,6 +6,7 @@ pub mod perfil;
 pub mod semilla;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,6 +83,9 @@ pub struct BaseDatos {
     conn: Arc<Mutex<Connection>>,
     ruta: PathBuf,
     dir_datos: PathBuf,
+    /// Se activa solo si falla la reapertura del archivo real y del rollback tras restaurar;
+    /// impide operar accidentalmente sobre el placeholder en memoria.
+    base_desconectada: Arc<AtomicBool>,
 }
 
 impl BaseDatos {
@@ -130,6 +134,7 @@ impl BaseDatos {
             conn: Arc::new(Mutex::new(conn)),
             ruta,
             dir_datos: dir_datos.to_path_buf(),
+            base_desconectada: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -142,6 +147,7 @@ impl BaseDatos {
             conn: Arc::new(Mutex::new(conn)),
             ruta: PathBuf::from(":memory:"),
             dir_datos: PathBuf::from("."),
+            base_desconectada: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -162,10 +168,20 @@ impl BaseDatos {
     where
         F: FnOnce(&mut Connection) -> Result<T, ErrorMostrador>,
     {
+        if self.base_desconectada.load(AtomicOrdering::Acquire) {
+            return Err(ErrorMostrador::BaseDatos(
+                "La base de datos quedó desconectada tras un fallo crítico de restauración. Cerrá y volvé a abrir Mostrador.".to_string(),
+            ));
+        }
         let mut guard = self
             .conn
             .lock()
             .map_err(|_| ErrorMostrador::BaseDatos("Bloqueo interno de conexión.".to_string()))?;
+        if self.base_desconectada.load(AtomicOrdering::Acquire) {
+            return Err(ErrorMostrador::BaseDatos(
+                "La base de datos quedó desconectada tras un fallo crítico de restauración. Cerrá y volvé a abrir Mostrador.".to_string(),
+            ));
+        }
         f(&mut guard)
     }
 
@@ -249,14 +265,18 @@ impl BaseDatos {
                 rollback_creado = true;
             }
             if wal_path.exists() {
-                if let Err(err) = std::fs::remove_file(&wal_path) {
-                    eprintln!("Advertencia eliminando WAL anterior: {err}");
-                }
+                std::fs::remove_file(&wal_path).map_err(|err| {
+                    ErrorMostrador::Io(format!(
+                        "No se pudo eliminar el archivo WAL previo; restauración abortada para proteger la base: {err}"
+                    ))
+                })?;
             }
             if shm_path.exists() {
-                if let Err(err) = std::fs::remove_file(&shm_path) {
-                    eprintln!("Advertencia eliminando SHM anterior: {err}");
-                }
+                std::fs::remove_file(&shm_path).map_err(|err| {
+                    ErrorMostrador::Io(format!(
+                        "No se pudo eliminar el archivo SHM previo; restauración abortada para proteger la base: {err}"
+                    ))
+                })?;
             }
 
             // Intentar rename atómico; si cruza volumen, copia atómica y eliminar temporal
@@ -326,7 +346,10 @@ impl BaseDatos {
                         Ok(c)
                     });
                 match reabierta {
-                    Ok(c) => *guard = c,
+                    Ok(c) => {
+                        *guard = c;
+                        self.base_desconectada.store(false, AtomicOrdering::Release);
+                    }
                     Err(err_reabrir) => {
                         let msg_crit = format!(
                             "Error crítico reabriendo base tras restauración fallida: {err_reabrir}"
@@ -338,7 +361,10 @@ impl BaseDatos {
                             &msg_crit,
                         );
                         match Connection::open(&self.ruta) {
-                            Ok(c) => *guard = c,
+                            Ok(c) => {
+                                *guard = c;
+                                self.base_desconectada.store(false, AtomicOrdering::Release);
+                            }
                             Err(err_open) => {
                                 crate::logging::escribir_log_archivo(
                                     &self.dir_datos,
@@ -348,7 +374,11 @@ impl BaseDatos {
                                 );
                                 if rollback_creado && rollback_path.exists() {
                                     match Connection::open(&rollback_path) {
-                                        Ok(c) => *guard = c,
+                                        Ok(c) => {
+                                            *guard = c;
+                                            self.base_desconectada
+                                                .store(false, AtomicOrdering::Release);
+                                        }
                                         Err(err_rb) => {
                                             crate::logging::escribir_log_archivo(
                                                 &self.dir_datos,
@@ -356,12 +386,17 @@ impl BaseDatos {
                                                 "respaldos",
                                                 &format!("Error abriendo rollback: {err_rb}"),
                                             );
+                                            // Nunca operar sobre el placeholder `:memory:`.
+                                            self.base_desconectada
+                                                .store(true, AtomicOrdering::Release);
                                             return Err(ErrorMostrador::BaseDatos(
                                                 "No se pudo reabrir la base de datos tras el fallo de restauración. Cerrá Mostrador y restaurá manualmente desde la carpeta de respaldos.".to_string(),
                                             ));
                                         }
                                     }
                                 } else {
+                                    // Nunca operar sobre el placeholder `:memory:`.
+                                    self.base_desconectada.store(true, AtomicOrdering::Release);
                                     return Err(ErrorMostrador::BaseDatos(
                                         "No se pudo reabrir la base de datos tras el fallo de restauración. Cerrá Mostrador antes de continuar.".to_string(),
                                     ));
@@ -374,6 +409,7 @@ impl BaseDatos {
             }
         };
         *guard = nueva_conn;
+        self.base_desconectada.store(false, AtomicOrdering::Release);
         drop(guard);
         invalidar_cache_integridad();
 
@@ -622,7 +658,7 @@ mod tests {
         let db = BaseDatos::en_memoria()?;
         let estado = db.obtener_estado("0.4.0", true, true)?;
         assert!(estado.integridad_ok);
-        assert_eq!(estado.version_esquema, 16);
+        assert_eq!(estado.version_esquema, migraciones::VERSION_ESQUEMA_ACTUAL);
         assert_eq!(estado.total_alicuotas_iva, Some(6));
         assert_eq!(estado.total_medios_pago, Some(6));
 
@@ -689,6 +725,35 @@ mod tests {
         drop(db);
         if let Err(err) = std::fs::remove_dir_all(&tmp) {
             eprintln!("No se pudo limpiar carpeta temporal de test: {err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rechaza_respaldo_con_esquema_mas_nuevo() -> TestRes {
+        let tmp = std::env::temp_dir().join(format!(
+            "mostrador_test_newer_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&tmp)?;
+        let ruta_uv = tmp.join("futuro_uv.sqlite");
+        {
+            let c = Connection::open(&ruta_uv)?;
+            c.execute_batch("PRAGMA user_version = 999;")?;
+        }
+        assert!(respaldos::verificar_integridad_sqlite(&ruta_uv).is_err());
+
+        let ruta_mig = tmp.join("futuro_mig.sqlite");
+        {
+            let c = Connection::open(&ruta_mig)?;
+            c.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, nombre TEXT NOT NULL, aplicada_en TEXT NOT NULL);
+                 INSERT INTO schema_migrations VALUES (999, 'futura', '2099-01-01 00:00:00');",
+            )?;
+        }
+        assert!(respaldos::verificar_integridad_sqlite(&ruta_mig).is_err());
+        if let Err(err) = std::fs::remove_dir_all(&tmp) {
+            eprintln!("No se pudo limpiar temporal de esquema futuro: {err}");
         }
         Ok(())
     }

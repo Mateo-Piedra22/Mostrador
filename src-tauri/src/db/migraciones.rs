@@ -7,6 +7,9 @@ use rusqlite::Connection;
 use crate::core::fecha::ahora_local_iso;
 use crate::error::ErrorMostrador;
 
+/// Versión de esquema SQLite soportada por esta compilación de Mostrador.
+pub const VERSION_ESQUEMA_ACTUAL: i64 = 17;
+
 /// Definición de una migración embebida en el binario.
 struct Migracion {
     version: i64,
@@ -73,7 +76,14 @@ const MIGRACIONES: &[Migracion] = &[
 ];
 
 /// Aplica todas las migraciones pendientes en orden dentro de transacciones atómicas.
+/// Rechaza abrir bases creadas por una versión más nueva de la aplicación.
 pub fn ejecutar_migraciones(conn: &mut Connection) -> Result<usize, ErrorMostrador> {
+    let user_ver: i64 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+    if user_ver > VERSION_ESQUEMA_ACTUAL {
+        return Err(ErrorMostrador::BaseDatos(format!(
+            "La base de datos requiere una versión más nueva de Mostrador (esquema {user_ver}, soportado {VERSION_ESQUEMA_ACTUAL})."
+        )));
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
@@ -81,6 +91,12 @@ pub fn ejecutar_migraciones(conn: &mut Connection) -> Result<usize, ErrorMostrad
             aplicada_en TEXT NOT NULL
         );",
     )?;
+    let ver_reg = version_actual(conn)?;
+    if ver_reg > VERSION_ESQUEMA_ACTUAL {
+        return Err(ErrorMostrador::BaseDatos(format!(
+            "La base de datos tiene migraciones más nuevas (versión {ver_reg}, soportada {VERSION_ESQUEMA_ACTUAL}). Actualizá Mostrador antes de abrirla."
+        )));
+    }
 
     let mut aplicadas = 0_usize;
     for mig in MIGRACIONES {
@@ -109,6 +125,8 @@ pub fn ejecutar_migraciones(conn: &mut Connection) -> Result<usize, ErrorMostrad
     aplicar_integridad_idempotencia_columnas(conn)?;
     aplicar_conteos_moviles_permite_cero(conn)?;
     aplicar_snapshot_y_fks(conn)?;
+    aplicar_integridad_restricciones(conn)?;
+    conn.execute_batch(&format!("PRAGMA user_version = {VERSION_ESQUEMA_ACTUAL};"))?;
     Ok(aplicadas)
 }
 
@@ -452,6 +470,97 @@ fn aplicar_snapshot_y_fks(conn: &mut Connection) -> Result<(), ErrorMostrador> {
     resultado
 }
 
+/// Aplica de forma idempotente la migración 017 (Fase F7) ejecutando el script SSOT
+/// `sql/017_integridad_restricciones.sql`:
+/// - Reemplaza `ON DELETE CASCADE` peligrosos por `ON DELETE RESTRICT` en
+///   `proveedor_movimientos`, `movimientos_stock`, `historial_precios` y `producto_series`.
+/// - Agrega FKs `medio_pago_codigo -> medios_pago(codigo) ON DELETE RESTRICT` con índice líder
+///   en `venta_pagos` y `devoluciones`.
+/// - Agrega restricciones `CHECK` faltantes preservando datos, índices y triggers.
+fn aplicar_integridad_restricciones(conn: &mut Connection) -> Result<(), ErrorMostrador> {
+    let ya_registrada: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 17",
+        [],
+        |r| r.get(0),
+    )?;
+    let leer_ddl = |tabla: &str| -> Option<String> {
+        conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [tabla],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    let requiere_017 = ya_registrada == 0
+        || leer_ddl("proveedor_movimientos").is_some_and(|s| {
+            s.to_ascii_uppercase()
+                .contains("REFERENCES PROVEEDORES(ID) ON DELETE CASCADE")
+        })
+        || leer_ddl("movimientos_stock").is_some_and(|s| {
+            s.to_ascii_uppercase()
+                .contains("REFERENCES PRODUCTOS(ID) ON DELETE CASCADE")
+        })
+        || leer_ddl("historial_precios").is_some_and(|s| {
+            s.to_ascii_uppercase()
+                .contains("REFERENCES PRODUCTOS(ID) ON DELETE CASCADE")
+        })
+        || leer_ddl("producto_series").is_some_and(|s| {
+            let u = s.to_ascii_uppercase();
+            u.contains("REFERENCES PRODUCTOS(ID) ON DELETE CASCADE")
+                || !u.contains("CHECK (ESTADO IN")
+        })
+        || leer_ddl("venta_pagos").is_some_and(|s| {
+            let u = s.to_ascii_uppercase();
+            !u.contains("REFERENCES MEDIOS_PAGO(CODIGO)") || !u.contains("CHECK (CUOTAS >= 1)")
+        })
+        || leer_ddl("devoluciones").is_some_and(|s| {
+            let u = s.to_ascii_uppercase();
+            !u.contains("REFERENCES MEDIOS_PAGO(CODIGO)")
+                || !u.contains("CHECK (REPONE_STOCK IN (0, 1))")
+        });
+
+    if !requiere_017 {
+        return Ok(());
+    }
+
+    let fk_estaba_on: i64 = conn.query_row("PRAGMA foreign_keys;", [], |r| r.get(0))?;
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+
+    let resultado = (|| -> Result<(), ErrorMostrador> {
+        let tx = conn.transaction()?;
+        tx.execute_batch(include_str!("sql/017_integridad_restricciones.sql"))?;
+        let mut stmt_fk = tx.prepare("PRAGMA foreign_key_check;")?;
+        let fk_err: Option<(String, String)> = stmt_fk
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(2).unwrap_or_default(),
+                ))
+            })?
+            .next()
+            .transpose()?;
+        drop(stmt_fk);
+        if let Some((tabla, ref_tabla)) = fk_err {
+            return Err(ErrorMostrador::BaseDatos(format!(
+                "Migración 017 abortada por clave foránea inválida en '{tabla}' hacia '{ref_tabla}'."
+            )));
+        }
+        registrar_version_migracion(&tx, 17, "integridad_restricciones")?;
+        tx.commit()?;
+        Ok(())
+    })();
+
+    if fk_estaba_on != 0 {
+        if let Err(err_fk) = conn.execute_batch("PRAGMA foreign_keys = ON;") {
+            eprintln!("No se pudo reactivar PRAGMA foreign_keys tras migración 017: {err_fk}");
+            if resultado.is_ok() {
+                return Err(ErrorMostrador::from(err_fk));
+            }
+        }
+    }
+    resultado
+}
+
 /// Versión actual del esquema registrada en la base de datos.
 pub fn version_actual(conn: &Connection) -> Result<i64, ErrorMostrador> {
     let ver: i64 = conn.query_row(
@@ -589,7 +698,7 @@ mod tests {
     ) -> Result<(), ErrorMostrador> {
         let bd = BaseDatos::en_memoria()?;
         bd.con_conexion(|conn| {
-            assert_eq!(version_actual(conn)?, 16);
+            assert_eq!(version_actual(conn)?, VERSION_ESQUEMA_ACTUAL);
             for ver in 12..=15_i64 {
                 let existe: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1",
@@ -633,5 +742,193 @@ mod tests {
             assert_eq!(hay_indice_ok, 1);
             Ok(())
         })
+    }
+
+    #[test]
+    fn migracion_017_migra_desde_016_preserva_datos_restringe_fks_y_checks(
+    ) -> Result<(), ErrorMostrador> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        ejecutar_migraciones(&mut conn)?;
+        crate::db::semilla::sembrar_maestros(&conn)?;
+
+        // Simular esquema 016 con datos reales antes de aplicar 017.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        conn.execute_batch(
+            "DELETE FROM schema_migrations WHERE version = 17;
+             DROP TABLE IF EXISTS proveedor_movimientos;
+             CREATE TABLE proveedor_movimientos (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 proveedor_id INTEGER NOT NULL,
+                 fecha TEXT NOT NULL,
+                 tipo TEXT NOT NULL,
+                 referencia_id INTEGER,
+                 monto_centavos INTEGER NOT NULL,
+                 nota TEXT NOT NULL DEFAULT '',
+                 FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE CASCADE
+             );
+             DROP TABLE IF EXISTS movimientos_stock;
+             CREATE TABLE movimientos_stock (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 fecha TEXT NOT NULL,
+                 producto_id INTEGER NOT NULL,
+                 sku TEXT NOT NULL,
+                 producto_nombre TEXT NOT NULL,
+                 tipo TEXT NOT NULL,
+                 delta_milli INTEGER NOT NULL,
+                 stock_resultante_milli INTEGER NOT NULL,
+                 motivo TEXT NOT NULL DEFAULT '',
+                 referencia_id INTEGER,
+                 usuario_id INTEGER,
+                 FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE,
+                 FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+             );
+             DROP TABLE IF EXISTS historial_precios;
+             CREATE TABLE historial_precios (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 fecha TEXT NOT NULL,
+                 producto_id INTEGER NOT NULL,
+                 sku TEXT NOT NULL,
+                 producto_nombre TEXT NOT NULL,
+                 campo TEXT NOT NULL,
+                 valor_anterior_centavos INTEGER NOT NULL,
+                 valor_nuevo_centavos INTEGER NOT NULL,
+                 origen TEXT NOT NULL,
+                 motivo TEXT NOT NULL DEFAULT '',
+                 usuario_id INTEGER,
+                 usuario_nombre TEXT NOT NULL DEFAULT 'sistema',
+                 FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE,
+                 FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+             );
+             DROP TABLE IF EXISTS producto_series;
+             CREATE TABLE producto_series (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 producto_id INTEGER NOT NULL,
+                 variante_id INTEGER,
+                 serie TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                 estado TEXT NOT NULL DEFAULT 'disponible',
+                 venta_id INTEGER,
+                 garantia_dias INTEGER NOT NULL DEFAULT 180 CHECK (garantia_dias >= 0),
+                 nota TEXT NOT NULL DEFAULT '',
+                 creado_en TEXT NOT NULL,
+                 FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE,
+                 FOREIGN KEY (variante_id) REFERENCES producto_variantes(id) ON DELETE SET NULL,
+                 FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL
+             );
+             DROP TABLE IF EXISTS venta_pagos;
+             CREATE TABLE venta_pagos (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 venta_id INTEGER NOT NULL,
+                 medio_pago_codigo TEXT NOT NULL,
+                 monto_centavos INTEGER NOT NULL,
+                 cuotas INTEGER NOT NULL DEFAULT 1,
+                 referencia TEXT NOT NULL DEFAULT '',
+                 FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE
+             );
+             DROP TABLE IF EXISTS devoluciones;
+             CREATE TABLE devoluciones (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 fecha TEXT NOT NULL,
+                 venta_id INTEGER NOT NULL,
+                 turno_id INTEGER,
+                 usuario_id INTEGER,
+                 cliente_id INTEGER,
+                 medio_pago_codigo TEXT NOT NULL,
+                 reembolso_centavos INTEGER NOT NULL,
+                 costo_centavos INTEGER NOT NULL,
+                 iva_centavos INTEGER NOT NULL DEFAULT 0,
+                 repone_stock INTEGER NOT NULL DEFAULT 1,
+                 motivo TEXT NOT NULL,
+                 FOREIGN KEY (venta_id) REFERENCES ventas(id),
+                 FOREIGN KEY (turno_id) REFERENCES turnos_caja(id) ON DELETE SET NULL,
+                 FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL,
+                 FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE SET NULL
+             );
+             INSERT INTO proveedores (nombre) VALUES ('Prov 017');
+             INSERT INTO productos (sku, nombre, precio_centavos, actualizado_en)
+                 VALUES ('SKU-017', 'Prod 017', 10000, '2026-12-28 00:00:00');
+             INSERT INTO ventas (fecha, subtotal_centavos, total_centavos, costo_total_centavos)
+                 VALUES ('2026-12-28 00:00:00', 10000, 10000, 5000);
+             INSERT INTO proveedor_movimientos (proveedor_id, fecha, tipo, monto_centavos)
+                 VALUES (1, '2026-12-28 00:00:00', 'compra', 5000);
+             INSERT INTO movimientos_stock (fecha, producto_id, sku, producto_nombre, tipo, delta_milli, stock_resultante_milli)
+                 VALUES ('2026-12-28 00:00:00', 1, 'SKU-017', 'Prod 017', 'ajuste', 1000, 1000);
+             INSERT INTO historial_precios (fecha, producto_id, sku, producto_nombre, campo, valor_anterior_centavos, valor_nuevo_centavos, origen)
+                 VALUES ('2026-12-28 00:00:00', 1, 'SKU-017', 'Prod 017', 'precio', 9000, 10000, 'manual');
+             INSERT INTO producto_series (producto_id, serie, estado, creado_en)
+                 VALUES (1, 'SN-017', 'disponible', '2026-12-28 00:00:00');
+             INSERT INTO venta_pagos (venta_id, medio_pago_codigo, monto_centavos, cuotas)
+                 VALUES (1, 'efectivo', 10000, 1);
+             INSERT INTO devoluciones (fecha, venta_id, medio_pago_codigo, reembolso_centavos, costo_centavos, repone_stock, motivo)
+                 VALUES ('2026-12-28 00:01:00', 1, 'efectivo', 10000, 5000, 1, 'Prueba');",
+        )?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+
+        // Ejecutar 017 dos veces (idempotente).
+        aplicar_integridad_restricciones(&mut conn)?;
+        aplicar_integridad_restricciones(&mut conn)?;
+
+        assert_eq!(version_actual(&conn)?, 17);
+        for tabla in [
+            "proveedor_movimientos",
+            "movimientos_stock",
+            "historial_precios",
+            "producto_series",
+            "venta_pagos",
+            "devoluciones",
+        ] {
+            let cant: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM {tabla}"), [], |r| r.get(0))?;
+            assert_eq!(cant, 1, "Se esperaba preservar 1 fila en {tabla}");
+        }
+
+        // ON DELETE RESTRICT impide borrar entidades con historial.
+        assert!(conn
+            .execute("DELETE FROM proveedores WHERE id = 1", [])
+            .is_err());
+        assert!(conn
+            .execute("DELETE FROM productos WHERE id = 1", [])
+            .is_err());
+        assert!(conn
+            .execute("DELETE FROM medios_pago WHERE codigo = 'efectivo'", [])
+            .is_err());
+
+        // CHECKs y FK medio_pago_codigo rechazan valores inválidos.
+        assert!(conn
+            .execute(
+                "INSERT INTO venta_pagos (venta_id, medio_pago_codigo, monto_centavos, cuotas)
+                 VALUES (1, 'inexistente', 1000, 1)",
+                [],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO venta_pagos (venta_id, medio_pago_codigo, monto_centavos, cuotas)
+                 VALUES (1, 'efectivo', 1000, 0)",
+                [],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO producto_series (producto_id, serie, estado, creado_en)
+                 VALUES (1, 'SN-BAD', 'inventado', '2026-12-28 00:00:00')",
+                [],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO devoluciones (fecha, venta_id, medio_pago_codigo, reembolso_centavos, costo_centavos, repone_stock, motivo)
+                 VALUES ('2026-12-28 00:02:00', 1, 'efectivo', 100, 0, 2, 'Mal flag')",
+                [],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO historial_precios (fecha, producto_id, sku, producto_nombre, campo, valor_anterior_centavos, valor_nuevo_centavos, origen)
+                 VALUES ('2026-12-28 00:02:00', 1, 'SKU-017', 'Prod 017', 'precio', 100, -1, 'manual')",
+                [],
+            )
+            .is_err());
+        Ok(())
     }
 }

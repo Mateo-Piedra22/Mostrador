@@ -192,12 +192,83 @@ fn validar_mp_sandbox(
     Ok(())
 }
 
-fn mapear_estado_mp(raw: &str) -> &'static str {
+fn mapear_estado_pago_mp(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "processed" | "paid" | "approved" | "finished" | "closed" => "aprobado",
-        "canceled" | "cancelled" | "abandoned" => "cancelado",
-        "expired" => "vencido",
-        "rejected" | "failed" | "error" => "rechazado",
+        "approved" | "accredited" | "processed" | "paid" => Some("aprobado"),
+        "rejected" | "failed" | "error" | "charged_back" => Some("rechazado"),
+        "canceled" | "cancelled" | "abandoned" | "refunded" => Some("cancelado"),
+        "expired" => Some("vencido"),
+        "pending" | "in_process" | "in_mediation" | "authorized" | "action_required" => {
+            Some("pendiente")
+        }
+        _ => None,
+    }
+}
+
+/// Mapea el estado real de una orden o intención Point de Mercado Pago inspeccionando
+/// `payment.status` y `transactions.payments[].status` antes de confiar en `FINISHED`/`closed`.
+pub(crate) fn mapear_estado_mp_json(val: &serde_json::Value) -> &'static str {
+    let raw_estado = val["status"]
+        .as_str()
+        .or_else(|| val["state"].as_str())
+        .unwrap_or("open")
+        .trim()
+        .to_ascii_lowercase();
+
+    match raw_estado.as_str() {
+        "canceled" | "cancelled" | "abandoned" => return "cancelado",
+        "expired" => return "vencido",
+        "rejected" | "failed" | "error" => return "rechazado",
+        _ => {}
+    }
+
+    // 1. Mercado Pago Point: `payment.status` refleja el resultado real del cobro.
+    if let Some(pago) = val.get("payment").filter(|v| v.is_object()) {
+        if let Some(st) = pago.get("status").and_then(|v| v.as_str()) {
+            return mapear_estado_pago_mp(st).unwrap_or("pendiente");
+        }
+        // Si existe el objeto `payment` sin estado explícito y `state == FINISHED`, no aprobar a ciegas.
+        if matches!(raw_estado.as_str(), "finished" | "closed") {
+            return "pendiente";
+        }
+    }
+
+    // 2. Mercado Pago Orders v1: inspeccionar `transactions.payments[].status`.
+    if let Some(pagos) = val["transactions"]["payments"].as_array() {
+        if !pagos.is_empty() {
+            let mut vio_rechazado = false;
+            let mut vio_cancelado = false;
+            let mut vio_vencido = false;
+            let mut vio_pendiente = false;
+            for p in pagos {
+                let st = p["status"].as_str().unwrap_or("");
+                match mapear_estado_pago_mp(st) {
+                    Some("aprobado") => return "aprobado",
+                    Some("rechazado") => vio_rechazado = true,
+                    Some("cancelado") => vio_cancelado = true,
+                    Some("vencido") => vio_vencido = true,
+                    _ => vio_pendiente = true,
+                }
+            }
+            if vio_pendiente {
+                return "pendiente";
+            }
+            if vio_rechazado {
+                return "rechazado";
+            }
+            if vio_cancelado {
+                return "cancelado";
+            }
+            if vio_vencido {
+                return "vencido";
+            }
+            return "pendiente";
+        }
+    }
+
+    // 3. Sin detalle de pago anidado: nunca aprobar `FINISHED`/`closed` sin confirmación de pago.
+    match raw_estado.as_str() {
+        "processed" | "paid" | "approved" => "aprobado",
         _ => "pendiente",
     }
 }
@@ -394,6 +465,26 @@ fn validar_token_ambiente_mp(token: &str, ambiente_produccion: bool) -> Result<(
     Ok(())
 }
 
+fn buscar_cobro_existente_con_monto(
+    conn: &Connection,
+    ext_ref: &str,
+    monto_centavos: i64,
+) -> Result<Option<CobroDigital>, ErrorMostrador> {
+    match obtener_cobro_por_referencia(conn, ext_ref) {
+        Ok(existente) => {
+            if existente.monto_centavos != monto_centavos {
+                return Err(ErrorMostrador::Conflicto(format!(
+                    "Ya existe un cobro digital con la referencia '{ext_ref}' por un monto distinto ({} cent. vs {} cent.).",
+                    existente.monto_centavos, monto_centavos
+                )));
+            }
+            Ok(Some(existente))
+        }
+        Err(ErrorMostrador::NoEncontrado(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 fn validar_monto_cobro_existente(
     conn: &Connection,
     ext_ref: &str,
@@ -479,8 +570,7 @@ fn ejecutar_orden_qr_http(
         .or_else(|| val["qr_data"].as_str())
         .unwrap_or("")
         .to_string();
-    let estado_raw = val["status"].as_str().unwrap_or("created");
-    let estado = mapear_estado_mp(estado_raw);
+    let estado = mapear_estado_mp_json(&val);
     let expira_en = val["expiration_time"].as_str().map(str::to_string);
 
     Ok(OrdenQrPersistir {
@@ -539,18 +629,26 @@ pub fn crear_orden_mercadopago_qr_sin_lock(
             "El monto del cobro debe ser mayor a cero.".to_string(),
         ));
     }
-    let (cfg, ambiente_produccion) = bd.con_conexion(|conn| {
+    let ext_ref = normalizar_external_ref(referencia);
+    let (cfg, ambiente_produccion, existente) = bd.con_conexion(|conn| {
+        if let Some(prev) = buscar_cobro_existente_con_monto(conn, &ext_ref, monto_centavos)? {
+            let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+            return Ok((cfg, false, Some(prev)));
+        }
         let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
         let arca = crate::arca::wsfe::obtener_config_arca(conn)?;
-        Ok((cfg, arca.ambiente.eq_ignore_ascii_case("produccion")))
+        Ok((cfg, arca.ambiente.eq_ignore_ascii_case("produccion"), None))
     })?;
+    if let Some(cobro) = existente {
+        return Ok(cobro);
+    }
     validar_mp_sandbox(&cfg, ambiente_produccion)?;
     let datos = ejecutar_orden_qr_http(
         &cfg,
         dir_datos,
         transporte,
         monto_centavos,
-        referencia,
+        &ext_ref,
         descripcion,
         ambiente_produccion,
     )?;
@@ -572,6 +670,10 @@ pub fn crear_orden_mercadopago_qr(
             "El monto del cobro debe ser mayor a cero.".to_string(),
         ));
     }
+    let ext_ref = normalizar_external_ref(referencia);
+    if let Some(prev) = buscar_cobro_existente_con_monto(conn, &ext_ref, monto_centavos)? {
+        return Ok(prev);
+    }
     let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
     let arca = crate::arca::wsfe::obtener_config_arca(conn)?;
     let ambiente_produccion = arca.ambiente.eq_ignore_ascii_case("produccion");
@@ -581,7 +683,7 @@ pub fn crear_orden_mercadopago_qr(
         dir_datos,
         transporte,
         monto_centavos,
-        referencia,
+        &ext_ref,
         descripcion,
         ambiente_produccion,
     )?;
@@ -698,18 +800,27 @@ pub fn crear_intencion_mercadopago_point_sin_lock(
             "El monto del cobro debe ser mayor a cero.".to_string(),
         ));
     }
-    let (cfg, ambiente_produccion) = bd.con_conexion(|conn| {
+    let ext_ref = normalizar_external_ref(referencia);
+    let (cfg, ambiente_produccion, existente) = bd.con_conexion(|conn| {
+        if obtener_cobro_por_referencia(conn, &ext_ref).is_ok() {
+            let validado = validar_monto_cobro_existente(conn, &ext_ref, monto_centavos)?;
+            let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
+            return Ok((cfg, false, Some(validado)));
+        }
         let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
         let arca = crate::arca::wsfe::obtener_config_arca(conn)?;
-        Ok((cfg, arca.ambiente.eq_ignore_ascii_case("produccion")))
+        Ok((cfg, arca.ambiente.eq_ignore_ascii_case("produccion"), None))
     })?;
+    if let Some(cobro) = existente {
+        return Ok(cobro);
+    }
     validar_mp_sandbox(&cfg, ambiente_produccion)?;
     let (ext_ref, order_id, raw_json) = ejecutar_point_http(
         &cfg,
         dir_datos,
         transporte,
         monto_centavos,
-        referencia,
+        &ext_ref,
         descripcion,
         ambiente_produccion,
     )?;
@@ -733,6 +844,10 @@ pub fn crear_intencion_mercadopago_point(
             "El monto del cobro debe ser mayor a cero.".to_string(),
         ));
     }
+    let ext_ref = normalizar_external_ref(referencia);
+    if let Some(prev) = buscar_cobro_existente_con_monto(conn, &ext_ref, monto_centavos)? {
+        return Ok(prev);
+    }
     let cfg = cobros_digitales::obtener_config_cobro_digital(conn)?;
     let arca = crate::arca::wsfe::obtener_config_arca(conn)?;
     let ambiente_produccion = arca.ambiente.eq_ignore_ascii_case("produccion");
@@ -742,7 +857,7 @@ pub fn crear_intencion_mercadopago_point(
         dir_datos,
         transporte,
         monto_centavos,
-        referencia,
+        &ext_ref,
         descripcion,
         ambiente_produccion,
     )?;
@@ -785,11 +900,7 @@ fn ejecutar_consulta_estado_http(
 
     let val: serde_json::Value =
         serde_json::from_str(&resp.cuerpo).unwrap_or(serde_json::Value::Null);
-    let raw_estado = val["status"]
-        .as_str()
-        .or_else(|| val["state"].as_str())
-        .unwrap_or("open");
-    let nuevo_estado = mapear_estado_mp(raw_estado);
+    let nuevo_estado = mapear_estado_mp_json(&val);
     Ok(ResultadoConsultaEstado::Actualizado {
         nuevo_estado,
         raw_json: resp.cuerpo,
@@ -890,10 +1001,21 @@ fn ejecutar_cancelacion_http(
 
 fn persistir_cancelacion(conn: &Connection, cobro_id: i64) -> Result<CobroDigital, ErrorMostrador> {
     let ahora = ahora_ar_iso8601();
-    conn.execute(
-        "UPDATE cobros_digitales SET estado = 'cancelado', ultimo_error = '', actualizado_en = ?1 WHERE id = ?2",
+    let filas = conn.execute(
+        "UPDATE cobros_digitales
+         SET estado = 'cancelado', ultimo_error = '', actualizado_en = ?1
+         WHERE id = ?2 AND estado <> 'aprobado'",
         params![ahora, cobro_id],
     )?;
+    if filas == 0 {
+        let actual = obtener_cobro_digital(conn, cobro_id)?;
+        if actual.estado == "aprobado" {
+            return Err(ErrorMostrador::Conflicto(
+                "No se puede cancelar un cobro digital que ya fue aprobado.".to_string(),
+            ));
+        }
+        return Ok(actual);
+    }
     obtener_cobro_digital(conn, cobro_id)
 }
 
@@ -906,6 +1028,11 @@ pub fn cancelar_cobro_digital_sin_lock(
 ) -> Result<CobroDigital, ErrorMostrador> {
     let (actual, point_device_id) = bd.con_conexion(|conn| {
         let actual = obtener_cobro_digital(conn, cobro_id)?;
+        if actual.estado == "aprobado" {
+            return Err(ErrorMostrador::Conflicto(
+                "No se puede cancelar un cobro digital que ya fue aprobado.".to_string(),
+            ));
+        }
         let device_id = if actual.proveedor == "mercadopago_point" && actual.order_id.is_some() {
             cobros_digitales::obtener_config_cobro_digital(conn)?.mp_point_device_id
         } else {
@@ -936,6 +1063,11 @@ pub fn cancelar_cobro_digital(
     cobro_id: i64,
 ) -> Result<CobroDigital, ErrorMostrador> {
     let actual = obtener_cobro_digital(conn, cobro_id)?;
+    if actual.estado == "aprobado" {
+        return Err(ErrorMostrador::Conflicto(
+            "No se puede cancelar un cobro digital que ya fue aprobado.".to_string(),
+        ));
+    }
     if let (Some(order_id), true) = (
         actual.order_id.as_deref(),
         actual.proveedor.starts_with("mercadopago_"),

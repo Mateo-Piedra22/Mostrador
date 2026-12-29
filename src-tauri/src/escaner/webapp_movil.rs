@@ -226,6 +226,8 @@ pub const JS_MOVIL: &str = r#"
   var bannerTimer = null;
   var imagenAltaBase64 = null;
   var sesionGen = 0;
+  var drenandoCola = false;
+  var colaReintentar = false;
   var canvas = document.createElement("canvas");
   var ctxAudio = null;
 
@@ -453,14 +455,31 @@ pub const JS_MOVIL: &str = r#"
   }
 
   function drenarCola() {
+    if (!sessionStorage.getItem(K_DEV)) return;
+    if (drenandoCola) {
+      colaReintentar = true;
+      return;
+    }
     var cola = leerCola();
-    if (!cola.length || !sessionStorage.getItem(K_DEV)) return;
+    if (!cola.length) return;
+    drenandoCola = true;
+    colaReintentar = false;
     var primero = cola[0];
+    var claveEnVuelo = primero && primero.idempotency_key ? primero.idempotency_key : "";
     enviarLecturaPayload(primero, true).then(function () {
-      var resto = leerCola().slice(1);
+      // Quitar únicamente el ítem confirmado por idempotency_key (sin perder ítems nuevos ni duplicar envíos).
+      var resto = leerCola().filter(function (entry) {
+        return entry && entry.idempotency_key !== claveEnVuelo;
+      });
       guardarCola(resto);
-      if (resto.length) drenarCola();
+      drenandoCola = false;
+      if (resto.length > 0 || colaReintentar) {
+        colaReintentar = false;
+        drenarCola();
+      }
     }).catch(function () {
+      drenandoCola = false;
+      colaReintentar = false;
       // N-P1-18: nunca descartar lecturas offline de conteo rápido ante 401/410/503 o fallos de red.
       // La cola se conserva intacta para reanudar luego de volver a vincular el celular.
     });
@@ -865,5 +884,12 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn js_movil_drenar_cola_serializado_por_idempotency_key() {
+        assert!(JS_MOVIL.contains("var drenandoCola = false;"));
+        assert!(JS_MOVIL.contains("entry.idempotency_key !== claveEnVuelo"));
+        assert!(!JS_MOVIL.contains("leerCola().slice(1)"));
     }
 }

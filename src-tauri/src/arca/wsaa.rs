@@ -75,6 +75,7 @@ pub fn firmar_tra_cms_der(
             ErrorMostrador::Validacion(format!("Clave privada PKCS#8 inválida: {e}"))
         })?
     };
+    crate::arca::certificados::verificar_par_certificado_clave(cert_pem, key_pem)?;
 
     let signer_key = pkcs1v15::SigningKey::<Sha256>::new(private_key);
     // BED-003: pasar los bytes crudos del TRA XML directamente a Any(Tag::OctetString)

@@ -63,7 +63,141 @@ impl EstadoLimiteFront {
 static LIMITADOR_FRONT: OnceLock<Mutex<EstadoLimiteFront>> = OnceLock::new();
 static LOG_FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-/// Sanitiza secretos comunes (tokens Bearer, claves privadas PEM, PINs, passwords y API keys).
+const CLAVES_SENSIBLES: &[&str] = &[
+    "token",
+    "access_token",
+    "refresh_token",
+    "token_autorizacion",
+    "mp_access_token",
+    "bearer",
+    "authorization",
+    "cookie",
+    "set_cookie",
+    "pin",
+    "pin_hash",
+    "password",
+    "passwd",
+    "contrasena",
+    "clave",
+    "clave_privada",
+    "private_key",
+    "secret",
+    "client_secret",
+    "api_key",
+    "apikey",
+    "sign",
+];
+
+fn es_clave_sensible(raw: &str) -> bool {
+    let norm: String = raw
+        .chars()
+        .map(|c| if c == '-' { '_' } else { c })
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let norm_sin_tilde = raw
+        .to_ascii_lowercase()
+        .replace('ñ', "n")
+        .replace('-', "_")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>();
+    CLAVES_SENSIBLES.contains(&norm.as_str()) || CLAVES_SENSIBLES.contains(&norm_sin_tilde.as_str())
+}
+
+/// Avanza sobre el valor JSON/plano que sigue a `:` o `=` y devuelve el índice de fin exclusivo.
+fn fin_valor_sensible(s: &str, inicio: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = inicio;
+    if i >= bytes.len() {
+        return i;
+    }
+    if matches!(bytes[i], b'"' | b'\'') {
+        let comilla = bytes[i];
+        i += 1;
+        let mut escapado = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if escapado {
+                escapado = false;
+            } else if b == b'\\' {
+                escapado = true;
+            } else if b == comilla {
+                return i + 1;
+            }
+            i += 1;
+        }
+        return bytes.len();
+    }
+    while i < bytes.len()
+        && !bytes[i].is_ascii_whitespace()
+        && !matches!(bytes[i], b',' | b';' | b'}' | b']' | b')')
+    {
+        i += 1;
+    }
+    i
+}
+
+/// Redacta pares clave-valor sensibles tanto en texto plano (`token=abc`) como en JSON
+/// con o sin espacios (`"token": "secreto"`, `"pin": 1234`, `"clave": "x"`).
+fn redactar_pares_sensibles_en_texto(texto: &str) -> String {
+    let mut out = String::with_capacity(texto.len());
+    let mut i = 0;
+    let bytes = texto.as_bytes();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let comilla = b;
+            let start_key = i;
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != comilla {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            if j < bytes.len() {
+                let key_inner = &texto[start_key + 1..j];
+                let mut k = j + 1;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < bytes.len()
+                    && matches!(bytes[k], b':' | b'=')
+                    && es_clave_sensible(key_inner)
+                {
+                    let mut val_start = k + 1;
+                    while val_start < bytes.len() && bytes[val_start].is_ascii_whitespace() {
+                        val_start += 1;
+                    }
+                    let val_end = fin_valor_sensible(texto, val_start);
+                    let es_comillado =
+                        val_start < bytes.len() && matches!(bytes[val_start], b'"' | b'\'');
+                    out.push_str(&texto[start_key..val_start]);
+                    if es_comillado {
+                        let c = char::from(bytes[val_start]);
+                        out.push(c);
+                        out.push_str("[REDACTADO]");
+                        out.push(c);
+                    } else {
+                        out.push_str("[REDACTADO]");
+                    }
+                    i = val_end;
+                    continue;
+                }
+            }
+        }
+        let Some(ch) = texto[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Sanitiza secretos comunes (tokens Bearer, claves privadas PEM, JSON con secretos, PINs, passwords y API keys).
 #[must_use]
 pub fn sanitizar_texto(entrada: &str) -> String {
     let mut texto = entrada.to_string();
@@ -89,19 +223,44 @@ pub fn sanitizar_texto(entrada: &str) -> String {
         }
     }
 
+    let texto_json = redactar_pares_sensibles_en_texto(&texto);
+
     let mut tokens_out: Vec<String> = Vec::new();
-    let mut redactar_siguiente_bearer = false;
-    for parte in texto.split_whitespace() {
+    let mut redactar_siguiente_valor = false;
+    for parte in texto_json.split_whitespace() {
         let low = parte.to_ascii_lowercase();
-        if redactar_siguiente_bearer {
-            tokens_out.push("[REDACTADO]".to_string());
-            redactar_siguiente_bearer = false;
+        if redactar_siguiente_valor {
+            let sufijo = if parte.ends_with(',') {
+                ","
+            } else if parte.ends_with(';') {
+                ";"
+            } else if parte.ends_with('}') {
+                "}"
+            } else if parte.ends_with(']') {
+                "]"
+            } else {
+                ""
+            };
+            if parte.starts_with('"') && parte.len() >= 2 {
+                tokens_out.push(format!("\"[REDACTADO]\"{sufijo}"));
+            } else {
+                tokens_out.push(format!("[REDACTADO]{sufijo}"));
+            }
+            redactar_siguiente_valor = false;
             continue;
         }
         if low == "bearer" {
             tokens_out.push(parte.to_string());
-            redactar_siguiente_bearer = true;
+            redactar_siguiente_valor = true;
             continue;
+        }
+        if parte.ends_with(':') || parte.ends_with('=') {
+            let clave_sin_sep = &parte[..parte.len() - 1];
+            if es_clave_sensible(clave_sin_sep) {
+                tokens_out.push(parte.to_string());
+                redactar_siguiente_valor = true;
+                continue;
+            }
         }
         if let Some(sanitizada) = redactar_par_sensible(parte) {
             tokens_out.push(sanitizada);
@@ -114,36 +273,16 @@ pub fn sanitizar_texto(entrada: &str) -> String {
 
 /// Si un fragmento contiene `clave=valor` o `clave:valor` sensible, oculta el valor.
 fn redactar_par_sensible(parte: &str) -> Option<String> {
-    const CLAVES_SENSIBLES: &[&str] = &[
-        "token",
-        "access_token",
-        "refresh_token",
-        "bearer",
-        "authorization",
-        "pin",
-        "pin_hash",
-        "password",
-        "passwd",
-        "secret",
-        "api_key",
-        "apikey",
-        "clave_privada",
-        "private_key",
-        "sign",
-    ];
     for sep in ['=', ':'] {
         if let Some(idx) = parte.find(sep) {
             let clave_raw = &parte[..idx];
-            let clave_limpia: String = clave_raw
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect::<String>()
-                .to_ascii_lowercase();
-            if CLAVES_SENSIBLES.contains(&clave_limpia.as_str()) {
+            if es_clave_sensible(clave_raw) {
                 let sufijo = if parte.ends_with(',') {
                     ","
                 } else if parte.ends_with(';') {
                     ";"
+                } else if parte.ends_with('}') {
+                    "}"
                 } else {
                     ""
                 };
@@ -349,6 +488,28 @@ mod tests {
         assert!(!lim.permitir("E1", "fallo uno", t0 + Duration::from_secs(5)));
         // Tras 30s permite nuevamente.
         assert!(lim.permitir("E1", "fallo uno", t0 + Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn sanitiza_secretos_en_json_y_claves_espanol() {
+        let json = r#"{"token": "secreto_tok", "access_token": "APP_USR-999", "pin": 4321, "password": "mi_password", "clave": "clave_priv", "secret": "s3cr3t", "client_secret":"cs_val", "nombre": "Juan"}"#;
+        let limpia = sanitizar_texto(json);
+        for secreto in [
+            "secreto_tok",
+            "APP_USR-999",
+            "4321",
+            "mi_password",
+            "clave_priv",
+            "s3cr3t",
+            "cs_val",
+        ] {
+            assert!(
+                !limpia.contains(secreto),
+                "El secreto '{secreto}' quedó expuesto en: {limpia}"
+            );
+        }
+        assert!(limpia.contains("[REDACTADO]"));
+        assert!(limpia.contains("Juan"));
     }
 
     #[test]

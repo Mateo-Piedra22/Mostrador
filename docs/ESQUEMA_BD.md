@@ -4,11 +4,11 @@
 
 - **Tablas totales**: 59
 - **Columnas totales (incluye `ALTER TABLE`)**: 545
-- **Constraints de tabla / FTS5**: 66
-- **Claves foráneas declaradas**: 64 (**0 sin índice líder**)
-- **Índices explícitos**: 78 (1 `UNIQUE`)
+- **Constraints de tabla / FTS5**: 68
+- **Claves foráneas declaradas**: 66 (**0 sin índice líder**)
+- **Índices explícitos**: 80 (1 `UNIQUE`)
 - **Triggers**: 3
-- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`, `009_escaner_movil.sql`, `010_indices_y_integridad.sql`, `011_integridad_idempotencia.sql`, `012_preferencias_ui.sql`, `013_integridad_operativa.sql`, `014_alertas_descartadas.sql`, `015_usuario_preferencias.sql`, `016_snapshot_y_fks.sql`
+- **Migraciones**: `001_esquema_inicial.sql`, `002_seguridad_y_sesiones.sql`, `003_catalogo_precios_historial.sql`, `004_impresion_y_respaldos.sql`, `005_arca_y_cobros_digitales.sql`, `006_integridad_y_ley25326.sql`, `007_perfil_imagenes_sku_series.sql`, `008_arca_y_mercadopago_real.sql`, `009_escaner_movil.sql`, `010_indices_y_integridad.sql`, `011_integridad_idempotencia.sql`, `012_preferencias_ui.sql`, `013_integridad_operativa.sql`, `014_alertas_descartadas.sql`, `015_usuario_preferencias.sql`, `016_snapshot_y_fks.sql`, `017_integridad_restricciones.sql`
 
 ## Tablas
 
@@ -143,16 +143,6 @@
 - Columnas (15): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `variante` (TEXT) — `NOT NULL DEFAULT ''`; `unidad` (TEXT) — `NOT NULL DEFAULT 'u.'`; `cantidad_milli` (INTEGER) — `NOT NULL`; `precio_unit_centavos` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `alicuota_iva_bps` (INTEGER) — `NOT NULL DEFAULT 2100`; `total_linea_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `variante_id` (INTEGER) — `REFERENCES producto_variantes(id) ON DELETE SET NULL` *(agregada en `006_integridad_y_ley25326.sql`)*; `componentes_snapshot_json` (TEXT) *(agregada en `016_snapshot_y_fks.sql`)*
 - Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
-### `venta_pagos`
-- Origen: `001_esquema_inicial.sql`
-- Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `medio_pago_codigo` (TEXT) — `NOT NULL`; `monto_centavos` (INTEGER) — `NOT NULL`; `cuotas` (INTEGER) — `NOT NULL DEFAULT 1`; `referencia` (TEXT) — `NOT NULL DEFAULT ''`
-- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`
-
-### `devoluciones`
-- Origen: `001_esquema_inicial.sql`
-- Columnas (12): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `venta_id` (INTEGER) — `NOT NULL`; `turno_id` (INTEGER); `usuario_id` (INTEGER); `cliente_id` (INTEGER); `medio_pago_codigo` (TEXT) — `NOT NULL`; `reembolso_centavos` (INTEGER) — `NOT NULL`; `costo_centavos` (INTEGER) — `NOT NULL`; `iva_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `repone_stock` (INTEGER) — `NOT NULL DEFAULT 1`; `motivo` (TEXT) — `NOT NULL`
-- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id)`; `FOREIGN KEY (turno_id) REFERENCES turnos_caja(id) ON DELETE SET NULL`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`; `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE SET NULL`
-
 ### `devolucion_items`
 - Origen: `001_esquema_inicial.sql`
 - Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `devolucion_id` (INTEGER) — `NOT NULL`; `venta_item_id` (INTEGER); `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `cantidad_milli` (INTEGER) — `NOT NULL`; `monto_centavos` (INTEGER) — `NOT NULL`; `costo_centavos` (INTEGER) — `NOT NULL`
@@ -178,16 +168,6 @@
 - Columnas (10): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `compra_id` (INTEGER) — `NOT NULL`; `producto_id` (INTEGER); `sku` (TEXT) — `NOT NULL`; `nombre` (TEXT) — `NOT NULL`; `cantidad_milli` (INTEGER) — `NOT NULL`; `costo_unit_centavos` (INTEGER) — `NOT NULL`; `total_centavos` (INTEGER) — `NOT NULL`; `lote` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*; `vence_el` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `007_perfil_imagenes_sku_series.sql`)*
 - Constraints: `FOREIGN KEY (compra_id) REFERENCES compras(id) ON DELETE CASCADE`; `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL`
 
-### `proveedor_movimientos`
-- Origen: `001_esquema_inicial.sql`
-- Columnas (7): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `proveedor_id` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `referencia_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
-- Constraints: `FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE CASCADE`
-
-### `movimientos_stock`
-- Origen: `001_esquema_inicial.sql`
-- Columnas (11): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `producto_id` (INTEGER) — `NOT NULL`; `sku` (TEXT) — `NOT NULL`; `producto_nombre` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `delta_milli` (INTEGER) — `NOT NULL`; `stock_resultante_milli` (INTEGER) — `NOT NULL`; `motivo` (TEXT) — `NOT NULL DEFAULT ''`; `referencia_id` (INTEGER); `usuario_id` (INTEGER)
-- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
-
 ### `carritos_activos`
 - Origen: `001_esquema_inicial.sql`
 - Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `clave_sesion` (TEXT) — `NOT NULL`; `etiqueta` (TEXT) — `NOT NULL DEFAULT ''`; `estado_json` (TEXT) — `NOT NULL`; `es_espera` (INTEGER) — `NOT NULL DEFAULT 0`; `actualizado_en` (TEXT) — `NOT NULL`
@@ -201,11 +181,6 @@
 - Origen: `001_esquema_inicial.sql`
 - Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `usuario_id` (INTEGER); `usuario_nombre` (TEXT) — `NOT NULL DEFAULT 'sistema'`; `rol_codigo` (TEXT) — `NOT NULL DEFAULT 'sistema'`; `accion` (TEXT) — `NOT NULL`; `detalle` (TEXT) — `NOT NULL`; `entidad` (TEXT) — `NOT NULL DEFAULT ''` *(agregada en `002_seguridad_y_sesiones.sql`)*; `entidad_id` (INTEGER) *(agregada en `002_seguridad_y_sesiones.sql`)*
 - Constraints: `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
-
-### `historial_precios`
-- Origen: `003_catalogo_precios_historial.sql`
-- Columnas (12): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `producto_id` (INTEGER) — `NOT NULL`; `sku` (TEXT) — `NOT NULL`; `producto_nombre` (TEXT) — `NOT NULL`; `campo` (TEXT) — `NOT NULL`; `valor_anterior_centavos` (INTEGER) — `NOT NULL`; `valor_nuevo_centavos` (INTEGER) — `NOT NULL`; `origen` (TEXT) — `NOT NULL`; `motivo` (TEXT) — `NOT NULL DEFAULT ''`; `usuario_id` (INTEGER); `usuario_nombre` (TEXT) — `NOT NULL DEFAULT 'sistema'`
-- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
 
 ### `balanza_config`
 - Origen: `003_catalogo_precios_historial.sql`
@@ -239,11 +214,6 @@
 - Origen: `006_integridad_y_ley25326.sql`
 - Columnas (7): `token_hash` (TEXT) — `PRIMARY KEY`; `cajero_usuario_id` (INTEGER) — `NOT NULL`; `supervisor_usuario_id` (INTEGER) — `NOT NULL`; `permiso` (TEXT) — `NOT NULL`; `creada_en` (TEXT) — `NOT NULL`; `expira_en` (TEXT) — `NOT NULL`; `usada` (INTEGER) — `NOT NULL DEFAULT 0`
 - Constraints: `FOREIGN KEY (cajero_usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE`; `FOREIGN KEY (supervisor_usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE`
-
-### `producto_series`
-- Origen: `007_perfil_imagenes_sku_series.sql`
-- Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `producto_id` (INTEGER) — `NOT NULL`; `variante_id` (INTEGER); `serie` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `estado` (TEXT) — `NOT NULL DEFAULT 'disponible'`; `venta_id` (INTEGER); `garantia_dias` (INTEGER) — `NOT NULL DEFAULT 180 CHECK (garantia_dias >= 0)`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `creado_en` (TEXT) — `NOT NULL`
-- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE CASCADE`; `FOREIGN KEY (variante_id) REFERENCES producto_variantes(id) ON DELETE SET NULL`; `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL`
 
 ### `cobros_digitales`
 - Origen: `008_arca_y_mercadopago_real.sql`
@@ -283,6 +253,36 @@
 - Columnas (8): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `cliente_id` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `referencia_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL`; `medio_pago_codigo` (TEXT) — `NOT NULL DEFAULT ''`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
 - Constraints: `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE RESTRICT`
 
+### `proveedor_movimientos`
+- Origen: `017_integridad_restricciones.sql`
+- Columnas (7): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `proveedor_id` (INTEGER) — `NOT NULL`; `fecha` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `referencia_id` (INTEGER); `monto_centavos` (INTEGER) — `NOT NULL`; `nota` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE RESTRICT`
+
+### `movimientos_stock`
+- Origen: `017_integridad_restricciones.sql`
+- Columnas (11): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `producto_id` (INTEGER) — `NOT NULL`; `sku` (TEXT) — `NOT NULL`; `producto_nombre` (TEXT) — `NOT NULL`; `tipo` (TEXT) — `NOT NULL`; `delta_milli` (INTEGER) — `NOT NULL`; `stock_resultante_milli` (INTEGER) — `NOT NULL`; `motivo` (TEXT) — `NOT NULL DEFAULT ''`; `referencia_id` (INTEGER); `usuario_id` (INTEGER)
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE RESTRICT`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
+
+### `historial_precios`
+- Origen: `017_integridad_restricciones.sql`
+- Columnas (12): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `producto_id` (INTEGER) — `NOT NULL`; `sku` (TEXT) — `NOT NULL`; `producto_nombre` (TEXT) — `NOT NULL`; `campo` (TEXT) — `NOT NULL`; `valor_anterior_centavos` (INTEGER) — `NOT NULL CHECK (valor_anterior_centavos >= 0)`; `valor_nuevo_centavos` (INTEGER) — `NOT NULL CHECK (valor_nuevo_centavos >= 0)`; `origen` (TEXT) — `NOT NULL`; `motivo` (TEXT) — `NOT NULL DEFAULT ''`; `usuario_id` (INTEGER); `usuario_nombre` (TEXT) — `NOT NULL DEFAULT 'sistema'`
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE RESTRICT`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`
+
+### `producto_series`
+- Origen: `017_integridad_restricciones.sql`
+- Columnas (9): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `producto_id` (INTEGER) — `NOT NULL`; `variante_id` (INTEGER); `serie` (TEXT) — `NOT NULL UNIQUE COLLATE NOCASE`; `estado` (TEXT) — `NOT NULL DEFAULT 'disponible' CHECK (estado IN ('disponible', 'vendida', 'garantia', 'baja'))`; `venta_id` (INTEGER); `garantia_dias` (INTEGER) — `NOT NULL DEFAULT 180 CHECK (garantia_dias >= 0)`; `nota` (TEXT) — `NOT NULL DEFAULT ''`; `creado_en` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE RESTRICT`; `FOREIGN KEY (variante_id) REFERENCES producto_variantes(id) ON DELETE SET NULL`; `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE SET NULL`
+
+### `venta_pagos`
+- Origen: `017_integridad_restricciones.sql`
+- Columnas (6): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `venta_id` (INTEGER) — `NOT NULL`; `medio_pago_codigo` (TEXT) — `NOT NULL`; `monto_centavos` (INTEGER) — `NOT NULL CHECK (monto_centavos >= 0)`; `cuotas` (INTEGER) — `NOT NULL DEFAULT 1 CHECK (cuotas >= 1)`; `referencia` (TEXT) — `NOT NULL DEFAULT ''`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id) ON DELETE CASCADE`; `FOREIGN KEY (medio_pago_codigo) REFERENCES medios_pago(codigo) ON DELETE RESTRICT`
+
+### `devoluciones`
+- Origen: `017_integridad_restricciones.sql`
+- Columnas (12): `id` (INTEGER) — `PRIMARY KEY AUTOINCREMENT`; `fecha` (TEXT) — `NOT NULL`; `venta_id` (INTEGER) — `NOT NULL`; `turno_id` (INTEGER); `usuario_id` (INTEGER); `cliente_id` (INTEGER); `medio_pago_codigo` (TEXT) — `NOT NULL`; `reembolso_centavos` (INTEGER) — `NOT NULL CHECK (reembolso_centavos >= 0)`; `costo_centavos` (INTEGER) — `NOT NULL`; `iva_centavos` (INTEGER) — `NOT NULL DEFAULT 0`; `repone_stock` (INTEGER) — `NOT NULL DEFAULT 1 CHECK (repone_stock IN (0, 1))`; `motivo` (TEXT) — `NOT NULL`
+- Constraints: `FOREIGN KEY (venta_id) REFERENCES ventas(id)`; `FOREIGN KEY (turno_id) REFERENCES turnos_caja(id) ON DELETE SET NULL`; `FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL`; `FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE SET NULL`; `FOREIGN KEY (medio_pago_codigo) REFERENCES medios_pago(codigo) ON DELETE RESTRICT`
+
 ## Índices
 
 | Índice | Tipo | Tabla | Columnas | Migración |
@@ -295,21 +295,21 @@
 | `idx_ventas_turno` | INDEX | `ventas` | `turno_id` | `001_esquema_inicial.sql` |
 | `idx_ventas_cliente` | INDEX | `ventas` | `cliente_id` | `001_esquema_inicial.sql` |
 | `idx_venta_items_venta` | INDEX | `venta_items` | `venta_id` | `001_esquema_inicial.sql` |
-| `idx_venta_pagos_venta` | INDEX | `venta_pagos` | `venta_id` | `001_esquema_inicial.sql` |
-| `idx_devoluciones_venta` | INDEX | `devoluciones` | `venta_id` | `001_esquema_inicial.sql` |
-| `idx_devoluciones_turno` | INDEX | `devoluciones` | `turno_id` | `001_esquema_inicial.sql` |
+| `idx_venta_pagos_venta` | INDEX | `venta_pagos` | `venta_id` | `017_integridad_restricciones.sql` |
+| `idx_devoluciones_venta` | INDEX | `devoluciones` | `venta_id` | `017_integridad_restricciones.sql` |
+| `idx_devoluciones_turno` | INDEX | `devoluciones` | `turno_id` | `017_integridad_restricciones.sql` |
 | `idx_mov_caja_turno` | INDEX | `movimientos_caja` | `turno_id` | `001_esquema_inicial.sql` |
-| `idx_mov_stock_producto` | INDEX | `movimientos_stock` | `producto_id, fecha` | `001_esquema_inicial.sql` |
+| `idx_mov_stock_producto` | INDEX | `movimientos_stock` | `producto_id, fecha` | `017_integridad_restricciones.sql` |
 | `idx_cliente_mov_cliente` | INDEX | `cliente_movimientos` | `cliente_id, fecha` | `016_snapshot_y_fks.sql` |
 | `idx_cola_arca_estado` | INDEX | `cola_arca` | `estado` | `001_esquema_inicial.sql` |
 | `idx_auditoria_fecha` | INDEX | `auditoria` | `fecha` | `001_esquema_inicial.sql` |
 | `idx_sesiones_usuario` | INDEX | `sesiones` | `usuario_id, revocada` | `002_seguridad_y_sesiones.sql` |
 | `idx_intentos_login_usuario_fecha` | INDEX | `intentos_login` | `usuario_nombre, fecha` | `002_seguridad_y_sesiones.sql` |
 | `idx_auditoria_accion` | INDEX | `auditoria` | `accion, fecha` | `002_seguridad_y_sesiones.sql` |
-| `idx_historial_precios_prod` | INDEX | `historial_precios` | `producto_id, fecha` | `003_catalogo_precios_historial.sql` |
-| `idx_historial_precios_fecha` | INDEX | `historial_precios` | `fecha` | `003_catalogo_precios_historial.sql` |
+| `idx_historial_precios_prod` | INDEX | `historial_precios` | `producto_id, fecha` | `017_integridad_restricciones.sql` |
+| `idx_historial_precios_fecha` | INDEX | `historial_precios` | `fecha` | `017_integridad_restricciones.sql` |
 | `idx_autorizaciones_exp` | INDEX | `autorizaciones_supervisor` | `expira_en, usada` | `006_integridad_y_ley25326.sql` |
-| `idx_producto_series_prod` | INDEX | `producto_series` | `producto_id, estado` | `007_perfil_imagenes_sku_series.sql` |
+| `idx_producto_series_prod` | INDEX | `producto_series` | `producto_id, estado` | `017_integridad_restricciones.sql` |
 | `idx_cobros_digitales_estado` | INDEX | `cobros_digitales` | `estado, creado_en` | `008_arca_y_mercadopago_real.sql` |
 | `idx_cola_arca_reintento` | INDEX | `cola_arca` | `estado, proximo_reintento_en` | `008_arca_y_mercadopago_real.sql` |
 | `idx_conteos_moviles_estado_id` | INDEX | `conteos_moviles` | `estado, id DESC` | `009_escaner_movil.sql` |
@@ -327,8 +327,8 @@
 | `idx_ventas_usuario_id` | INDEX | `ventas` | `usuario_id` | `010_indices_y_integridad.sql` |
 | `idx_ventas_lista_precio_id` | INDEX | `ventas` | `lista_precio_id` | `010_indices_y_integridad.sql` |
 | `idx_venta_items_producto_id` | INDEX | `venta_items` | `producto_id` | `010_indices_y_integridad.sql` |
-| `idx_devoluciones_usuario_id` | INDEX | `devoluciones` | `usuario_id` | `010_indices_y_integridad.sql` |
-| `idx_devoluciones_cliente_id` | INDEX | `devoluciones` | `cliente_id` | `010_indices_y_integridad.sql` |
+| `idx_devoluciones_usuario_id` | INDEX | `devoluciones` | `usuario_id` | `017_integridad_restricciones.sql` |
+| `idx_devoluciones_cliente_id` | INDEX | `devoluciones` | `cliente_id` | `017_integridad_restricciones.sql` |
 | `idx_devolucion_items_devolucion_id` | INDEX | `devolucion_items` | `devolucion_id` | `010_indices_y_integridad.sql` |
 | `idx_devolucion_items_venta_item_id` | INDEX | `devolucion_items` | `venta_item_id` | `010_indices_y_integridad.sql` |
 | `idx_devolucion_items_producto_id` | INDEX | `devolucion_items` | `producto_id` | `010_indices_y_integridad.sql` |
@@ -339,18 +339,18 @@
 | `idx_compras_proveedor_id` | INDEX | `compras` | `proveedor_id` | `010_indices_y_integridad.sql` |
 | `idx_compra_items_compra_id` | INDEX | `compra_items` | `compra_id` | `010_indices_y_integridad.sql` |
 | `idx_compra_items_producto_id` | INDEX | `compra_items` | `producto_id` | `010_indices_y_integridad.sql` |
-| `idx_proveedor_movimientos_prov_id` | INDEX | `proveedor_movimientos` | `proveedor_id` | `010_indices_y_integridad.sql` |
-| `idx_movimientos_stock_usuario_id` | INDEX | `movimientos_stock` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_proveedor_movimientos_prov_id` | INDEX | `proveedor_movimientos` | `proveedor_id` | `017_integridad_restricciones.sql` |
+| `idx_movimientos_stock_usuario_id` | INDEX | `movimientos_stock` | `usuario_id` | `017_integridad_restricciones.sql` |
 | `idx_cola_arca_venta_id` | INDEX | `cola_arca` | `venta_id` | `010_indices_y_integridad.sql` |
 | `idx_cola_arca_devolucion_id` | INDEX | `cola_arca` | `devolucion_id` | `010_indices_y_integridad.sql` |
 | `idx_auditoria_usuario_id` | INDEX | `auditoria` | `usuario_id` | `010_indices_y_integridad.sql` |
-| `idx_historial_precios_usuario_id` | INDEX | `historial_precios` | `usuario_id` | `010_indices_y_integridad.sql` |
+| `idx_historial_precios_usuario_id` | INDEX | `historial_precios` | `usuario_id` | `017_integridad_restricciones.sql` |
 | `idx_autorizaciones_sup_cajero_id` | INDEX | `autorizaciones_supervisor` | `cajero_usuario_id` | `010_indices_y_integridad.sql` |
 | `idx_autorizaciones_sup_supervisor_id` | INDEX | `autorizaciones_supervisor` | `supervisor_usuario_id` | `010_indices_y_integridad.sql` |
 | `idx_compras_usuario_id` | INDEX | `compras` | `usuario_id` | `010_indices_y_integridad.sql` |
 | `idx_venta_items_variante_id` | INDEX | `venta_items` | `variante_id` | `010_indices_y_integridad.sql` |
-| `idx_producto_series_variante_id` | INDEX | `producto_series` | `variante_id` | `010_indices_y_integridad.sql` |
-| `idx_producto_series_venta_id` | INDEX | `producto_series` | `venta_id` | `010_indices_y_integridad.sql` |
+| `idx_producto_series_variante_id` | INDEX | `producto_series` | `variante_id` | `017_integridad_restricciones.sql` |
+| `idx_producto_series_venta_id` | INDEX | `producto_series` | `venta_id` | `017_integridad_restricciones.sql` |
 | `idx_cobros_digitales_venta_id` | INDEX | `cobros_digitales` | `venta_id` | `010_indices_y_integridad.sql` |
 | `idx_venta_item_lotes_venta_id` | INDEX | `venta_item_lotes` | `venta_id` | `016_snapshot_y_fks.sql` |
 | `idx_venta_item_lotes_producto_id` | INDEX | `venta_item_lotes` | `producto_id` | `016_snapshot_y_fks.sql` |
@@ -365,6 +365,8 @@
 | `idx_alertas_descartadas_vigencia` | INDEX | `alertas_descartadas` | `id, reaparecer_en` | `014_alertas_descartadas.sql` |
 | `idx_alertas_descartadas_por` | INDEX | `alertas_descartadas` | `descartada_por` | `014_alertas_descartadas.sql` |
 | `idx_usuario_preferencias_usuario_id` | INDEX | `usuario_preferencias` | `usuario_id` | `015_usuario_preferencias.sql` |
+| `idx_venta_pagos_medio_pago` | INDEX | `venta_pagos` | `medio_pago_codigo` | `017_integridad_restricciones.sql` |
+| `idx_devoluciones_medio_pago` | INDEX | `devoluciones` | `medio_pago_codigo` | `017_integridad_restricciones.sql` |
 
 ## Claves foráneas sin índice líder
 

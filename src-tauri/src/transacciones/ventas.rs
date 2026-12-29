@@ -674,6 +674,15 @@ pub fn confirmar_venta(
         }
     }
 
+    let mod_series_garantia: bool = tx
+        .query_row(
+            "SELECT mod_series_garantia FROM perfil_comercio WHERE id = 1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some_and(|v| v != 0);
+
     // 1. Validar ítems, precios (lista + variante + promo), stock y calcular subtotal/costo/IVA
     struct LineaCalculada {
         producto_id: Option<i64>,
@@ -711,16 +720,39 @@ pub fn confirmar_venta(
             )));
         }
 
-        let (costo_u, iva_bps, controla_stock, es_combo, precio_catalogo) = if let Some(pid) =
-            it.producto_id
-        {
-            let row: Option<(i64, i64, i64, i64, i64, i64, i64)> = tx
+        let (
+            sku_final,
+            nombre_final,
+            variante_final,
+            unidad_final,
+            costo_u,
+            iva_bps,
+            controla_stock,
+            es_combo,
+            precio_catalogo,
+        ) = if let Some(pid) = it.producto_id {
+            type FilaProdVenta = (
+                String,
+                String,
+                String,
+                String,
+                i64,
+                i64,
+                i64,
+                i64,
+                i64,
+                i64,
+                i64,
+            );
+            let row: Option<FilaProdVenta> = tx
                 .query_row(
-                    "SELECT p.costo_centavos, p.precio_centavos, p.stock_milli, p.controla_stock,
-                                p.es_combo, p.activo, COALESCE(a.tasa_bps, 2100)
-                         FROM productos p
-                         LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
-                         WHERE p.id = ?1",
+                    "SELECT p.sku, p.nombre, p.variante, COALESCE(u.codigo, 'u.'),
+                            p.costo_centavos, p.precio_centavos, p.stock_milli, p.controla_stock,
+                            p.es_combo, p.activo, COALESCE(a.tasa_bps, 2100)
+                     FROM productos p
+                     LEFT JOIN unidades_medida u ON u.id = p.unidad_id
+                     LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
+                     WHERE p.id = ?1",
                     [pid],
                     |r| {
                         Ok((
@@ -731,35 +763,50 @@ pub fn confirmar_venta(
                             r.get(4)?,
                             r.get(5)?,
                             r.get(6)?,
+                            r.get(7)?,
+                            r.get(8)?,
+                            r.get(9)?,
+                            r.get(10)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((c_u, p_base, stk, ctrl, combo_i, act, iva)) = row else {
+            let Some((
+                sku_db,
+                nombre_db,
+                mut variante_db,
+                unidad_db,
+                c_u,
+                p_base,
+                stk,
+                ctrl,
+                combo_i,
+                act,
+                iva,
+            )) = row
+            else {
                 return Err(ErrorMostrador::NoEncontrado(format!("Producto #{pid}")));
             };
             if act == 0 {
                 return Err(ErrorMostrador::Validacion(format!(
-                    "El producto '{}' está dado de baja.",
-                    it.nombre
+                    "El producto '{nombre_db}' está dado de baja."
                 )));
             }
             let es_c = combo_i != 0;
             if !es_c && ctrl != 0 && !permitir_negativo && stk < it.cantidad_milli {
                 return Err(ErrorMostrador::Validacion(format!(
-                    "Stock insuficiente para '{}'.",
-                    it.nombre
+                    "Stock insuficiente para '{nombre_db}'."
                 )));
             }
             // Resolver precio por lista de precios (override específico o ajuste_bps)
             let mut p_resuelto = if let Some(lid) = entrada.lista_precio_id {
                 let especifico: Option<i64> = tx
-                        .query_row(
-                            "SELECT precio_centavos FROM producto_precios_lista WHERE producto_id = ?1 AND lista_id = ?2",
-                            params![pid, lid],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
+                    .query_row(
+                        "SELECT precio_centavos FROM producto_precios_lista WHERE producto_id = ?1 AND lista_id = ?2",
+                        params![pid, lid],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 if let Some(p_esp) = especifico {
                     p_esp
                 } else if ajuste_lista_bps != 0 {
@@ -776,41 +823,54 @@ pub fn confirmar_venta(
             } else {
                 p_base
             };
-            // Sumar extra de variante si se seleccionó variante_id
+            // Sumar extra de variante y usar su etiqueta autoritativa si se seleccionó variante_id
             if let Some(var_id) = it.variante_id {
-                let var_row: Option<(i64, i64, i64)> = tx
+                let var_row: Option<(i64, i64, i64, String)> = tx
                     .query_row(
-                        "SELECT stock_milli, precio_extra_centavos, activa
-                             FROM producto_variantes WHERE id = ?1 AND producto_id = ?2",
+                        "SELECT stock_milli, precio_extra_centavos, activa, atributos_json
+                         FROM producto_variantes WHERE id = ?1 AND producto_id = ?2",
                         params![var_id, pid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
-                let Some((v_stk, v_extra, v_act)) = var_row else {
+                let Some((v_stk, v_extra, v_act, v_attrs)) = var_row else {
                     return Err(ErrorMostrador::Validacion(format!(
-                        "La variante #{var_id} no pertenece a '{}'.",
-                        it.nombre
+                        "La variante #{var_id} no pertenece a '{nombre_db}'."
                     )));
                 };
                 if v_act == 0 {
                     return Err(ErrorMostrador::Validacion(format!(
-                        "La variante de '{}' está inactiva.",
-                        it.nombre
+                        "La variante de '{nombre_db}' está inactiva."
                     )));
                 }
                 if ctrl != 0 && !permitir_negativo && v_stk < it.cantidad_milli {
                     return Err(ErrorMostrador::Validacion(format!(
-                        "Stock insuficiente en variante de '{}'.",
-                        it.nombre
+                        "Stock insuficiente en variante de '{nombre_db}'."
                     )));
+                }
+                if variante_db.trim().is_empty() && !v_attrs.trim().is_empty() {
+                    if let Ok(serde_json::Value::Object(map)) =
+                        serde_json::from_str::<serde_json::Value>(&v_attrs)
+                    {
+                        variante_db = map
+                            .into_iter()
+                            .map(|(k, v)| match v.as_str() {
+                                Some(s) => format!("{k}: {s}"),
+                                None => format!("{k}: {v}"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" / ");
+                    }
                 }
                 p_resuelto = p_resuelto.saturating_add(v_extra).max(0);
             }
-            // Aplicar promoción vigente más favorable al cliente (BE-11)
+            // Aplicar promoción vigente más favorable al cliente (BE-11; exige producto_id explícito).
             let mut precio_promo = p_resuelto;
             for (tipo_pr, reglas) in &promos_activas {
-                let prod_obj = reglas.get("producto_id").and_then(|v| v.as_i64());
-                if prod_obj.is_some() && prod_obj != Some(pid) {
+                let Some(prod_obj) = reglas.get("producto_id").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                if prod_obj != pid {
                     continue;
                 }
                 match tipo_pr.as_str() {
@@ -834,6 +894,10 @@ pub fn confirmar_venta(
                 }
             }
             (
+                sku_db,
+                nombre_db,
+                variante_db,
+                unidad_db,
                 c_u,
                 u32::try_from(iva).unwrap_or(2100),
                 ctrl != 0,
@@ -841,6 +905,12 @@ pub fn confirmar_venta(
                 Some((p_resuelto, precio_promo)),
             )
         } else {
+            let nombre_libre = it.nombre.trim();
+            if nombre_libre.is_empty() {
+                return Err(ErrorMostrador::Validacion(
+                    "El nombre de un ítem libre es obligatorio.".to_string(),
+                ));
+            }
             // BE-37: validar alícuota IVA contra alícuotas activas para ítems libres
             let iva_ok: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM alicuotas_iva WHERE tasa_bps = ?1 AND activa = 1",
@@ -849,11 +919,15 @@ pub fn confirmar_venta(
             )?;
             if iva_ok == 0 {
                 return Err(ErrorMostrador::Validacion(format!(
-                    "Alícuota de IVA inválida ({} bps) en ítem libre '{}'.",
-                    it.alicuota_iva_bps, it.nombre
+                    "Alícuota de IVA inválida ({} bps) en ítem libre '{nombre_libre}'.",
+                    it.alicuota_iva_bps
                 )));
             }
             (
+                it.sku.trim().to_string(),
+                nombre_libre.to_string(),
+                it.variante.trim().to_string(),
+                it.unidad.trim().to_string(),
                 it.costo_unit_centavos.max(0),
                 it.alicuota_iva_bps,
                 false,
@@ -881,10 +955,10 @@ pub fn confirmar_venta(
         calculadas.push(LineaCalculada {
             producto_id: it.producto_id,
             variante_id: it.variante_id,
-            sku: it.sku.trim().to_string(),
-            nombre: it.nombre.trim().to_string(),
-            variante: it.variante.trim().to_string(),
-            unidad: it.unidad.trim().to_string(),
+            sku: sku_final,
+            nombre: nombre_final,
+            variante: variante_final,
+            unidad: unidad_final,
             cantidad_milli: it.cantidad_milli,
             precio_unit_centavos: it.precio_unit_centavos,
             costo_unit_centavos: costo_u,
@@ -1435,7 +1509,8 @@ pub fn confirmar_venta(
                     marcadas = i64::try_from(act).unwrap_or(0);
                 }
                 let unidades_pend = (l.cantidad_milli / 1000).saturating_sub(marcadas);
-                if unidades_pend > 0 {
+                // Solo asignar series automáticamente por FIFO si el módulo de series/garantía está activo.
+                if mod_series_garantia && unidades_pend > 0 {
                     let mut stmt_s = tx.prepare(
                         "SELECT id FROM producto_series
                          WHERE producto_id = ?1 AND estado = 'disponible'
@@ -1755,6 +1830,8 @@ pub fn listar_ventas(
                           WHERE vp.venta_id = v.id), ''),
                 v.total_centavos, v.costo_total_centavos,
                 COALESCE((SELECT SUM(d.reembolso_centavos) FROM devoluciones d WHERE d.venta_id = v.id), 0),
+                COALESCE((SELECT SUM(CASE WHEN d.repone_stock = 1 THEN d.costo_centavos ELSE 0 END)
+                          FROM devoluciones d WHERE d.venta_id = v.id), 0),
                 v.anulada
          FROM ventas v
          WHERE (?1 IS NULL OR substr(v.fecha, 1, 10) >= ?1)
@@ -1771,13 +1848,16 @@ pub fn listar_ventas(
             let total: i64 = r.get(6)?;
             let costo: i64 = r.get(7)?;
             let devuelto: i64 = r.get(8)?;
-            let anulada = r.get::<_, i64>(9)? != 0;
+            let costo_devuelto_repuesto: i64 = r.get(9)?;
+            let anulada = r.get::<_, i64>(10)? != 0;
             let ganancia = if !ver_costos {
                 None
             } else if anulada {
                 Some(0)
             } else {
-                Some(total.saturating_sub(devuelto).saturating_sub(costo))
+                let ingreso_neto = total.saturating_sub(devuelto);
+                let costo_neto = costo.saturating_sub(costo_devuelto_repuesto);
+                Some(ingreso_neto.saturating_sub(costo_neto))
             };
             Ok(VentaResumen {
                 id: r.get(0)?,
@@ -1989,31 +2069,35 @@ pub fn anular_venta(
                         if delta_c <= 0 {
                             continue;
                         }
-                        // P0-B: reposición relativa + RETURNING para kardex coherente.
-                        let stock_resultante: i64 = tx.query_row(
-                            "UPDATE productos
-                             SET stock_milli = stock_milli + ?1, actualizado_en = ?2
-                             WHERE id = ?3 RETURNING stock_milli",
-                            params![delta_c, ahora, cid],
-                            |r| r.get(0),
-                        )?;
-                        tx.execute(
-                            "INSERT INTO movimientos_stock
-                                (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
-                                 stock_resultante_milli, motivo, referencia_id, usuario_id)
-                             VALUES (?1, ?2, ?3, ?4, 'anulacion', ?5, ?6, ?7, ?8, ?9)",
-                            params![
-                                ahora,
-                                cid,
-                                csku,
-                                cnom,
-                                delta_c,
-                                stock_resultante,
-                                format!("Anulación venta #{venta_id} (combo '{sku}')"),
-                                venta_id,
-                                actor.usuario_id
-                            ],
-                        )?;
+                        // P0-B: reposición relativa + RETURNING opcional para kardex coherente.
+                        let stock_resultante_opt: Option<i64> = tx
+                            .query_row(
+                                "UPDATE productos
+                                 SET stock_milli = stock_milli + ?1, actualizado_en = ?2
+                                 WHERE id = ?3 RETURNING stock_milli",
+                                params![delta_c, ahora, cid],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if let Some(stock_resultante) = stock_resultante_opt {
+                            tx.execute(
+                                "INSERT INTO movimientos_stock
+                                    (fecha, producto_id, sku, producto_nombre, tipo, delta_milli,
+                                     stock_resultante_milli, motivo, referencia_id, usuario_id)
+                                 VALUES (?1, ?2, ?3, ?4, 'anulacion', ?5, ?6, ?7, ?8, ?9)",
+                                params![
+                                    ahora,
+                                    cid,
+                                    csku,
+                                    cnom,
+                                    delta_c,
+                                    stock_resultante,
+                                    format!("Anulación venta #{venta_id} (combo '{sku}')"),
+                                    venta_id,
+                                    actor.usuario_id
+                                ],
+                            )?;
+                        }
                     }
                 } else if ctrl != 0 {
                     // P0-B: reposición relativa + RETURNING para kardex coherente.

@@ -972,7 +972,12 @@ mod tests {
             assert_eq!(stk_a, 10_000);
             assert_eq!(stk_b, 10_000);
 
-            // 2. Devolución parcial con 2 series vendidas: sin indicar series debe rechazar; con serie exacta libera solo esa.
+            // 2. Devolución parcial con 2 series vendidas: con mod_series_garantia activo,
+            // sin indicar series debe rechazar; con serie exacta libera solo esa.
+            conn.execute(
+                "UPDATE perfil_comercio SET mod_series_garantia = 1 WHERE id = 1",
+                [],
+            )?;
             conn.execute(
                 "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
                  VALUES ('SER-1', 'Celular Test', 50000, 100000, 2000, 1, '2026-12-28 10:00:00')",
@@ -1085,6 +1090,374 @@ mod tests {
             )?;
             assert!(conn.execute("DELETE FROM producto_lotes WHERE id = ?1", [lid]).is_err());
             assert!(conn.execute("DELETE FROM productos WHERE id = ?1", [comp_a]).is_err());
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn f7_negocio_promos_spoof_series_ganancia_cae_combos_y_compras() -> TestRes {
+        let (bd, pid, cid) = crear_entorno()?;
+        bd.con_conexion(|conn| {
+            let actor = seguridad::resolver_sesion(conn, None)?;
+            // 1. Promo sin producto_id NO debe aplicar globalmente; cliente sin override no puede descontar.
+            conn.execute(
+                "INSERT INTO promociones (nombre, tipo, reglas_json, desde, hasta, activa)
+                 VALUES ('SinProducto', 'precio_fijo', '{\"precio_centavos\": 100}', '', '', 1)",
+                [],
+            )?;
+            let cajero = seguridad::ContextoSesion {
+                usuario_id: actor.usuario_id,
+                usuario_nombre: "Cajero".to_string(),
+                rol_codigo: "cajero".to_string(),
+                rol_nombre: "Cajero".to_string(),
+                permisos: vec!["pos.sell".to_string()],
+                seguridad_activa: true,
+            };
+            assert!(ventas::confirmar_venta(
+                conn,
+                &cajero,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(pid),
+                        variante_id: None,
+                        sku: "FALSO".to_string(),
+                        nombre: "Spoof".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 1_000,
+                        precio_unit_centavos: 100,
+                        costo_unit_centavos: 1,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "qr".to_string(),
+                        monto_centavos: 100,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                    idempotency_key: None,
+                },
+            )
+            .is_err());
+
+            // 2. Nombre/SKU enviados por cliente se ignoran; se persisten los valores autoritativos de BD.
+            // 3. Con mod_series_garantia = 0, no se marca serie FIFO automáticamente.
+            conn.execute(
+                "INSERT INTO producto_series (producto_id, serie, estado, creado_en)
+                 VALUES (?1, 'FIFO-OFF-1', 'disponible', '2026-12-28 10:00:00')",
+                [pid],
+            )?;
+            let v_auth = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(pid),
+                        variante_id: None,
+                        sku: "SPOOF-SKU".to_string(),
+                        nombre: "Spoof Nombre".to_string(),
+                        variante: String::new(),
+                        unidad: "otro".to_string(),
+                        cantidad_milli: 1_000,
+                        precio_unit_centavos: 10_000,
+                        costo_unit_centavos: 1,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "qr".to_string(),
+                        monto_centavos: 10_000,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: Some(cid),
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                    idempotency_key: None,
+                },
+            )?;
+            assert_eq!(v_auth.items[0].sku, "SKU-1");
+            assert_eq!(v_auth.items[0].nombre, "Café Test");
+            let est_serie: String = conn.query_row(
+                "SELECT estado FROM producto_series WHERE serie = 'FIFO-OFF-1'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(est_serie, "disponible");
+
+            // 4. Comprobante no filtra lotes vivos no vendidos cuando venta_item_lotes está vacío.
+            conn.execute(
+                "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli)
+                 VALUES (?1, 'LOTE-VIVO-NO-VENDIDO', '2028-01-01', 5000)",
+                [pid],
+            )?;
+            let cmp = crate::impresion::comprobante::obtener_comprobante_venta(conn, v_auth.id)?;
+            assert_eq!(cmp.items[0].lote, "");
+
+            // 5. Devolución total con repone_stock = 1 deja ganancia neta $0 en listar_ventas.
+            devoluciones::registrar_devolucion(
+                conn,
+                &actor,
+                &devoluciones::EntradaDevolucion {
+                    venta_id: v_auth.id,
+                    items: vec![devoluciones::EntradaItemDevolucion {
+                        venta_item_id: v_auth.items[0].id,
+                        cantidad_milli: 1_000,
+                        series: Vec::new(),
+                    }],
+                    medio_pago_codigo: "qr".to_string(),
+                    repone_stock: true,
+                    motivo: "Prueba ganancia neta".to_string(),
+                },
+            )?;
+            let lista_v = ventas::listar_ventas(conn, &actor, &ventas::FiltroVentas::default())?;
+            let res_v = lista_v
+                .iter()
+                .find(|v| v.id == v_auth.id)
+                .ok_or_else(|| crate::error::ErrorMostrador::NoEncontrado("venta".to_string()))?;
+            assert_eq!(res_v.ganancia_centavos, Some(0));
+
+            // 6. Venta fiada pura no permite reembolso en efectivo (evita drenaje de caja).
+            let v_fiado = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(pid),
+                        variante_id: None,
+                        sku: "SKU-1".to_string(),
+                        nombre: "Café Test".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 1_000,
+                        precio_unit_centavos: 10_000,
+                        costo_unit_centavos: 5_000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "fiado".to_string(),
+                        monto_centavos: 10_000,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: Some(cid),
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                    idempotency_key: None,
+                },
+            )?;
+            assert!(devoluciones::registrar_devolucion(
+                conn,
+                &actor,
+                &devoluciones::EntradaDevolucion {
+                    venta_id: v_fiado.id,
+                    items: vec![devoluciones::EntradaItemDevolucion {
+                        venta_item_id: v_fiado.items[0].id,
+                        cantidad_milli: 1_000,
+                        series: Vec::new(),
+                    }],
+                    medio_pago_codigo: "efectivo".to_string(),
+                    repone_stock: true,
+                    motivo: "No permitido".to_string(),
+                },
+            )
+            .is_err());
+
+            // 7. Anonimización preserva datos fiscales si el cliente tiene factura con CAE emitido.
+            conn.execute(
+                "UPDATE clientes SET documento = '20-12345678-9', email = 'a@b.com', telefono = '11223344', direccion = 'Av. Corrientes 123' WHERE id = ?1",
+                [cid],
+            )?;
+            conn.execute(
+                "INSERT INTO cola_arca (venta_id, tipo_comprobante, punto_venta, estado, cae, payload_json, creado_en, actualizado_en)
+                 VALUES (?1, 6, 1, 'emitido', '12345678901234', '{}', '2026-12-28 10:00:00', '2026-12-28 10:00:00')",
+                [v_auth.id],
+            )?;
+            let cli_anon =
+                clientes::anonimizar_cliente(conn, &actor, cid, "Solicitud con factura CAE")?;
+            assert!(cli_anon.anonimizado);
+            assert_eq!(cli_anon.documento, "20-12345678-9");
+            assert_eq!(cli_anon.direccion, "Av. Corrientes 123");
+            assert!(cli_anon.email.is_empty());
+            assert!(cli_anon.telefono.is_empty());
+            let nombre_en_venta_cae: String = conn.query_row(
+                "SELECT cliente_nombre FROM ventas WHERE id = ?1",
+                [v_auth.id],
+                |r| r.get(0),
+            )?;
+            assert!(!nombre_en_venta_cae.starts_with("Cliente anonimizado"));
+
+            // 8. compras.rs exige catalog.edit para modificar precio_venta.
+            let comprador = seguridad::ContextoSesion {
+                usuario_id: actor.usuario_id,
+                usuario_nombre: "Comprador".to_string(),
+                rol_codigo: "encargado".to_string(),
+                rol_nombre: "Encargado".to_string(),
+                permisos: vec!["purchases.manage".to_string()],
+                seguridad_activa: true,
+            };
+            let err_compra = crate::catalogo::compras::registrar_compra(
+                conn,
+                &comprador,
+                &crate::catalogo::compras::RegistrarCompraEntrada {
+                    proveedor_id: None,
+                    proveedor_nombre: "Prov Test".to_string(),
+                    nro_comprobante: "FC-1".to_string(),
+                    pagado_de_caja: false,
+                    actualizar_costo: false,
+                    actualizar_precio_venta: true,
+                    nota: String::new(),
+                    items: vec![crate::catalogo::compras::CompraItemEntrada {
+                        producto_id: Some(pid),
+                        sku: "SKU-1".to_string(),
+                        nombre: "Café Test".to_string(),
+                        cantidad_milli: 1_000,
+                        costo_unit_centavos: 5_000,
+                        lote: String::new(),
+                        vence_el: String::new(),
+                        nuevo_precio_venta_centavos: Some(99_999),
+                    }],
+                },
+            );
+            assert!(matches!(
+                err_compra,
+                Err(crate::error::ErrorMostrador::PermisoDenegado(_))
+            ));
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn f7_devolucion_combo_recursivo_con_ciclo_y_fefo() -> TestRes {
+        let (bd, _, _) = crear_entorno()?;
+        bd.con_conexion(|conn| {
+            let actor = seguridad::resolver_sesion(conn, None)?;
+            // Hoja con lote vigente
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, actualizado_en)
+                 VALUES ('HOJA-1', 'Hoja FEFO', 500, 1000, 10000, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let hoja_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO producto_lotes (producto_id, lote, vence_el, cantidad_milli)
+                 VALUES (?1, 'L-HOJA', '2028-05-01', 5000)",
+                [hoja_id],
+            )?;
+            let lote_id = conn.last_insert_rowid();
+            // Sub-combo que contiene 2x hoja (no mantiene stock propio)
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, es_combo, actualizado_en)
+                 VALUES ('SUB-C', 'Sub Combo', 1000, 2000, 0, 0, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let sub_id = conn.last_insert_rowid();
+            // Combo raíz que contiene 1x sub-combo
+            conn.execute(
+                "INSERT INTO productos (sku, nombre, costo_centavos, precio_centavos, stock_milli, controla_stock, es_combo, actualizado_en)
+                 VALUES ('ROOT-C', 'Combo Raíz', 1000, 2000, 0, 1, 1, '2026-12-28 10:00:00')",
+                [],
+            )?;
+            let root_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO combo_componentes (combo_producto_id, componente_producto_id, cantidad_milli)
+                 VALUES (?1, ?2, 1000), (?2, ?3, 2000), (?2, ?1, 1000)",
+                rusqlite::params![root_id, sub_id, hoja_id],
+            )?;
+            let v = ventas::confirmar_venta(
+                conn,
+                &actor,
+                &ventas::EntradaConfirmarVenta {
+                    items: vec![ventas::EntradaItemVenta {
+                        producto_id: Some(root_id),
+                        variante_id: None,
+                        sku: "ROOT-C".to_string(),
+                        nombre: "Combo Raíz".to_string(),
+                        variante: String::new(),
+                        unidad: "u.".to_string(),
+                        cantidad_milli: 1_000,
+                        precio_unit_centavos: 2_000,
+                        costo_unit_centavos: 1_000,
+                        alicuota_iva_bps: 2100,
+                        nota: String::new(),
+                    }],
+                    pagos: vec![ventas::EntradaPagoVenta {
+                        medio_pago_codigo: "qr".to_string(),
+                        monto_centavos: 2_000,
+                        cuotas: 1,
+                        referencia: String::new(),
+                    }],
+                    descuento_bps: 0,
+                    cliente_id: None,
+                    abonado_centavos: 0,
+                    nota: String::new(),
+                    presupuesto_origen_id: None,
+                    clave_sesion_carrito: String::new(),
+                    token_autorizacion: None,
+                    lista_precio_id: None,
+                    idempotency_key: None,
+                },
+            )?;
+            // Simulamos que al vender se consumió 2000 del lote L-HOJA.
+            conn.execute(
+                "UPDATE producto_lotes SET cantidad_milli = 3000 WHERE id = ?1",
+                [lote_id],
+            )?;
+            conn.execute(
+                "INSERT INTO venta_item_lotes (venta_id, producto_id, lote_id, cantidad_milli)
+                 VALUES (?1, ?2, ?3, 2000)",
+                rusqlite::params![v.id, hoja_id, lote_id],
+            )?;
+            // Devolver combo raíz: debe reponer 2000 en hoja y lote sin ciclarse.
+            devoluciones::registrar_devolucion(
+                conn,
+                &actor,
+                &devoluciones::EntradaDevolucion {
+                    venta_id: v.id,
+                    items: vec![devoluciones::EntradaItemDevolucion {
+                        venta_item_id: v.items[0].id,
+                        cantidad_milli: 1_000,
+                        series: Vec::new(),
+                    }],
+                    medio_pago_codigo: "qr".to_string(),
+                    repone_stock: true,
+                    motivo: "Combo anidado".to_string(),
+                },
+            )?;
+            let stk_hoja: i64 = conn.query_row(
+                "SELECT stock_milli FROM productos WHERE id = ?1",
+                [hoja_id],
+                |r| r.get(0),
+            )?;
+            let lote_hoja: i64 = conn.query_row(
+                "SELECT cantidad_milli FROM producto_lotes WHERE id = ?1",
+                [lote_id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(stk_hoja, 12_000);
+            assert_eq!(lote_hoja, 5_000);
             Ok(())
         })?;
         Ok(())

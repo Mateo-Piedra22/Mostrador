@@ -10,8 +10,9 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::{Datelike, Duration as ChronoDuration, Utc};
 use quick_xml::escape::escape;
 use rcgen::{
-    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, SanType, PKCS_ECDSA_P256_SHA256,
+    BasicConstraints, CertificateParams, CidrSubnet, DnType, ExtendedKeyUsagePurpose,
+    GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, SanType,
+    PKCS_ECDSA_P256_SHA256,
 };
 use rustls::ServerConfig;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -26,6 +27,9 @@ const DIR_ESCANER_TLS: &str = "escaner_tls";
 const ARCHIVO_CA_CERT: &str = "ca_cert.pem";
 const ARCHIVO_CA_KEY: &str = "ca_key.pem";
 const ARCHIVO_CA_CN: &str = "ca_cn.txt";
+/// Clave lógica en `arca::secretos` (DPAPI `CurrentUser` en Windows) para la clave privada de la CA local.
+const SECRETO_CA_KEY: &str = "escaner_ca_key.pem";
+const OID_NAME_CONSTRAINTS: &str = "2.5.29.30";
 
 /// CA raíz local persistente usada para firmar certificados hoja con las IPs LAN actuales.
 pub struct CaLocal {
@@ -48,7 +52,24 @@ fn construir_params_ca(
     let mut params = CertificateParams::new(Vec::<String>::new()).map_err(|e| {
         ErrorMostrador::Validacion(format!("Error inicializando parámetros CA: {e}"))
     })?;
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    // Restringe pathLen=0 para impedir emitir CAs intermedias.
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    // NameConstraints (RFC 5280 §4.2.1.10): la CA local SOLO puede firmar IPs privadas RFC1918, loopback y dominios .local/localhost.
+    params.name_constraints = Some(NameConstraints {
+        permitted_subtrees: vec![
+            GeneralSubtree::IpAddress(CidrSubnet::V4([10, 0, 0, 0], [255, 0, 0, 0])),
+            GeneralSubtree::IpAddress(CidrSubnet::V4([172, 16, 0, 0], [255, 240, 0, 0])),
+            GeneralSubtree::IpAddress(CidrSubnet::V4([192, 168, 0, 0], [255, 255, 0, 0])),
+            GeneralSubtree::IpAddress(CidrSubnet::V4([127, 0, 0, 0], [255, 0, 0, 0])),
+            GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+                128,
+            )),
+            GeneralSubtree::DnsName("localhost".to_string()),
+            GeneralSubtree::DnsName(".local".to_string()),
+        ],
+        excluded_subtrees: Vec::new(),
+    });
     params.key_usages = vec![
         KeyUsagePurpose::KeyCertSign,
         KeyUsagePurpose::CrlSign,
@@ -68,6 +89,68 @@ fn construir_params_ca(
     params.not_before = rcgen::date_time_ymd(nb.0, nb.1, nb.2);
     params.not_after = rcgen::date_time_ymd(na.0, na.1, na.2);
     Ok(params)
+}
+
+fn persistir_clave_ca(
+    dir_datos: &Path,
+    ruta_key_legacy: &Path,
+    ca_key_pem: &str,
+) -> Result<(), ErrorMostrador> {
+    #[cfg(any(target_os = "windows", test))]
+    {
+        crate::arca::secretos::guardar_secreto(dir_datos, SECRETO_CA_KEY, ca_key_pem)?;
+        if ruta_key_legacy.exists() {
+            if let Err(err) = fs::remove_file(ruta_key_legacy) {
+                eprintln!("No se pudo eliminar clave CA legada en texto plano: {err}");
+            }
+        }
+        Ok(())
+    }
+    #[cfg(all(not(target_os = "windows"), not(test)))]
+    {
+        let _ = dir_datos;
+        escribir_archivo_atomico(ruta_key_legacy, ca_key_pem.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = fs::Permissions::from_mode(0o600);
+            fs::set_permissions(ruta_key_legacy, perms)?;
+        }
+        Ok(())
+    }
+}
+
+fn leer_clave_ca(
+    dir_datos: &Path,
+    ruta_key_legacy: &Path,
+) -> Result<(String, bool), ErrorMostrador> {
+    #[cfg(any(target_os = "windows", test))]
+    {
+        if let Some(clave) = crate::arca::secretos::leer_secreto(dir_datos, SECRETO_CA_KEY)? {
+            return Ok((clave, false));
+        }
+    }
+    let _ = dir_datos;
+    if ruta_key_legacy.exists() {
+        let clave = fs::read_to_string(ruta_key_legacy)?;
+        return Ok((clave, true));
+    }
+    Err(ErrorMostrador::Validacion(
+        "No se encontró la clave privada de la CA local.".to_string(),
+    ))
+}
+
+fn eliminar_clave_ca_dpapi(dir_datos: &Path) {
+    #[cfg(any(target_os = "windows", test))]
+    {
+        if let Err(err) = crate::arca::secretos::eliminar_secreto(dir_datos, SECRETO_CA_KEY) {
+            eprintln!("No se pudo limpiar clave CA protegida anterior: {err}");
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(test)))]
+    {
+        let _ = dir_datos;
+    }
 }
 
 /// Escribe un archivo de texto de forma atómica (`tmp + sync_all + rename`).
@@ -151,6 +234,16 @@ fn validar_ca_local(
             "La clave pública de la CA no corresponde al certificado en disco.".to_string(),
         ));
     }
+    let tiene_name_constraints = tbs.extensions().is_some_and(|exts| {
+        exts.iter()
+            .any(|ext| ext.extn_id.to_string() == OID_NAME_CONSTRAINTS)
+    });
+    if !tiene_name_constraints {
+        return Err(ErrorMostrador::Validacion(
+            "La CA local legada no posee NameConstraints; se regenera restringida a LAN."
+                .to_string(),
+        ));
+    }
     let nb_date = i64::try_from(not_before)
         .ok()
         .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
@@ -175,16 +268,30 @@ pub fn generar_o_cargar_ca(
     let ruta_key = dir_tls.join(ARCHIVO_CA_KEY);
     let ruta_cn = dir_tls.join(ARCHIVO_CA_CN);
 
-    if ruta_cert.exists() || ruta_key.exists() || ruta_cn.exists() {
+    let tiene_clave_dpapi = {
+        #[cfg(any(target_os = "windows", test))]
+        {
+            crate::arca::secretos::existe_secreto(dir_datos, SECRETO_CA_KEY)
+        }
+        #[cfg(all(not(target_os = "windows"), not(test)))]
+        {
+            false
+        }
+    };
+
+    if ruta_cert.exists() || ruta_key.exists() || ruta_cn.exists() || tiene_clave_dpapi {
         let carga = (|| -> Result<CaLocal, ErrorMostrador> {
             let ca_pem = fs::read_to_string(&ruta_cert)?;
-            let ca_key_pem = fs::read_to_string(&ruta_key)?;
+            let (ca_key_pem, es_legada) = leer_clave_ca(dir_datos, &ruta_key)?;
             let ca_cn = fs::read_to_string(&ruta_cn)?.trim().to_string();
             let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(|e| {
                 ErrorMostrador::Validacion(format!("Clave CA local inválida en disco: {e}"))
             })?;
             let ca_der = extraer_der_de_pem(&ca_pem)?;
             let (not_before, not_after) = validar_ca_local(&ca_der, &ca_key)?;
+            if es_legada {
+                persistir_clave_ca(dir_datos, &ruta_key, &ca_key_pem)?;
+            }
             Ok(CaLocal {
                 ca_der,
                 ca_cn,
@@ -196,9 +303,10 @@ pub fn generar_o_cargar_ca(
         match carga {
             Ok(ca_ok) => return Ok(ca_ok),
             Err(err) => {
-                // N-P1-21: nunca bloquear TLS permanentemente por un archivo truncado/corrupto.
-                eprintln!("CA local corrupta o vencida, se respalda a .bak y regenera: {err}");
+                // N-P1-21: nunca bloquear TLS permanentemente por un archivo truncado/corrupto o CA legada sin NameConstraints.
+                eprintln!("CA local corrupta, vencida o sin restricciones; se respalda a .bak y regenera: {err}");
                 respaldar_ca_corrupta(&[&ruta_cert, &ruta_key, &ruta_cn]);
+                eliminar_clave_ca_dpapi(dir_datos);
             }
         }
     }
@@ -227,7 +335,7 @@ pub fn generar_o_cargar_ca(
     let ca_der = ca_cert.der().to_vec();
 
     escribir_archivo_atomico(&ruta_cert, ca_pem.as_bytes())?;
-    escribir_archivo_atomico(&ruta_key, ca_key_pem.as_bytes())?;
+    persistir_clave_ca(dir_datos, &ruta_key, &ca_key_pem)?;
     escribir_archivo_atomico(&ruta_cn, ca_cn.as_bytes())?;
 
     Ok(CaLocal {
@@ -438,15 +546,21 @@ mod tests {
         assert!(dir_tls.join("ca_cert.pem.bak").exists());
         assert!(dir_tls.join("ca_key.pem.bak").exists());
         assert!(dir_tls.join(ARCHIVO_CA_CERT).exists());
+        assert!(!dir_tls.join(ARCHIVO_CA_KEY).exists());
         assert!(!ca.ca_der.is_empty());
 
-        // Verificar que la CA regenerada firma certificados hoja válidos usando Issuer::from_ca_cert_pem.
+        // Verificar que la CA regenerada firma certificados hoja válidos usando Issuer::new.
         let mat = emitir_material_tls_lan(&ca, &[IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50))])?;
         assert!(!mat.ca_der.is_empty());
 
-        // Vigencia dinámica: not_after debe ser > 5 años desde hoy.
+        // Vigencia dinámica y extensión NameConstraints crítica presente.
         let cert = Certificate::from_der(&ca.ca_der)
             .map_err(|e| ErrorMostrador::Validacion(format!("DER inválido: {e}")))?;
+        let tiene_nc_critica = cert.tbs_certificate().extensions().is_some_and(|exts| {
+            exts.iter()
+                .any(|ext| ext.extn_id.to_string() == OID_NAME_CONSTRAINTS && ext.critical)
+        });
+        assert!(tiene_nc_critica);
         let not_after = cert
             .tbs_certificate()
             .validity()

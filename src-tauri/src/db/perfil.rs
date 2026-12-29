@@ -467,7 +467,50 @@ fn fusionar_json_profundo(
     }
 }
 
-/// Lee el JSON de preferencias efectivas para un usuario (con respaldo al perfil global).
+/// Claves de interfaz estrictamente personales que residen en `usuario_preferencias`
+/// y nunca deben ser sobrescritas ni mezcladas por `guardar_perfil_comercio`.
+const CLAVES_PREFERENCIAS_PERSONALES: &[&str] = &[
+    "tema",
+    "paleta",
+    "sidebar_colapsada",
+    "densidad",
+    "toast_posicion",
+    "tabs",
+    "filtros",
+    "pos",
+];
+
+fn es_clave_personal(clave: &str) -> bool {
+    CLAVES_PREFERENCIAS_PERSONALES.contains(&clave)
+}
+
+fn extraer_mapa_json(raw: &str) -> serde_json::Map<String, serde_json::Value> {
+    match serde_json::from_str::<serde_json::Value>(raw.trim()) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    }
+}
+
+fn filtrar_preferencias_globales(
+    mapa: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    mapa.iter()
+        .filter(|(k, _)| !es_clave_personal(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn filtrar_preferencias_personales(
+    mapa: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    mapa.iter()
+        .filter(|(k, _)| es_clave_personal(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// Lee las preferencias personales de un usuario (`usuario_preferencias`).
+/// Si aún no tiene fila propia, toma únicamente las claves personales heredadas de `perfil_comercio`.
 fn leer_preferencias_usuario_raw(
     conn: &Connection,
     usuario_id: i64,
@@ -488,25 +531,28 @@ fn leer_preferencias_usuario_raw(
         [],
         |r| r.get(0),
     )?;
-    Ok(global)
+    let personales = filtrar_preferencias_personales(&extraer_mapa_json(&global));
+    Ok(serde_json::Value::Object(personales).to_string())
 }
 
-/// Devuelve el perfil completo con las preferencias personales del usuario activo superpuestas.
+/// Devuelve el perfil completo con las preferencias personales del usuario activo superpuestas
+/// sobre las preferencias globales de comercio (sin mezclar datos de otros usuarios).
 pub fn obtener_perfil_para_actor(
     conn: &Connection,
     actor: &ContextoSesion,
 ) -> Result<PerfilComercio, ErrorMostrador> {
     let mut perfil = obtener_perfil_completo(conn)?;
+    let mut combinado =
+        filtrar_preferencias_globales(&extraer_mapa_json(&perfil.preferencias_json));
     let raw_user = leer_preferencias_usuario_raw(conn, actor.usuario_id)?;
-    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw_user)
-    {
-        if let Some(t_raw) = map.get("tema").and_then(|v| v.as_str()) {
-            if let Ok(t_ok) = validar_tema(t_raw) {
-                perfil.tema = t_ok.to_string();
-            }
+    let personales = filtrar_preferencias_personales(&extraer_mapa_json(&raw_user));
+    if let Some(t_raw) = personales.get("tema").and_then(|v| v.as_str()) {
+        if let Ok(t_ok) = validar_tema(t_raw) {
+            perfil.tema = t_ok.to_string();
         }
-        perfil.preferencias_json = serde_json::Value::Object(map).to_string();
     }
+    fusionar_json_profundo(&mut combinado, &personales);
+    perfil.preferencias_json = serde_json::Value::Object(combinado).to_string();
     Ok(perfil)
 }
 
@@ -659,8 +705,8 @@ pub fn guardar_perfil_comercio(
         ));
     }
 
-    let pref_json = if entrada.preferencias_json.trim().is_empty() {
-        "{}".to_string()
+    let entrada_pref_map = if entrada.preferencias_json.trim().is_empty() {
+        serde_json::Map::new()
     } else {
         if entrada.preferencias_json.len() > MAX_PREFERENCIAS_JSON_BYTES {
             return Err(ErrorMostrador::Validacion(
@@ -675,8 +721,11 @@ pub fn guardar_perfil_comercio(
             ));
         };
         validar_enums_preferencias(map)?;
-        val.to_string()
+        map.clone()
     };
+    // Solo persistir claves globales de comercio en `perfil_comercio.preferencias_json`;
+    // las claves personales se gestionan exclusivamente en `usuario_preferencias` (brecha F5).
+    let pref_globales_entrada = filtrar_preferencias_globales(&entrada_pref_map);
 
     let separador = entrada.formato_sku_separador.trim();
     if separador.chars().count() > 2
@@ -702,6 +751,19 @@ pub fn guardar_perfil_comercio(
 
     let ahora = ahora_local_iso();
     let tx = conn.transaction()?;
+    let pref_actual_raw: String = tx.query_row(
+        "SELECT COALESCE(preferencias_json, '{}') FROM perfil_comercio WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut pref_global_final = filtrar_preferencias_globales(&extraer_mapa_json(&pref_actual_raw));
+    fusionar_json_profundo(&mut pref_global_final, &pref_globales_entrada);
+    let pref_json = serde_json::Value::Object(pref_global_final).to_string();
+    if pref_json.len() > MAX_PREFERENCIAS_JSON_BYTES {
+        return Err(ErrorMostrador::Validacion(
+            "Las preferencias globales acumuladas superan el límite de 64 KiB.".to_string(),
+        ));
+    }
     tx.execute(
         "UPDATE perfil_comercio SET
             nombre_comercio = ?1,
@@ -813,7 +875,7 @@ pub fn guardar_perfil_comercio(
         &format!("Perfil '{nombre}' guardado (tema={tema}, ancho={ancho_ticket}, sku={formato_sku_modo})"),
     )?;
     tx.commit()?;
-    obtener_perfil_completo(conn)
+    obtener_perfil_para_actor(conn, actor)
 }
 
 /// Valida y fusiona preferencias de interfaz por usuario (deep-merge, tope 64 KiB, enums estrictos).
@@ -857,14 +919,11 @@ pub fn guardar_preferencias_ui(
     };
 
     let actual = leer_preferencias_usuario_raw(conn, actor.usuario_id)?;
-    let mut doc: serde_json::Map<String, serde_json::Value> =
-        match serde_json::from_str::<serde_json::Value>(actual.trim()) {
-            Ok(serde_json::Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
-        };
+    let mut doc = filtrar_preferencias_personales(&extraer_mapa_json(&actual));
 
     if let Some(entradas) = parche {
-        fusionar_json_profundo(&mut doc, entradas);
+        let personales_parche = filtrar_preferencias_personales(entradas);
+        fusionar_json_profundo(&mut doc, &personales_parche);
     }
     if let Some(t) = tema_validado {
         doc.insert("tema".to_string(), serde_json::Value::String(t.to_string()));
@@ -907,6 +966,14 @@ pub fn guardar_preferencias_ui(
         params![actor.usuario_id, doc_serializado, ahora],
     )?;
     if !actor.seguridad_activa {
+        let global_raw: String = tx.query_row(
+            "SELECT COALESCE(preferencias_json, '{}') FROM perfil_comercio WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut global_combinado = filtrar_preferencias_globales(&extraer_mapa_json(&global_raw));
+        fusionar_json_profundo(&mut global_combinado, &doc);
+        let global_serializado = serde_json::Value::Object(global_combinado).to_string();
         tx.execute(
             "UPDATE perfil_comercio
                 SET tema = ?1,
@@ -914,7 +981,7 @@ pub fn guardar_preferencias_ui(
                     tema_guardado_en = ?3,
                     actualizado_en = ?3
               WHERE id = 1",
-            params![tema_final, doc_serializado, ahora],
+            params![tema_final, global_serializado, ahora],
         )?;
     }
     seguridad::registrar_auditoria(
@@ -1070,6 +1137,136 @@ mod tests {
                 Some(&serde_json::json!({ "extra": gigante }))
             )
             .is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn guardar_perfil_comercio_no_pisa_ni_mezcla_preferencias_personales(
+    ) -> Result<(), ErrorMostrador> {
+        let bd = BaseDatos::en_memoria()?;
+        bd.con_conexion(|conn| {
+            let cajero_rol: i64 =
+                conn.query_row("SELECT id FROM roles WHERE codigo = 'cajero'", [], |r| {
+                    r.get(0)
+                })?;
+            conn.execute(
+                "INSERT INTO usuarios (nombre, rol_id, pin_hash, activo, creado_en)
+                 VALUES ('CajeroF5', ?1, '', 1, '2026-12-28 00:00:00')",
+                [cajero_rol],
+            )?;
+            let cajero_id = conn.last_insert_rowid();
+            let admin = ContextoSesion {
+                usuario_id: 1,
+                usuario_nombre: "Admin".to_string(),
+                rol_codigo: "admin".to_string(),
+                rol_nombre: "Administrador".to_string(),
+                permisos: vec!["config.manage".to_string()],
+                seguridad_activa: true,
+            };
+            let cajero = ContextoSesion {
+                usuario_id: cajero_id,
+                usuario_nombre: "CajeroF5".to_string(),
+                rol_codigo: "cajero".to_string(),
+                rol_nombre: "Cajero".to_string(),
+                permisos: vec!["pos.sell".to_string()],
+                seguridad_activa: true,
+            };
+            // Guardar preferencias personales del admin y del cajero.
+            guardar_preferencias_ui(
+                conn,
+                &admin,
+                Some("obsidiana"),
+                Some("lino"),
+                Some(&serde_json::json!({"tabs": {"ventas": "todo"}})),
+            )?;
+            guardar_preferencias_ui(
+                conn,
+                &cajero,
+                Some("papel"),
+                Some("argenpos"),
+                Some(&serde_json::json!({"densidad": "compacta"})),
+            )?;
+            // Admin guarda el perfil comercial incluyendo claves personales mezcladas y una global.
+            let guardado = guardar_perfil_comercio(
+                conn,
+                &admin,
+                &PerfilComercioEntrada {
+                    nombre_comercio: "Comercio Separado".to_string(),
+                    subtitulo: String::new(),
+                    rubro_activo: "general".to_string(),
+                    razon_social: String::new(),
+                    cuit: String::new(),
+                    condicion_iva: "monotributo".to_string(),
+                    ingresos_brutos: String::new(),
+                    inicio_actividades: String::new(),
+                    direccion: String::new(),
+                    telefono: String::new(),
+                    email: String::new(),
+                    contacto: String::new(),
+                    encabezado_ticket: String::new(),
+                    pie_ticket: String::new(),
+                    politica_cambio: String::new(),
+                    ancho_ticket: "80mm".to_string(),
+                    moneda_simbolo: "$".to_string(),
+                    tema: "papel".to_string(),
+                    mod_variantes: false,
+                    mod_balanzas_ean13: false,
+                    mod_lotes_vencimientos: false,
+                    mod_series_garantia: false,
+                    mod_listas_precios: false,
+                    mod_combos_promos: false,
+                    mod_cuentas_corrientes: true,
+                    mod_arca_fiscal: false,
+                    formato_sku_modo: "secuencial".to_string(),
+                    formato_sku_prefijo: "PROD".to_string(),
+                    formato_sku_separador: "-".to_string(),
+                    formato_sku_ancho: 4,
+                    formato_sku_plantilla: "{CAT:3}-{NOM:3}-{NUM}".to_string(),
+                    sku_inmutable_impreso: true,
+                    sku_secuencia: 1,
+                    redondeo_comercial_centavos: 1000,
+                    impresion_automatica: false,
+                    abrir_cajon_efectivo: false,
+                    copias_ticket: 1,
+                    copias_a4: 1,
+                    alerta_suba_costo_bps: 1500,
+                    codepage_escpos: 19,
+                    preferencias_json: serde_json::json!({
+                        "auto_check_actualizaciones": false,
+                        "tema": "obsidiana",
+                        "paleta": "lino",
+                        "densidad": "compacta",
+                        "tabs": {"ventas": "todo"}
+                    })
+                    .to_string(),
+                    onboarding_completado: true,
+                },
+            )?;
+            // En BD global NO deben quedar claves personales.
+            let global_raw: String = conn.query_row(
+                "SELECT preferencias_json FROM perfil_comercio WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            let global_doc: serde_json::Value = serde_json::from_str(&global_raw)?;
+            assert_eq!(global_doc["auto_check_actualizaciones"], false);
+            assert!(global_doc.get("tema").is_none());
+            assert!(global_doc.get("paleta").is_none());
+            assert!(global_doc.get("densidad").is_none());
+            assert!(global_doc.get("tabs").is_none());
+            // El admin sigue viendo sus preferencias personales superpuestas sobre las globales.
+            let admin_doc: serde_json::Value = serde_json::from_str(&guardado.preferencias_json)?;
+            assert_eq!(admin_doc["auto_check_actualizaciones"], false);
+            assert_eq!(admin_doc["tema"], "obsidiana");
+            assert_eq!(admin_doc["tabs"]["ventas"], "todo");
+            // El cajero conserva intactas sus propias preferencias y ve la global.
+            let cajero_perfil = obtener_perfil_para_actor(conn, &cajero)?;
+            let cajero_doc: serde_json::Value =
+                serde_json::from_str(&cajero_perfil.preferencias_json)?;
+            assert_eq!(cajero_doc["auto_check_actualizaciones"], false);
+            assert_eq!(cajero_doc["paleta"], "argenpos");
+            assert_eq!(cajero_doc["densidad"], "compacta");
             Ok(())
         })
     }

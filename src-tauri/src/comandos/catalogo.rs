@@ -406,9 +406,10 @@ pub fn obtener_ultimo_costo_producto(
     })
 }
 
-/// Guarda y optimiza una imagen de producto a WebP (`thumb` 160px y `full` 800px, sin EXIF).
+/// Guarda y optimiza una imagen de producto a WebP (`thumb` 160px y `full` 800px, sin EXIF)
+/// fuera de `Mutex<Connection>` y del hilo principal.
 #[tauri::command]
-pub fn guardar_imagen_producto(
+pub async fn guardar_imagen_producto(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     producto_id: i64,
@@ -416,10 +417,11 @@ pub fn guardar_imagen_producto(
     alt: Option<String>,
 ) -> Result<ImagenGuardada, ErrorMostrador> {
     let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| {
-        imagenes::guardar_imagen_producto(
-            conn,
+    tauri::async_runtime::spawn_blocking(move || {
+        imagenes::guardar_imagen_producto_sin_lock(
+            &bd_clon,
             &actor,
             &dir,
             producto_id,
@@ -427,11 +429,14 @@ pub fn guardar_imagen_producto(
             alt.as_deref(),
         )
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error guardando imagen de producto: {e}")))?
 }
 
-/// Guarda y optimiza una imagen de variante a WebP (`thumb` 160px y `full` 800px, sin EXIF).
+/// Guarda y optimiza una imagen de variante a WebP (`thumb` 160px y `full` 800px, sin EXIF)
+/// fuera de `Mutex<Connection>` y del hilo principal.
 #[tauri::command]
-pub fn guardar_imagen_variante(
+pub async fn guardar_imagen_variante(
     bd: State<'_, BaseDatos>,
     token: Option<String>,
     variante_id: i64,
@@ -439,10 +444,11 @@ pub fn guardar_imagen_variante(
     alt: Option<String>,
 ) -> Result<ImagenGuardada, ErrorMostrador> {
     let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.edit"))?;
+    let bd_clon = bd.inner().clone();
     let dir = bd.dir_datos().to_path_buf();
-    bd.con_conexion(|conn| {
-        imagenes::guardar_imagen_variante(
-            conn,
+    tauri::async_runtime::spawn_blocking(move || {
+        imagenes::guardar_imagen_variante_sin_lock(
+            &bd_clon,
             &actor,
             &dir,
             variante_id,
@@ -450,6 +456,8 @@ pub fn guardar_imagen_variante(
             alt.as_deref(),
         )
     })
+    .await
+    .map_err(|e| ErrorMostrador::Io(format!("Error guardando imagen de variante: {e}")))?
 }
 
 /// Quita la referencia de imagen de un producto.

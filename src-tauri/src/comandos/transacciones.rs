@@ -130,8 +130,9 @@ pub fn retomar_carrito(
 
 /// Confirma una venta en una única transacción ACID (requiere `pos.sell`).
 /// Si `impresion_automatica` está activa y falla la impresora, NO revierte la venta e informa en `advertencia_impresion`.
+/// La impresión TCP/Spooler se ejecuta en `spawn_blocking` fuera de `Mutex<Connection>` y del hilo IPC.
 #[tauri::command]
-pub fn confirmar_venta(
+pub async fn confirmar_venta(
     token: Option<String>,
     entrada: EntradaConfirmarVenta,
     bd: State<'_, BaseDatos>,
@@ -157,16 +158,28 @@ pub fn confirmar_venta(
         Ok((det, !clave_existente && perf.impresion_automatica, cfg))
     })?;
     if auto_print && cfg_imp.tipo_conexion != "navegador" {
-        let res_imp = bd
+        let venta_id = detalle.id;
+        let bytes_res = bd
             .con_conexion(|conn| {
-                crate::impresion::comprobante::obtener_comprobante_venta(conn, detalle.id)
+                crate::impresion::comprobante::obtener_comprobante_venta(conn, venta_id)
             })
-            .and_then(|cmp| {
+            .map(|cmp| {
                 let datos =
                     crate::impresion::comprobante::datos_ticket_desde_comprobante(&cmp, false);
-                let bytes = crate::impresion::escpos::generar_bytes_ticket(&datos, &cfg_imp);
-                crate::impresion::escpos::enviar_por_config(&cfg_imp, &bytes)
+                crate::impresion::escpos::generar_bytes_ticket(&datos, &cfg_imp)
             });
+        let res_imp = match bytes_res {
+            Ok(bytes) => {
+                let cfg_envio = cfg_imp.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::impresion::escpos::enviar_por_config(&cfg_envio, &bytes)
+                })
+                .await
+                .map_err(|e| ErrorMostrador::Io(format!("Error en tarea de impresión: {e}")))
+                .and_then(|r| r)
+            }
+            Err(err) => Err(err),
+        };
         if let Err(err) = res_imp {
             detalle.advertencia_impresion = Some(format!(
                 "La venta quedó registrada, pero no se pudo imprimir automáticamente: {err}"

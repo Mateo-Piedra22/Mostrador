@@ -13,6 +13,10 @@ use crate::reportes::pnl;
 use crate::seguridad::{self, ContextoSesion};
 
 const BOM_UTF8: &str = "\u{FEFF}";
+/// Límite máximo de líneas de datos por importación CSV (anti-DoS memoria/CPU).
+pub const MAX_LINEAS_CSV: usize = 10_000;
+/// Límite máximo en bytes por documento CSV importado (10 MiB).
+pub const MAX_BYTES_CSV: usize = 10 * 1024 * 1024;
 
 /// Error detectado en una fila individual del CSV importado.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +236,7 @@ struct FilaParseada {
     codigo_barras: String,
     precio_centavos: i64,
     costo_centavos: i64,
+    tiene_costo: bool,
     stock_milli: i64,
     iva_bps: i64,
 }
@@ -277,6 +282,11 @@ fn obtener_campo<'a>(cols: &'a [String], mapa: &HashMap<String, usize>, clave: &
 fn parsear_documento(
     contenido_csv: &str,
 ) -> Result<(char, Vec<FilaParseada>, Vec<ErrorFilaCsv>), ErrorMostrador> {
+    if contenido_csv.len() > MAX_BYTES_CSV {
+        return Err(ErrorMostrador::Validacion(
+            "El archivo CSV supera el tamaño máximo permitido (10 MB).".to_string(),
+        ));
+    }
     let sin_bom = contenido_csv
         .strip_prefix(BOM_UTF8)
         .unwrap_or(contenido_csv);
@@ -297,11 +307,18 @@ fn parsear_documento(
 
     let mut filas = Vec::new();
     let mut errores = Vec::new();
+    let mut filas_datos = 0_usize;
 
     for (idx, linea_raw) in lineas {
         let num_linea = idx + 1;
         if linea_raw.trim().is_empty() {
             continue;
+        }
+        filas_datos += 1;
+        if filas_datos > MAX_LINEAS_CSV {
+            return Err(ErrorMostrador::Validacion(format!(
+                "El archivo CSV supera el máximo permitido de {MAX_LINEAS_CSV} líneas."
+            )));
         }
         let cols = parsear_linea_csv(linea_raw, delim);
         let nombre = obtener_campo(&cols, &mapa, "nombre");
@@ -360,6 +377,7 @@ fn parsear_documento(
         };
 
         let costo_raw = obtener_campo(&cols, &mapa, "costo");
+        let tiene_costo = !costo_raw.is_empty();
         let Some(costo_centavos) = parsear_centavos_csv(costo_raw).filter(|c| *c >= 0) else {
             errores.push(ErrorFilaCsv {
                 linea: num_linea,
@@ -402,6 +420,7 @@ fn parsear_documento(
             codigo_barras: cb_raw.to_string(),
             precio_centavos,
             costo_centavos,
+            tiene_costo,
             stock_milli,
             iva_bps,
         });
@@ -472,6 +491,13 @@ pub fn importar_productos_csv(
     actualizar_existentes: bool,
 ) -> Result<ResumenImportacionCsv, ErrorMostrador> {
     let (_delim, filas, errores) = parsear_documento(contenido_csv)?;
+    let puede_ver_costo = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
+    if !puede_ver_costo && filas.iter().any(|f| f.tiene_costo) {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "No tenés permiso para importar o modificar costos desde CSV (requiere catalog.see_cost)."
+                .to_string(),
+        ));
+    }
     let ahora = ahora_local_iso();
     let tx = conn.transaction()?;
 
@@ -535,6 +561,16 @@ pub fn importar_productos_csv(
                 omitidos += 1;
                 continue;
             }
+            let (sku_db, costo_ant, precio_ant): (String, i64, i64) = tx.query_row(
+                "SELECT sku, costo_centavos, precio_centavos FROM productos WHERE id = ?1",
+                [pid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let costo_final = if puede_ver_costo && f.tiene_costo {
+                f.costo_centavos
+            } else {
+                costo_ant
+            };
             tx.execute(
                 "UPDATE productos
                  SET nombre = ?1, marca = ?2, categoria_id = COALESCE(?3, categoria_id),
@@ -546,12 +582,48 @@ pub fn importar_productos_csv(
                     f.marca,
                     cat_id,
                     iva_id_final,
-                    f.costo_centavos,
+                    costo_final,
                     f.precio_centavos,
                     ahora,
                     pid,
                 ],
             )?;
+            if precio_ant != f.precio_centavos {
+                tx.execute(
+                    "INSERT INTO historial_precios
+                        (fecha, producto_id, sku, producto_nombre, campo, valor_anterior_centavos,
+                         valor_nuevo_centavos, origen, motivo, usuario_id, usuario_nombre)
+                     VALUES (?1, ?2, ?3, ?4, 'precio', ?5, ?6, 'csv', 'Importación CSV', ?7, ?8)",
+                    params![
+                        ahora,
+                        pid,
+                        sku_db,
+                        f.nombre,
+                        precio_ant,
+                        f.precio_centavos,
+                        actor.usuario_id,
+                        actor.usuario_nombre,
+                    ],
+                )?;
+            }
+            if puede_ver_costo && f.tiene_costo && costo_ant != costo_final {
+                tx.execute(
+                    "INSERT INTO historial_precios
+                        (fecha, producto_id, sku, producto_nombre, campo, valor_anterior_centavos,
+                         valor_nuevo_centavos, origen, motivo, usuario_id, usuario_nombre)
+                     VALUES (?1, ?2, ?3, ?4, 'costo', ?5, ?6, 'csv', 'Importación CSV', ?7, ?8)",
+                    params![
+                        ahora,
+                        pid,
+                        sku_db,
+                        f.nombre,
+                        costo_ant,
+                        costo_final,
+                        actor.usuario_id,
+                        actor.usuario_nombre,
+                    ],
+                )?;
+            }
             if !f.codigo_barras.is_empty() {
                 let ya_cb: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM producto_codigos_barras WHERE producto_id = ?1 AND codigo = ?2",
@@ -591,6 +663,7 @@ pub fn importar_productos_csv(
                     |r| r.get(0),
                 )
                 .optional()?;
+            let costo_inicial = if puede_ver_costo { f.costo_centavos } else { 0 };
             tx.execute(
                 "INSERT INTO productos
                     (sku, nombre, variante, marca, ubicacion, categoria_id, proveedor_id, unidad_id,
@@ -604,7 +677,7 @@ pub fn importar_productos_csv(
                     cat_id,
                     unidad_id,
                     iva_id_final,
-                    f.costo_centavos,
+                    costo_inicial,
                     f.precio_centavos,
                     f.stock_milli,
                     ahora,
@@ -897,5 +970,67 @@ mod tests {
         );
         assert_eq!(escapar_celda_csv("@SUM(A1)"), "'@SUM(A1)");
         assert_eq!(escapar_celda_csv("-"), "'-");
+    }
+
+    #[test]
+    fn importar_csv_exige_see_cost_registra_historial_y_limita_lineas() -> Result<(), ErrorMostrador>
+    {
+        let bd = crate::db::BaseDatos::en_memoria()?;
+        bd.con_conexion(|conn| {
+            let admin = seguridad::resolver_sesion(conn, None)?;
+            // 1. Crear producto base con costo 1000 y precio 2000.
+            let csv_alta = "sku;nombre;precio;costo;stock\nCSV-H1;Yerba Test;20,00;10,00;5\n";
+            let r1 = importar_productos_csv(conn, &admin, csv_alta, true)?;
+            assert_eq!(r1.creados, 1);
+
+            // 2. Usuario con seguridad activa SIN catalog.see_cost no puede importar costos.
+            let sin_costo = ContextoSesion {
+                usuario_id: admin.usuario_id,
+                usuario_nombre: "Editor Sin Costo".to_string(),
+                rol_codigo: "encargado".to_string(),
+                rol_nombre: "Encargado".to_string(),
+                permisos: vec!["catalog.edit".to_string()],
+                seguridad_activa: true,
+            };
+            assert!(matches!(
+                importar_productos_csv(
+                    conn,
+                    &sin_costo,
+                    "sku;nombre;precio;costo\nCSV-H1;Yerba Test;25,00;15,00\n",
+                    true
+                ),
+                Err(ErrorMostrador::PermisoDenegado(_))
+            ));
+
+            // 3. Sin columna costo (o vacía) actualiza solo precio, preserva costo y deja historial.
+            let r2 = importar_productos_csv(
+                conn,
+                &sin_costo,
+                "sku;nombre;precio\nCSV-H1;Yerba Test;25,00\n",
+                true,
+            )?;
+            assert_eq!(r2.actualizados, 1);
+            let (costo_bd, precio_bd): (i64, i64) = conn.query_row(
+                "SELECT costo_centavos, precio_centavos FROM productos WHERE sku = 'CSV-H1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(costo_bd, 1_000);
+            assert_eq!(precio_bd, 2_500);
+            let hist_precio: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM historial_precios WHERE sku = 'CSV-H1' AND campo = 'precio' AND origen = 'csv'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(hist_precio, 1);
+
+            // 4. Exceder MAX_LINEAS_CSV se rechaza antes de mutar la base.
+            let mut csv_grande = String::from("nombre;precio\n");
+            for i in 0..=MAX_LINEAS_CSV {
+                csv_grande.push_str(&format!("Prod {i};10,00\n"));
+            }
+            assert!(importar_productos_csv(conn, &admin, &csv_grande, false).is_err());
+            Ok(())
+        })
     }
 }

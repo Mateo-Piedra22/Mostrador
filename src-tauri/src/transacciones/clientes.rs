@@ -224,9 +224,9 @@ pub fn obtener_cliente(conn: &Connection, id: i64) -> Result<ClienteResumen, Err
     .ok_or_else(|| ErrorMostrador::NoEncontrado(format!("Cliente #{id}")))
 }
 
-/// Crea o actualiza un cliente validando CUIT (Módulo 11 si tiene 11 dígitos), teléfono y email.
+/// Crea o actualiza un cliente de forma atómica validando CUIT (Módulo 11 si tiene 11 dígitos), teléfono y email.
 pub fn guardar_cliente(
-    conn: &Connection,
+    conn: &mut Connection,
     actor: &ContextoSesion,
     entrada: &EntradaCliente,
 ) -> Result<ClienteResumen, ErrorMostrador> {
@@ -252,8 +252,9 @@ pub fn guardar_cliente(
         ));
     }
 
+    let tx = conn.transaction()?;
     let cid = if let Some(id) = entrada.id {
-        let previo = obtener_cliente(conn, id)?;
+        let previo = obtener_cliente(&tx, id)?;
         if previo.limite_centavos != entrada.limite_centavos
             && actor.seguridad_activa
             && !actor.tiene_permiso("customers.credit_limit")
@@ -262,7 +263,7 @@ pub fn guardar_cliente(
                 "No tenés permiso para modificar límites de crédito.".to_string(),
             ));
         }
-        conn.execute(
+        tx.execute(
             "UPDATE clientes SET nombre = ?1, documento = ?2, condicion_iva = ?3, telefono = ?4,
                     email = ?5, direccion = ?6, nota = ?7, limite_centavos = ?8
              WHERE id = ?9",
@@ -279,7 +280,7 @@ pub fn guardar_cliente(
             ],
         )?;
         seguridad::registrar_auditoria(
-            conn,
+            &tx,
             Some(actor),
             "cliente_editar",
             "cliente",
@@ -296,7 +297,7 @@ pub fn guardar_cliente(
                 "No tenés permiso para asignar límites de crédito.".to_string(),
             ));
         }
-        conn.execute(
+        tx.execute(
             "INSERT INTO clientes
                 (nombre, documento, condicion_iva, telefono, email, direccion, nota, saldo_centavos, limite_centavos, activo)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 1)",
@@ -311,9 +312,9 @@ pub fn guardar_cliente(
                 entrada.limite_centavos
             ],
         )?;
-        let nuevo_id = conn.last_insert_rowid();
+        let nuevo_id = tx.last_insert_rowid();
         seguridad::registrar_auditoria(
-            conn,
+            &tx,
             Some(actor),
             "cliente_crear",
             "cliente",
@@ -323,7 +324,9 @@ pub fn guardar_cliente(
         nuevo_id
     };
 
-    obtener_cliente(conn, cid)
+    let guardado = obtener_cliente(&tx, cid)?;
+    tx.commit()?;
+    Ok(guardado)
 }
 
 /// Devuelve el libro de movimientos del cliente con saldo corrido conciliado.
@@ -622,22 +625,51 @@ pub fn anonimizar_cliente(
         ));
     }
     let alias = format!("Cliente anonimizado #{cliente_id}");
-    // Si tiene saldo 0 se da de baja lógica; si mantiene saldo contable queda oculto de nuevas altas/filtros vía anonimizado.
+    // Preservar respaldo legal ARCA: si el cliente tiene comprobantes con CAE emitido,
+    // conservar nombre, documento, condición IVA y domicilio fiscal en `clientes` y en esas ventas.
+    let tiene_facturas_cae: i64 = tx.query_row(
+        "SELECT COUNT(*)
+         FROM ventas v
+         JOIN cola_arca ca ON ca.venta_id = v.id
+         WHERE v.cliente_id = ?1 AND ca.estado = 'emitido' AND TRIM(ca.cae) <> ''",
+        [cliente_id],
+        |r| r.get(0),
+    )?;
+    // Si tiene saldo 0 se da de baja lógica; si mantiene saldo contable queda oculto vía anonimizado.
     let nuevo_activo = if cli.saldo_centavos == 0 {
         0_i64
     } else {
         1_i64
     };
+    if tiene_facturas_cae > 0 {
+        tx.execute(
+            "UPDATE clientes
+             SET telefono = '', email = '',
+                 nota = 'Contacto suprimido (Ley 25.326; datos fiscales retenidos por CAE)',
+                 limite_centavos = 0, activo = ?1, anonimizado = 1
+             WHERE id = ?2",
+            params![nuevo_activo, cliente_id],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE clientes
+             SET nombre = ?1, documento = '', condicion_iva = 'consumidor_final',
+                 telefono = '', email = '', direccion = '', nota = 'Datos suprimidos (Ley 25.326)',
+                 limite_centavos = 0, activo = ?2, anonimizado = 1
+             WHERE id = ?3",
+            params![alias, nuevo_activo, cliente_id],
+        )?;
+    }
     tx.execute(
-        "UPDATE clientes
-         SET nombre = ?1, documento = '', condicion_iva = 'consumidor_final',
-             telefono = '', email = '', direccion = '', nota = 'Datos suprimidos (Ley 25.326)',
-             limite_centavos = 0, activo = ?2, anonimizado = 1
-         WHERE id = ?3",
-        params![alias, nuevo_activo, cliente_id],
-    )?;
-    tx.execute(
-        "UPDATE ventas SET cliente_nombre = ?1 WHERE cliente_id = ?2",
+        "UPDATE ventas
+         SET cliente_nombre = ?1
+         WHERE cliente_id = ?2
+           AND NOT EXISTS (
+               SELECT 1 FROM cola_arca ca
+               WHERE ca.venta_id = ventas.id
+                 AND ca.estado = 'emitido'
+                 AND TRIM(ca.cae) <> ''
+           )",
         params![alias, cliente_id],
     )?;
     tx.execute(
@@ -650,7 +682,9 @@ pub fn anonimizar_cliente(
         "cliente_anonimizar",
         "cliente",
         Some(cliente_id),
-        &format!("Anonimización Ley 25.326 cliente #{cliente_id}: {motivo_l}"),
+        &format!(
+            "Anonimización Ley 25.326 cliente #{cliente_id} (facturas_cae={tiene_facturas_cae}): {motivo_l}"
+        ),
     )?;
     tx.commit()?;
     obtener_cliente(conn, cliente_id)

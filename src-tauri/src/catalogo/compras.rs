@@ -260,6 +260,15 @@ pub fn registrar_compra(
             "La compra debe tener al menos un ítem.".to_string(),
         ));
     }
+    if entrada.actualizar_precio_venta
+        && actor.seguridad_activa
+        && !actor.tiene_permiso("catalog.edit")
+    {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "No tenés permiso para modificar precios de venta desde compras (requiere catalog.edit)."
+                .to_string(),
+        ));
+    }
 
     let ahora = ahora_local_iso();
     let tx = conn.transaction()?;

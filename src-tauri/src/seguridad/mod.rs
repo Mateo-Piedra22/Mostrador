@@ -220,14 +220,30 @@ fn guardar_config_str(conn: &Connection, clave: &str, valor: &str) -> Result<(),
 
 /// Lee las políticas de seguridad persistidas en `configuracion`.
 ///
-/// Falla cerrado: ante cualquier error de SQLite o un valor corrupto en `seguridad_activa`,
+/// Falla cerrado: ante cualquier error de SQLite, un valor corrupto en `seguridad_activa`,
+/// o ausencia de la fila `seguridad_activa` habiendo administradores activos con PIN,
 /// devuelve `Err` en lugar de degradar silenciosamente a acceso sin PIN.
 pub fn obtener_config_seguridad(conn: &Connection) -> Result<ConfigSeguridad, ErrorMostrador> {
-    let activa_raw = leer_config_str(conn, "seguridad_activa", "0")?;
-    let activa = match activa_raw.trim() {
-        "0" => false,
-        "1" => true,
-        _ => {
+    let activa_opt: Option<String> = conn
+        .query_row(
+            "SELECT valor FROM configuracion WHERE clave = 'seguridad_activa'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let activa = match activa_opt.as_deref().map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        None => {
+            if contar_admins_activos_con_pin(conn)? > 0 {
+                return Err(ErrorMostrador::BaseDatos(
+                    "Falta la clave 'seguridad_activa' mientras existen administradores con PIN. Por seguridad el acceso quedó cerrado."
+                        .to_string(),
+                ));
+            }
+            false
+        }
+        Some(_) => {
             return Err(ErrorMostrador::BaseDatos(
                 "La configuración de seguridad está dañada. Revisá la base de datos antes de ingresar."
                     .to_string(),
@@ -473,18 +489,28 @@ pub fn resolver_sesion(
     }
 
     let ahora_dt = ahora_ar_dt();
-    if let Some(exp_dt) = parsear_fecha_hora(&expira_en) {
-        if exp_dt <= ahora_dt {
-            if let Err(err) = conn.execute(
-                "UPDATE sesiones SET revocada = 1 WHERE token_hash = ?1",
-                [&token_hash],
-            ) {
-                eprintln!("No se pudo marcar sesión expirada: {err}");
-            }
-            return Err(ErrorMostrador::SesionExpirada(
-                "Tu sesión expiró por inactividad. Volvé a ingresar.".to_string(),
-            ));
+    let Some(exp_dt) = parsear_fecha_hora(&expira_en) else {
+        if let Err(err) = conn.execute(
+            "UPDATE sesiones SET revocada = 1 WHERE token_hash = ?1",
+            [&token_hash],
+        ) {
+            eprintln!("No se pudo revocar sesión con expiración inválida: {err}");
         }
+        return Err(ErrorMostrador::SesionExpirada(
+            "Tu sesión tiene una fecha de vencimiento inválida y fue cerrada por seguridad. Volvé a ingresar."
+                .to_string(),
+        ));
+    };
+    if exp_dt <= ahora_dt {
+        if let Err(err) = conn.execute(
+            "UPDATE sesiones SET revocada = 1 WHERE token_hash = ?1",
+            [&token_hash],
+        ) {
+            eprintln!("No se pudo marcar sesión expirada: {err}");
+        }
+        return Err(ErrorMostrador::SesionExpirada(
+            "Tu sesión expiró por inactividad. Volvé a ingresar.".to_string(),
+        ));
     }
 
     // Ventana deslizante de expiración: solo escribir si pasó más de 1 minuto desde
@@ -816,18 +842,23 @@ pub fn iniciar_sesion_sin_lock(
     })
 }
 
-/// Revoca explícitamente una sesión y registra el cierre en auditoría.
-pub fn cerrar_sesion(conn: &Connection, token: &str) -> Result<(), ErrorMostrador> {
+/// Revoca explícitamente una sesión activa y devuelve `true` únicamente si existía una
+/// sesión válida no revocada (evita que tokens inválidos disparen efectos colaterales como
+/// detener el servidor de escáner móvil).
+pub fn cerrar_sesion_verificando(conn: &Connection, token: &str) -> Result<bool, ErrorMostrador> {
     let limpio = token.trim();
     if limpio.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let actor = resolver_sesion(conn, Some(limpio)).ok();
     let hash = crypto::hashear_token_sesion(limpio);
-    conn.execute(
-        "UPDATE sesiones SET revocada = 1 WHERE token_hash = ?1",
+    let actualizadas = conn.execute(
+        "UPDATE sesiones SET revocada = 1 WHERE token_hash = ?1 AND revocada = 0",
         [hash],
     )?;
+    if actualizadas == 0 {
+        return Ok(false);
+    }
     if let Some(ctx) = actor {
         registrar_auditoria(
             conn,
@@ -838,12 +869,18 @@ pub fn cerrar_sesion(conn: &Connection, token: &str) -> Result<(), ErrorMostrado
             "Cierre de sesión",
         )?;
     }
+    Ok(true)
+}
+
+/// Revoca explícitamente una sesión y registra el cierre en auditoría.
+pub fn cerrar_sesion(conn: &Connection, token: &str) -> Result<(), ErrorMostrador> {
+    let _revocada = cerrar_sesion_verificando(conn, token)?;
     Ok(())
 }
 
-/// Actualiza las políticas de acceso y bloquea activación sin un admin con PIN configurado.
+/// Actualiza las políticas de acceso de forma atómica y bloquea activación sin un admin con PIN.
 pub fn actualizar_config_seguridad(
-    conn: &Connection,
+    conn: &mut Connection,
     actor: &ContextoSesion,
     cfg: &ConfigSeguridad,
 ) -> Result<ConfigSeguridad, ErrorMostrador> {
@@ -862,7 +899,9 @@ pub fn actualizar_config_seguridad(
             "El tiempo de bloqueo debe estar entre 1 y 60 minutos.".to_string(),
         ));
     }
-    if cfg.seguridad_activa && contar_admins_activos_con_pin(conn)? == 0 {
+
+    let tx = conn.transaction()?;
+    if cfg.seguridad_activa && contar_admins_activos_con_pin(&tx)? == 0 {
         return Err(ErrorMostrador::Validacion(
             "Configurá un PIN para al menos un usuario Administrador antes de activar la seguridad."
                 .to_string(),
@@ -870,24 +909,20 @@ pub fn actualizar_config_seguridad(
     }
 
     guardar_config_str(
-        conn,
+        &tx,
         "seguridad_activa",
         if cfg.seguridad_activa { "1" } else { "0" },
     )?;
-    guardar_config_str(conn, "sesion_ttl_min", &cfg.sesion_ttl_min.to_string())?;
+    guardar_config_str(&tx, "sesion_ttl_min", &cfg.sesion_ttl_min.to_string())?;
     guardar_config_str(
-        conn,
+        &tx,
         "max_intentos_login",
         &cfg.max_intentos_login.to_string(),
     )?;
-    guardar_config_str(
-        conn,
-        "bloqueo_login_min",
-        &cfg.bloqueo_login_min.to_string(),
-    )?;
+    guardar_config_str(&tx, "bloqueo_login_min", &cfg.bloqueo_login_min.to_string())?;
 
     registrar_auditoria(
-        conn,
+        &tx,
         Some(actor),
         "config_seguridad",
         "configuracion",
@@ -897,6 +932,7 @@ pub fn actualizar_config_seguridad(
             cfg.seguridad_activa, cfg.sesion_ttl_min, cfg.max_intentos_login, cfg.bloqueo_login_min
         ),
     )?;
+    tx.commit()?;
     Ok(cfg.clone())
 }
 
@@ -1272,14 +1308,48 @@ pub fn listar_usuarios(conn: &Connection) -> Result<Vec<UsuarioResumen>, ErrorMo
     Ok(out)
 }
 
-/// Crea o actualiza un usuario; revoca sus sesiones si cambia PIN, rol o se desactiva.
-pub fn guardar_usuario(
+/// Bloquea escalamiento de privilegios: un actor no-`admin` nunca puede asignar el rol `admin`,
+/// editar cuentas `admin` ni asignar roles con permisos que él mismo no posee.
+fn verificar_no_escalamiento_usuario(
     conn: &Connection,
     actor: &ContextoSesion,
+    rol_destino_id: i64,
+    rol_destino_codigo: &str,
+    rol_previo_codigo: Option<&str>,
+) -> Result<(), ErrorMostrador> {
+    if !actor.seguridad_activa || actor.rol_codigo == "admin" {
+        return Ok(());
+    }
+    if rol_previo_codigo == Some("admin") {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "Solo un Administrador puede modificar una cuenta con rol Administrador.".to_string(),
+        ));
+    }
+    if rol_destino_codigo == "admin" {
+        return Err(ErrorMostrador::PermisoDenegado(
+            "Solo un Administrador puede asignar el rol Administrador.".to_string(),
+        ));
+    }
+    let permisos_rol = cargar_permisos_rol(conn, rol_destino_id)?;
+    for p in permisos_rol {
+        if !actor.tiene_permiso(&p) {
+            return Err(ErrorMostrador::PermisoDenegado(format!(
+                "No podés asignar un rol que incluye el permiso '{p}' porque tu rol no lo posee."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn persistir_usuario_con_hash(
+    conn: &mut Connection,
+    actor: &ContextoSesion,
     entrada: &EntradaUsuario,
+    nombre: &str,
+    pin_nuevo: Option<&str>,
 ) -> Result<UsuarioResumen, ErrorMostrador> {
-    let nombre = validar_texto_obligatorio(&entrada.nombre, "Nombre de usuario", 60)?;
-    let rol_codigo: String = conn
+    let tx = conn.transaction()?;
+    let rol_codigo: String = tx
         .query_row(
             "SELECT codigo FROM roles WHERE id = ?1",
             [entrada.rol_id],
@@ -1288,19 +1358,9 @@ pub fn guardar_usuario(
         .optional()?
         .ok_or_else(|| ErrorMostrador::Validacion("El rol seleccionado no existe.".to_string()))?;
 
-    let pin_nuevo = match entrada
-        .pin
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(p) => Some(crypto::hashear_pin(&validar_pin(p)?)?),
-        None => None,
-    };
-
-    let cfg = obtener_config_seguridad(conn)?;
+    let cfg = obtener_config_seguridad(&tx)?;
     let uid = if let Some(id) = entrada.id {
-        let previo: Option<(String, i64, i64, String)> = conn
+        let previo: Option<(String, i64, i64, String)> = tx
             .query_row(
                 "SELECT r.codigo, u.rol_id, u.activo, u.pin_hash
                  FROM usuarios u JOIN roles r ON r.id = u.rol_id
@@ -1313,35 +1373,43 @@ pub fn guardar_usuario(
             return Err(ErrorMostrador::NoEncontrado(format!("Usuario #{id}")));
         };
 
+        verificar_no_escalamiento_usuario(
+            &tx,
+            actor,
+            entrada.rol_id,
+            &rol_codigo,
+            Some(&rol_previo),
+        )?;
+
         // Evita dejar el sistema sin administrador activo con PIN
         let pierde_admin = rol_previo == "admin"
             && (!entrada.activo || rol_codigo != "admin")
             && !hash_previo.is_empty()
             && activo_previo != 0;
-        if cfg.seguridad_activa && pierde_admin && contar_admins_activos_con_pin(conn)? <= 1 {
+        if cfg.seguridad_activa && pierde_admin && contar_admins_activos_con_pin(&tx)? <= 1 {
             return Err(ErrorMostrador::Validacion(
                 "No podés desactivar ni cambiar el rol del último Administrador con PIN."
                     .to_string(),
             ));
         }
 
-        if let Some(ref hash) = pin_nuevo {
-            conn.execute(
+        if let Some(hash) = pin_nuevo {
+            tx.execute(
                 "UPDATE usuarios SET nombre = ?1, rol_id = ?2, pin_hash = ?3, activo = ?4 WHERE id = ?5",
                 params![nombre, entrada.rol_id, hash, i64::from(entrada.activo), id],
             )?;
         } else {
-            conn.execute(
+            tx.execute(
                 "UPDATE usuarios SET nombre = ?1, rol_id = ?2, activo = ?3 WHERE id = ?4",
                 params![nombre, entrada.rol_id, i64::from(entrada.activo), id],
             )?;
         }
 
         if pin_nuevo.is_some() || !entrada.activo || rol_id_previo != entrada.rol_id {
-            revocar_sesiones_usuario(conn, id)?;
+            revocar_sesiones_usuario(&tx, id)?;
         }
         registrar_auditoria(
-            conn,
+            &tx,
             Some(actor),
             "usuario_editar",
             "usuario",
@@ -1353,8 +1421,9 @@ pub fn guardar_usuario(
         )?;
         id
     } else {
-        let hash = pin_nuevo.unwrap_or_default();
-        conn.execute(
+        verificar_no_escalamiento_usuario(&tx, actor, entrada.rol_id, &rol_codigo, None)?;
+        let hash = pin_nuevo.unwrap_or("");
+        tx.execute(
             "INSERT INTO usuarios (nombre, rol_id, pin_hash, activo, creado_en)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -1365,9 +1434,9 @@ pub fn guardar_usuario(
                 ahora_local_iso()
             ],
         )?;
-        let nuevo_id = conn.last_insert_rowid();
+        let nuevo_id = tx.last_insert_rowid();
         registrar_auditoria(
-            conn,
+            &tx,
             Some(actor),
             "usuario_crear",
             "usuario",
@@ -1377,10 +1446,53 @@ pub fn guardar_usuario(
         nuevo_id
     };
 
-    listar_usuarios(conn)?
+    let resumen = listar_usuarios(&tx)?
         .into_iter()
         .find(|u| u.id == uid)
-        .ok_or_else(|| ErrorMostrador::NoEncontrado("Usuario recién guardado".to_string()))
+        .ok_or_else(|| ErrorMostrador::NoEncontrado("Usuario recién guardado".to_string()))?;
+    tx.commit()?;
+    Ok(resumen)
+}
+
+/// Crea o actualiza un usuario ejecutando el hash Argon2id **fuera** del `Mutex<Connection>`
+/// y confirmando las escrituras + auditoría en una sola transacción SQLite.
+pub fn guardar_usuario_sin_lock(
+    bd: &crate::db::BaseDatos,
+    actor: &ContextoSesion,
+    entrada: &EntradaUsuario,
+) -> Result<UsuarioResumen, ErrorMostrador> {
+    let nombre = validar_texto_obligatorio(&entrada.nombre, "Nombre de usuario", 60)?;
+    let pin_nuevo = match entrada
+        .pin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => Some(crypto::hashear_pin(&validar_pin(p)?)?),
+        None => None,
+    };
+    bd.con_conexion(|conn| {
+        persistir_usuario_con_hash(conn, actor, entrada, &nombre, pin_nuevo.as_deref())
+    })
+}
+
+/// Crea o actualiza un usuario de forma transaccional; revoca sus sesiones si cambia PIN, rol o se desactiva.
+pub fn guardar_usuario(
+    conn: &mut Connection,
+    actor: &ContextoSesion,
+    entrada: &EntradaUsuario,
+) -> Result<UsuarioResumen, ErrorMostrador> {
+    let nombre = validar_texto_obligatorio(&entrada.nombre, "Nombre de usuario", 60)?;
+    let pin_nuevo = match entrada
+        .pin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => Some(crypto::hashear_pin(&validar_pin(p)?)?),
+        None => None,
+    };
+    persistir_usuario_con_hash(conn, actor, entrada, &nombre, pin_nuevo.as_deref())
 }
 
 /// Lista todos los roles con sus permisos y cantidad de usuarios asignados.
@@ -1418,9 +1530,10 @@ pub fn listar_roles(conn: &Connection) -> Result<Vec<RolDetalle>, ErrorMostrador
     Ok(out)
 }
 
-/// Crea o actualiza un rol y su matriz de permisos, protegiendo al rol `admin`.
+/// Crea o actualiza un rol y su matriz de permisos en una transacción atómica,
+/// protegiendo al rol `admin` y evitando escalamiento de privilegios.
 pub fn guardar_rol(
-    conn: &Connection,
+    conn: &mut Connection,
     actor: &ContextoSesion,
     entrada: &EntradaRol,
 ) -> Result<RolDetalle, ErrorMostrador> {
@@ -1443,10 +1556,16 @@ pub fn guardar_rol(
                 "Permiso inválido: '{p}'."
             )));
         }
+        if actor.seguridad_activa && actor.rol_codigo != "admin" && !actor.tiene_permiso(p) {
+            return Err(ErrorMostrador::PermisoDenegado(format!(
+                "No podés otorgar el permiso '{p}' porque tu rol no lo posee."
+            )));
+        }
     }
 
+    let tx = conn.transaction()?;
     let rid = if let Some(id) = entrada.id {
-        let existente: Option<(String, i64)> = conn
+        let existente: Option<(String, i64)> = tx
             .query_row(
                 "SELECT codigo, sistema FROM roles WHERE id = ?1",
                 [id],
@@ -1457,6 +1576,11 @@ pub fn guardar_rol(
             return Err(ErrorMostrador::NoEncontrado(format!("Rol #{id}")));
         };
         if codigo_actual == "admin" {
+            if actor.seguridad_activa && actor.rol_codigo != "admin" {
+                return Err(ErrorMostrador::PermisoDenegado(
+                    "Solo un Administrador puede modificar el rol Administrador.".to_string(),
+                ));
+            }
             for prot in PERMISOS_PROTEGIDOS_ADMIN {
                 if !entrada.permisos.iter().any(|p| p == prot) {
                     return Err(ErrorMostrador::Validacion(format!(
@@ -1468,22 +1592,27 @@ pub fn guardar_rol(
         let codigo_final = if es_sistema != 0 {
             codigo_actual
         } else {
+            if codigo == "admin" {
+                return Err(ErrorMostrador::Validacion(
+                    "El código 'admin' está reservado para el rol del sistema.".to_string(),
+                ));
+            }
             codigo
         };
-        conn.execute(
+        tx.execute(
             "UPDATE roles SET codigo = ?1, nombre = ?2, descripcion = ?3 WHERE id = ?4",
             params![codigo_final, nombre, entrada.descripcion.trim(), id],
         )?;
-        conn.execute("DELETE FROM rol_permisos WHERE rol_id = ?1", [id])?;
+        tx.execute("DELETE FROM rol_permisos WHERE rol_id = ?1", [id])?;
         for p in &entrada.permisos {
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO rol_permisos (rol_id, permiso) VALUES (?1, ?2)",
                 params![id, p],
             )?;
         }
-        revocar_sesiones_rol(conn, id)?;
+        revocar_sesiones_rol(&tx, id)?;
         registrar_auditoria(
-            conn,
+            &tx,
             Some(actor),
             "rol_editar",
             "rol",
@@ -1495,19 +1624,24 @@ pub fn guardar_rol(
         )?;
         id
     } else {
-        conn.execute(
+        if codigo == "admin" {
+            return Err(ErrorMostrador::Validacion(
+                "El código 'admin' está reservado para el rol del sistema.".to_string(),
+            ));
+        }
+        tx.execute(
             "INSERT INTO roles (codigo, nombre, descripcion, sistema) VALUES (?1, ?2, ?3, 0)",
             params![codigo, nombre, entrada.descripcion.trim()],
         )?;
-        let nuevo_id = conn.last_insert_rowid();
+        let nuevo_id = tx.last_insert_rowid();
         for p in &entrada.permisos {
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO rol_permisos (rol_id, permiso) VALUES (?1, ?2)",
                 params![nuevo_id, p],
             )?;
         }
         registrar_auditoria(
-            conn,
+            &tx,
             Some(actor),
             "rol_crear",
             "rol",
@@ -1520,10 +1654,12 @@ pub fn guardar_rol(
         nuevo_id
     };
 
-    listar_roles(conn)?
+    let detalle = listar_roles(&tx)?
         .into_iter()
         .find(|r| r.id == rid)
-        .ok_or_else(|| ErrorMostrador::NoEncontrado("Rol recién guardado".to_string()))
+        .ok_or_else(|| ErrorMostrador::NoEncontrado("Rol recién guardado".to_string()))?;
+    tx.commit()?;
+    Ok(detalle)
 }
 
 /// Elimina un rol personalizado si no tiene usuarios asignados.
@@ -1995,5 +2131,149 @@ mod tests {
         let res = iniciar_sesion_sin_lock(&bd, "Lucia", "4321")?;
         assert_eq!(res.sesion.rol_codigo, "supervisor");
         Ok(())
+    }
+
+    #[test]
+    fn expiracion_corrupta_falla_cerrado_y_cerrar_sesion_verifica_token(
+    ) -> Result<(), ErrorMostrador> {
+        let bd = preparar_bd_con_admin_y_cajero()?;
+        bd.con_conexion(|conn| {
+            let login_c = iniciar_sesion(conn, "Lucia", "4321")?;
+            assert!(!cerrar_sesion_verificando(conn, "token-inexistente")?);
+            assert!(!cerrar_sesion_verificando(conn, "")?);
+            assert!(resolver_sesion(conn, Some(&login_c.token)).is_ok());
+
+            // Corromper expira_en -> resolver_sesion debe fallar cerrado y revocarla.
+            let hash = crypto::hashear_token_sesion(&login_c.token);
+            conn.execute(
+                "UPDATE sesiones SET expira_en = 'fecha-corrupta' WHERE token_hash = ?1",
+                [&hash],
+            )?;
+            assert!(matches!(
+                resolver_sesion(conn, Some(&login_c.token)),
+                Err(ErrorMostrador::SesionExpirada(_))
+            ));
+            let revocada: i64 = conn.query_row(
+                "SELECT revocada FROM sesiones WHERE token_hash = ?1",
+                [&hash],
+                |r| r.get(0),
+            )?;
+            assert_eq!(revocada, 1);
+
+            let login_c2 = iniciar_sesion(conn, "Lucia", "4321")?;
+            assert!(cerrar_sesion_verificando(conn, &login_c2.token)?);
+            assert!(!cerrar_sesion_verificando(conn, &login_c2.token)?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn bloquea_escalamiento_users_y_roles_manage_a_admin() -> Result<(), ErrorMostrador> {
+        let bd = preparar_bd_con_admin_y_cajero()?;
+        bd.con_conexion(|conn| {
+            let login_a = iniciar_sesion(conn, "Mostrador", "123456")?;
+            let rol_gestor = guardar_rol(
+                conn,
+                &login_a.sesion,
+                &EntradaRol {
+                    id: None,
+                    codigo: "gestor_usuarios".to_string(),
+                    nombre: "Gestor Usuarios".to_string(),
+                    descripcion: "Solo gestiona cuentas básicas".to_string(),
+                    permisos: vec![
+                        "users.manage".to_string(),
+                        "roles.manage".to_string(),
+                        "pos.sell".to_string(),
+                    ],
+                },
+            )?;
+            let rol_admin = listar_roles(conn)?
+                .into_iter()
+                .find(|r| r.codigo == "admin")
+                .ok_or_else(|| ErrorMostrador::NoEncontrado("rol admin".to_string()))?;
+            let admin_id: i64 = conn.query_row(
+                "SELECT id FROM usuarios WHERE nombre = 'Mostrador'",
+                [],
+                |r| r.get(0),
+            )?;
+
+            guardar_usuario(
+                conn,
+                &login_a.sesion,
+                &EntradaUsuario {
+                    id: None,
+                    nombre: "Gestor".to_string(),
+                    rol_id: rol_gestor.id,
+                    pin: Some("6543".to_string()),
+                    activo: true,
+                },
+            )?;
+            let login_g = iniciar_sesion(conn, "Gestor", "6543")?;
+
+            // No puede crear usuario admin.
+            assert!(matches!(
+                guardar_usuario(
+                    conn,
+                    &login_g.sesion,
+                    &EntradaUsuario {
+                        id: None,
+                        nombre: "Escalado".to_string(),
+                        rol_id: rol_admin.id,
+                        pin: Some("1111".to_string()),
+                        activo: true,
+                    },
+                ),
+                Err(ErrorMostrador::PermisoDenegado(_))
+            ));
+            // No puede modificar al usuario admin existente.
+            assert!(matches!(
+                guardar_usuario(
+                    conn,
+                    &login_g.sesion,
+                    &EntradaUsuario {
+                        id: Some(admin_id),
+                        nombre: "Mostrador".to_string(),
+                        rol_id: rol_admin.id,
+                        pin: Some("9999".to_string()),
+                        activo: true,
+                    },
+                ),
+                Err(ErrorMostrador::PermisoDenegado(_))
+            ));
+            // No puede modificar el rol admin ni crear un rol con permisos que no posee.
+            assert!(matches!(
+                guardar_rol(
+                    conn,
+                    &login_g.sesion,
+                    &EntradaRol {
+                        id: Some(rol_admin.id),
+                        codigo: "admin".to_string(),
+                        nombre: "Administrador".to_string(),
+                        descripcion: "hack".to_string(),
+                        permisos: vec![
+                            "config.manage".to_string(),
+                            "users.manage".to_string(),
+                            "roles.manage".to_string(),
+                        ],
+                    },
+                ),
+                Err(ErrorMostrador::PermisoDenegado(_))
+            ));
+            assert!(matches!(
+                guardar_rol(
+                    conn,
+                    &login_g.sesion,
+                    &EntradaRol {
+                        id: None,
+                        codigo: "falso_admin".to_string(),
+                        nombre: "Falso Admin".to_string(),
+                        descripcion: "desc".to_string(),
+                        permisos: vec!["config.manage".to_string()],
+                    },
+                ),
+                Err(ErrorMostrador::PermisoDenegado(_))
+            ));
+            Ok(())
+        })
     }
 }

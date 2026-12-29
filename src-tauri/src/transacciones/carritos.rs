@@ -192,13 +192,14 @@ pub fn aparcar_carrito(
     obtener_carrito_y_esperas(conn, clave_sesion)
 }
 
-/// Retoma un ticket en espera; si el carrito activo tenía ítems, lo aparca automáticamente.
+/// Retoma un ticket en espera de forma atómica; si el carrito activo tenía ítems, lo aparca automáticamente.
 pub fn retomar_carrito(
-    conn: &Connection,
+    conn: &mut Connection,
     clave_sesion: &str,
     espera_id: i64,
 ) -> Result<CarritoYEsperas, ErrorMostrador> {
-    let raw_opt: Option<String> = conn
+    let tx = conn.transaction()?;
+    let raw_opt: Option<String> = tx
         .query_row(
             "SELECT estado_json FROM carritos_activos
              WHERE id = ?1 AND clave_sesion = ?2 AND es_espera = 1",
@@ -211,14 +212,16 @@ pub fn retomar_carrito(
             "Ticket en espera #{espera_id}"
         )));
     };
-    let actual = obtener_carrito_y_esperas(conn, clave_sesion)?.activo;
-    if !actual.lineas.is_empty() {
-        let _guardado = aparcar_carrito(conn, clave_sesion, "Auto-espera", &actual)?;
-    }
     let retomado: EstadoCarrito = serde_json::from_str(&raw)?;
-    conn.execute("DELETE FROM carritos_activos WHERE id = ?1", [espera_id])?;
-    guardar_carrito_activo(conn, clave_sesion, &retomado)?;
-    obtener_carrito_y_esperas(conn, clave_sesion)
+    let actual = obtener_carrito_y_esperas(&tx, clave_sesion)?.activo;
+    if !actual.lineas.is_empty() {
+        let _guardado = aparcar_carrito(&tx, clave_sesion, "Auto-espera", &actual)?;
+    }
+    tx.execute("DELETE FROM carritos_activos WHERE id = ?1", [espera_id])?;
+    guardar_carrito_activo(&tx, clave_sesion, &retomado)?;
+    let resultado = obtener_carrito_y_esperas(&tx, clave_sesion)?;
+    tx.commit()?;
+    Ok(resultado)
 }
 
 /// Descarta un ticket en espera.
