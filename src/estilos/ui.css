@@ -1075,7 +1075,7 @@ dialog.modal-paleta::backdrop {
   outline-offset: -2px;
 }
 
-/* POS ergonómico 100dvh — Total y Cobrar (F12) SIEMPRE sobre el fold */
+/* POS ergonómico 100dvh — 2 columnas reales desde 960px, carrito >= 220px en 720px y F12 siempre visible */
 .pos-shell {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(350px, 430px);
@@ -1100,8 +1100,22 @@ dialog.modal-paleta::backdrop {
   min-height: 0;
   min-width: 0;
   border-right: 1px solid var(--line);
-  padding: 12px 14px;
-  gap: 10px;
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.pos-search-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.pos-search-input {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .pos-productos-scroll {
@@ -1109,11 +1123,19 @@ dialog.modal-paleta::backdrop {
   min-height: 0;
   overflow-y: auto;
   padding: 1px 2px 2px 1px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pos-tope-catalogo-aviso {
+  font-size: 0.8rem;
+  padding: 7px 10px;
 }
 
 .pos-productos-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
   gap: 8px;
 }
 
@@ -1211,11 +1233,62 @@ dialog.modal-paleta::backdrop {
   border-color: var(--err);
 }
 
+.pos-esperas-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.pos-esperas-badge {
+  flex-shrink: 0;
+}
+
+.pos-esperas-lista {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  min-width: 0;
+  padding-bottom: 2px;
+}
+
+.pos-espera-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.pos-espera-retomar {
+  border: 0;
+  border-radius: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.pos-espera-borrar {
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  min-height: 28px;
+  min-width: 28px;
+  color: var(--err-text);
+}
+
 .pos-linea-cant {
-  width: 58px;
+  width: 52px;
   min-height: 28px !important;
   height: 28px;
-  padding: 2px 6px !important;
+  padding: 2px 5px !important;
   text-align: right;
   font-size: 0.8rem;
 }
@@ -1230,15 +1303,23 @@ dialog.modal-paleta::backdrop {
   gap: 4px;
 }
 
+.pos-etiqueta-xs {
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
 .pos-nota-dot {
   display: inline-block;
   width: 6px;
   height: 6px;
   border-radius: var(--radius-full);
   background: var(--accent);
+  position: absolute;
+  top: 4px;
+  right: 4px;
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 960px) {
   .pos-izq .filtros-agrupados {
     position: relative;
   }
@@ -1258,26 +1339,81 @@ dialog.modal-paleta::backdrop {
   min-height: 0;
   min-width: 0;
   background: var(--surface);
+  overflow: hidden;
 }
 
 .pos-ticket-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.pos-ticket-titulo-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.pos-ticket-titulo {
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.pos-turno-badge {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.pos-btn-abrir-caja {
+  min-height: 24px;
+  padding: 0 7px;
+  font-size: 0.7rem;
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  white-space: nowrap;
+}
+
+.pos-ticket-acciones {
+  display: flex;
+  align-items: center;
+  gap: 2px;
   flex-shrink: 0;
 }
 
+.pos-ticket-acciones .btn-icon {
+  position: relative;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+}
+
+.pos-btn-vaciar:not(:disabled) {
+  color: var(--err-text);
+}
+
 .pos-ticket-scroll {
-  flex: 1;
-  min-height: 76px;
+  flex: 1 1 0;
+  min-height: 220px;
   overflow-y: auto;
   padding: 6px 10px;
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+@media (max-height: 660px) {
+  .pos-ticket-scroll {
+    min-height: 150px;
+  }
 }
 
 .pos-linea-row {
@@ -1290,10 +1426,91 @@ dialog.modal-paleta::backdrop {
   background: var(--surface-sub);
 }
 
+.pos-linea-info {
+  min-width: 0;
+}
+
+.pos-linea-nombre {
+  font-weight: 600;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.pos-linea-variante {
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.pos-linea-meta {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.pos-linea-stock-err {
+  color: var(--err-text);
+  font-weight: 600;
+}
+
+.pos-linea-nota-resumen {
+  margin-top: 2px;
+  font-size: 0.71rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pos-linea-ajuste-btn {
+  margin-top: 4px;
+  min-height: 24px;
+  font-size: 0.72rem;
+}
+
+.pos-linea-der {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.pos-linea-subtotal {
+  font-size: 0.88rem;
+}
+
 .pos-linea-controles {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+}
+
+.pos-linea-detalle-activo {
+  color: var(--accent-text);
+}
+
+.pos-linea-extras {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.pos-linea-extra-campo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pos-linea-extra-campo label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.pos-linea-extra-full {
+  grid-column: 1 / -1;
 }
 
 .pos-ticket-footer {
@@ -1304,6 +1521,154 @@ dialog.modal-paleta::backdrop {
   flex-direction: column;
   gap: 5px;
   flex-shrink: 0;
+  min-height: 0;
+}
+
+.pos-footer-opciones {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 0;
+  max-height: min(36dvh, 260px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pos-fila-nowrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.pos-flex-1-min0 {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.pos-desc-wrap {
+  width: 112px;
+  flex-shrink: 0;
+}
+
+.pos-ctrl-compacto {
+  min-height: 32px !important;
+  height: 32px;
+  padding: 4px 8px !important;
+  font-size: 0.82rem;
+}
+
+.pos-desc-input {
+  text-align: right;
+}
+
+.pos-tramos-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pos-tramo-bloque {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pos-tramo-fila {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.pos-tramo-select {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.pos-tramo-cuotas {
+  width: 82px;
+  flex-shrink: 0;
+}
+
+.pos-tramo-monto {
+  width: 102px;
+  flex-shrink: 0;
+}
+
+.pos-tramo-subfila {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pos-tramo-ref {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.pos-tramo-ajuste {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.pos-tramos-acciones {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pos-resumen-estado {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.76rem;
+}
+
+.pos-resumen-estado.ok {
+  color: var(--ok-text);
+}
+
+.pos-resumen-estado.err {
+  color: var(--err-text);
+}
+
+.pos-efectivo-fila .btn {
+  flex-shrink: 0;
+}
+
+.pos-vuelto-fila {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
+.pos-vuelto-fila.ok {
+  color: var(--ok-text);
+}
+
+.pos-vuelto-fila.err {
+  color: var(--err-text);
+}
+
+.pos-turno-alerta,
+.pos-alerta-compacta {
+  font-size: 0.76rem;
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .pos-total-bar {
@@ -1311,44 +1676,54 @@ dialog.modal-paleta::backdrop {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 0;
+  padding: 2px 0;
+}
+
+.pos-total-etiqueta {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.pos-total-detalle {
+  font-size: 0.7rem;
+  color: var(--ink-muted);
 }
 
 .pos-total-monto {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 1.65rem;
+  font-size: 1.58rem;
   font-weight: 800;
   line-height: 1.1;
+  white-space: nowrap;
 }
 
 .pos-shortcuts {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  flex-wrap: nowrap;
-  overflow: hidden;
-  padding: 4px 8px;
-  font-size: 0.66rem;
+  justify-content: center;
+  gap: 3px 7px;
+  flex-wrap: wrap;
+  overflow: visible;
+  padding: 4px 6px;
+  font-size: 0.64rem;
+  line-height: 1.25;
   color: var(--ink-muted);
   border-top: 1px solid var(--line);
   background: var(--surface-sub);
   flex-shrink: 0;
-  white-space: nowrap;
 }
 
-@media (max-width: 1120px) {
-  .pos-shortcuts .pos-shortcut-sec {
-    display: none;
-  }
+.pos-shortcuts > span {
+  white-space: nowrap;
 }
 
 kbd {
   display: inline-block;
-  padding: 1px 5px;
+  padding: 1px 4px;
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -1357,17 +1732,28 @@ kbd {
 
 .pos-cobrar-btn {
   width: 100%;
-  min-height: 44px;
-  font-size: 1rem;
+  min-height: 42px;
+  font-size: 0.96rem;
 }
 
-@media (max-width: 1279px) {
+.pos-mobile-bar-etiqueta {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.pos-mobile-bar-monto {
+  font-size: 1.12rem;
+  font-weight: 800;
+}
+
+@media (min-width: 960px) and (max-width: 1279px) {
   .pos-shell {
     grid-template-columns: minmax(0, 1fr) minmax(320px, 360px);
   }
 }
 
-@media (max-width: 1023px) {
+@media (max-width: 959px) {
   .pos-shell {
     display: flex;
     flex-direction: column;
@@ -1400,6 +1786,14 @@ kbd {
   }
   .pos-der {
     flex: 1;
+    overflow: visible;
+  }
+  .pos-ticket-scroll {
+    min-height: 180px;
+  }
+  .pos-footer-opciones {
+    max-height: none;
+    overflow-y: visible;
   }
   .pos-productos-scroll {
     max-height: none;

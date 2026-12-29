@@ -1632,7 +1632,7 @@ tr.item-recien-agregado {
   animation: destello-item 900ms var(--ease-out);
 }
 
-/* Breakpoints unificados: 640px, 1024px, 1280px */
+/* Breakpoints unificados: 640px, 960px (POS 2 cols), 1024px, 1280px */
 @media (max-width: 1023px) {
   .app-shell,
   .app-shell.sidebar-colapsada {
@@ -1654,6 +1654,56 @@ tr.item-recien-agregado {
   }
   .pos-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* POS 2 columnas reales desde 960px: contrae visualmente la sidebar a icon-only en 960–1100px
+   sin sobrescribir la preferencia `sidebar_colapsada` del usuario en base de datos. */
+@media (min-width: 960px) and (max-width: 1100px) {
+  .app-shell:has(.contenido-pos) {
+    grid-template-columns: var(--sidebar-collapsed-w) minmax(0, 1fr);
+  }
+  .app-shell:has(.contenido-pos) .sidebar.sidebar-desktop {
+    display: flex;
+  }
+  .app-shell:has(.contenido-pos) .vista-header .btn-hamburguesa {
+    display: none;
+  }
+  .app-shell:has(.contenido-pos) .workspace-pos {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .app-shell:has(.contenido-pos) .contenido.contenido-pos {
+    padding: 0;
+  }
+  .app-shell:has(.contenido-pos) .sb-brand-texto,
+  .app-shell:has(.contenido-pos) .sb-grupo-titulo {
+    display: none;
+  }
+  /* Mantiene nombre accesible de botones del sidebar en 960–1100px (WCAG button-name) */
+  .app-shell:has(.contenido-pos) .sb-item span,
+  .app-shell:has(.contenido-pos) .sb-item-badge,
+  .app-shell:has(.contenido-pos) .menu-usuario-texto {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    white-space: nowrap;
+  }
+  .app-shell:has(.contenido-pos) .sb-item {
+    position: relative;
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .app-shell:has(.contenido-pos) .sb-brand {
+    flex-direction: column;
+    padding-inline: 0;
+    gap: 6px;
   }
 }
 

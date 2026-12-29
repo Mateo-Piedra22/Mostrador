@@ -211,11 +211,23 @@ function decodificarBase64Utf8(b64: string): string | null {
   }
 }
 
-function normalizarFechaGs1(yyMmDd: string): string {
-  const yy = yyMmDd.slice(0, 2);
-  const mm = yyMmDd.slice(2, 4);
-  const dd = yyMmDd.slice(4, 6);
-  return `20${yy}-${mm}-${dd === "00" ? "01" : dd}`;
+function diasEnMes(anio: number, mes: number): number {
+  // Día 0 del mes siguiente (mes 1..12) devuelve el último día real del mes considerando bisiestos.
+  return new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+}
+
+function normalizarFechaGs1(yyMmDd: string): string | null {
+  if (!/^\d{6}$/.test(yyMmDd)) return null;
+  const yy = parsearEnteroNoNegativo(yyMmDd.slice(0, 2));
+  const mm = parsearEnteroNoNegativo(yyMmDd.slice(2, 4));
+  const dd = parsearEnteroNoNegativo(yyMmDd.slice(4, 6));
+  if (yy === null || mm === null || dd === null || mm < 1 || mm > 12) return null;
+  const anio = 2000 + yy;
+  const maxDia = diasEnMes(anio, mm);
+  // Según GS1-128 AI (17), día "00" representa el último día del mes indicado.
+  const diaFinal = dd === 0 ? maxDia : dd;
+  if (diaFinal < 1 || diaFinal > maxDia) return null;
+  return `${String(anio)}-${String(mm).padStart(2, "0")}-${String(diaFinal).padStart(2, "0")}`;
 }
 
 /**
@@ -338,14 +350,97 @@ export function crearColaFifoAsync(): ColaFifoAsync {
   };
 }
 
+const TIPOS_INPUT_PROTEGIDOS = new Set([
+  "number",
+  "tel",
+  "password",
+  "email",
+  "date",
+  "time",
+  "datetime-local",
+  "month",
+  "week",
+]);
+
+const INPUT_MODES_PROTEGIDOS = new Set(["numeric", "decimal", "tel"]);
+
+function esCampoNumericoOProtegido(el: HTMLElement): boolean {
+  if (el.dataset.noScanner === "true" || el.dataset.numerico === "true") return true;
+  if (el.getAttribute("role") === "spinbutton") return true;
+  if (el instanceof HTMLInputElement) {
+    if (TIPOS_INPUT_PROTEGIDOS.has(el.type.toLowerCase())) return true;
+    const mode = (el.inputMode || el.getAttribute("inputmode") || "").toLowerCase();
+    if (INPUT_MODES_PROTEGIDOS.has(mode)) return true;
+  }
+  return false;
+}
+
 function esCampoEditable(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    if (esCampoNumericoOProtegido(target)) return true;
     return target.dataset.scannerOk !== "true";
   }
   const ce = target.getAttribute("contenteditable");
   return target.isContentEditable || (ce !== null && ce !== "false");
+}
+
+function esFormatoEstructuradoHid(codigo: string): boolean {
+  return (
+    codigo.includes("\x1d") ||
+    /^MST-(?:PRES|VTA):\d+$/i.test(codigo) ||
+    /^https?:\/\/(?:www\.)?(?:arca|afip)\.gob\.ar\/fe\/qr\/?/i.test(codigo) ||
+    /^\(01\)\d{14}/.test(codigo)
+  );
+}
+
+/**
+ * Distingue ráfagas reales de pistola HID frente a escritura humana rápida
+ * (ej. tipear "coca" + Enter/Tab en el buscador del POS).
+ */
+function esCodigoHidPlausible(
+  codigoFinal: string,
+  opts: {
+    tienePrefijo: boolean;
+    enInputScannerOk: boolean;
+    minLongitud: number;
+    velocidadMsPorChar: number;
+    maxIntervaloMs: number;
+  },
+): boolean {
+  if (codigoFinal.trim().length === 0) return false;
+  if (opts.tienePrefijo) {
+    return codigoFinal.length >= opts.minLongitud;
+  }
+  if (esFormatoEstructuradoHid(codigoFinal)) {
+    return true;
+  }
+  if (opts.enInputScannerOk) {
+    if (/\s/.test(codigoFinal)) return false;
+    if (codigoFinal.length < Math.max(opts.minLongitud, 6)) return false;
+    const topeVelocidad = Math.min(opts.maxIntervaloMs, 45);
+    if (opts.velocidadMsPorChar > topeVelocidad) return false;
+    if (/^\d+$/.test(codigoFinal)) return true;
+    return /^[A-Za-z0-9\-_.:/=+]+$/.test(codigoFinal) && /\d/.test(codigoFinal);
+  }
+  if (codigoFinal.length < opts.minLongitud) return false;
+  // Fuera de inputs tampoco aceptamos palabras puramente alfabéticas cortas sin prefijo.
+  if (codigoFinal.length < 6 && /^[A-Za-z]+$/.test(codigoFinal)) return false;
+  return true;
+}
+
+function esRafagaSeguraParaBloquearInput(
+  buffer: string,
+  prefijo: string,
+  gap: number,
+): boolean {
+  if (buffer.includes("\x1d")) return true;
+  if (prefijo.length > 0 && buffer.startsWith(prefijo) && buffer.length >= prefijo.length + 2) {
+    return true;
+  }
+  return gap <= 25 && buffer.length >= 6 && /\d/.test(buffer) && !/\s/.test(buffer);
 }
 
 function hayDialogoAbierto(): boolean {
@@ -462,17 +557,29 @@ export function useEscanerHidGlobal(
           codigoFinal = codigoFinal.slice(0, -sufijo.length);
         }
 
-        if (codigoFinal.length >= minLongitud) {
+        const enInputScannerOk =
+          snap !== null ||
+          (ev.target instanceof HTMLInputElement && ev.target.dataset.scannerOk === "true");
+        const duracionTotal = Math.max(0, ahora - inicio);
+        const velocidadMsPorChar =
+          codigoMapeadoBase.length > 1
+            ? Math.round(duracionTotal / (codigoMapeadoBase.length - 1))
+            : 0;
+
+        const esPlausible = esCodigoHidPlausible(codigoFinal, {
+          tienePrefijo: prefijoDetectado.length > 0,
+          enInputScannerOk,
+          minLongitud,
+          velocidadMsPorChar,
+          maxIntervaloMs,
+        });
+
+        if (esPlausible) {
           ev.preventDefault();
           ev.stopPropagation();
           if (snap) {
             restaurarInputSiCambio(snap.el, snap.valorPrevio);
           }
-          const duracionTotal = Math.max(0, ahora - inicio);
-          const velocidadMsPorChar =
-            codigoMapeadoBase.length > 1
-              ? Math.round(duracionTotal / (codigoMapeadoBase.length - 1))
-              : 0;
           onStatsRef.current?.({
             codigoCrudo,
             codigoMapeado: codigoFinal,
@@ -488,11 +595,60 @@ export function useEscanerHidGlobal(
       }
 
       const esFnc1 = ev.key === "\x1d" || (ev.ctrlKey && (ev.key === "]" || ev.code === "BracketRight"));
-      if (esFnc1 || (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey)) {
+      const esDead = ev.key === "Dead";
+      const esCharNormal =
+        esFnc1 || (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey);
+
+      if (esDead && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+        const charDeadMapeado = usarMapaUs ? mapearTeclaUs(ev) : null;
+        if (charDeadMapeado !== null) {
+          const cambioInput =
+            ev.target instanceof HTMLInputElement &&
+            snapshotInputRef.current !== null &&
+            snapshotInputRef.current.el !== ev.target;
+          if (gap > maxIntervaloMs || cambioInput) {
+            primerTsRef.current = ahora;
+            bufferCrudoRef.current = charDeadMapeado;
+            bufferMapeadoRef.current = charDeadMapeado;
+            snapshotInputRef.current =
+              ev.target instanceof HTMLInputElement && ev.target.dataset.scannerOk === "true"
+                ? { el: ev.target, valorPrevio: ev.target.value }
+                : null;
+          } else {
+            bufferCrudoRef.current += charDeadMapeado;
+            bufferMapeadoRef.current += charDeadMapeado;
+            if (
+              snapshotInputRef.current &&
+              esRafagaSeguraParaBloquearInput(bufferMapeadoRef.current, prefijo, gap)
+            ) {
+              ev.preventDefault();
+            }
+          }
+          ultimoTsRef.current = ahora;
+          limpiarTimer();
+          timerRef.current = window.setTimeout(() => {
+            reiniciarBuffer();
+          }, Math.max(maxIntervaloMs * 3, 220));
+        } else if (gap <= maxIntervaloMs && bufferMapeadoRef.current.length > 0) {
+          // Tecla muerta sin código US mapeable: conservar el timing de la ráfaga sin ensuciar el buffer.
+          ultimoTsRef.current = ahora;
+          limpiarTimer();
+          timerRef.current = window.setTimeout(() => {
+            reiniciarBuffer();
+          }, Math.max(maxIntervaloMs * 3, 220));
+        }
+        return;
+      }
+
+      if (esCharNormal) {
         const charCrudo = esFnc1 ? "\x1d" : ev.key;
         const charMapeado = usarMapaUs ? (mapearTeclaUs(ev) ?? charCrudo) : charCrudo;
+        const cambioInput =
+          ev.target instanceof HTMLInputElement &&
+          snapshotInputRef.current !== null &&
+          snapshotInputRef.current.el !== ev.target;
 
-        if (gap > maxIntervaloMs) {
+        if (gap > maxIntervaloMs || cambioInput) {
           primerTsRef.current = ahora;
           bufferCrudoRef.current = charCrudo;
           bufferMapeadoRef.current = charMapeado;
@@ -503,8 +659,11 @@ export function useEscanerHidGlobal(
         } else {
           bufferCrudoRef.current += charCrudo;
           bufferMapeadoRef.current += charMapeado;
-          // A partir del 3.º carácter consecutivo rápido se bloquea el volcado en `data-scanner-ok`.
-          if (snapshotInputRef.current && bufferMapeadoRef.current.length >= 3) {
+          // Solo bloquea el volcado en `data-scanner-ok` cuando la ráfaga ya es inequívocamente un código.
+          if (
+            snapshotInputRef.current &&
+            esRafagaSeguraParaBloquearInput(bufferMapeadoRef.current, prefijo, gap)
+          ) {
             ev.preventDefault();
           }
         }
@@ -513,7 +672,14 @@ export function useEscanerHidGlobal(
         timerRef.current = window.setTimeout(() => {
           reiniciarBuffer();
         }, Math.max(maxIntervaloMs * 3, 220));
-      } else if (ev.key === "Escape") {
+      } else if (
+        ev.key === "Escape" ||
+        ev.key === "Backspace" ||
+        ev.key === "Delete" ||
+        ev.key === "Home" ||
+        ev.key === "End" ||
+        ev.key.startsWith("Arrow")
+      ) {
         reiniciarBuffer();
       }
     }

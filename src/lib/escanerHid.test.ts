@@ -29,6 +29,32 @@ function ArnesEscaner({
       "data-scanner-ok": "true",
       defaultValue: "",
     }),
+    createElement("input", {
+      "aria-label": "Campo numérico type",
+      type: "number",
+      "data-scanner-ok": "true",
+      defaultValue: "",
+    }),
+    createElement("input", {
+      "aria-label": "Campo monto decimal",
+      type: "text",
+      inputMode: "decimal",
+      "data-scanner-ok": "true",
+      defaultValue: "",
+    }),
+    createElement("input", {
+      "aria-label": "Campo cuotas numérico",
+      type: "text",
+      inputMode: "numeric",
+      defaultValue: "",
+    }),
+    createElement("input", {
+      "aria-label": "Campo marcado no scanner",
+      type: "text",
+      "data-no-scanner": "true",
+      "data-scanner-ok": "true",
+      defaultValue: "",
+    }),
     createElement("textarea", { "aria-label": "Área texto" }),
     createElement(
       "select",
@@ -211,6 +237,183 @@ describe("useEscanerHidGlobal v2 y parsers", () => {
     expect(onCodigo).toHaveBeenCalledTimes(2);
     expect(onCodigo).toHaveBeenNthCalledWith(1, "7790895000997");
     expect(onCodigo).toHaveBeenNthCalledWith(2, "7790001122339");
+  });
+
+  it("no secuestra escritura humana rápida en el buscador data-scanner-ok", () => {
+    const onCodigo = vi.fn();
+    render(createElement(ArnesEscaner, { onCodigo }));
+    const inputOk = screen.getByLabelText("Campo permitido") as HTMLInputElement;
+
+    const r1 = emitirRafaga(inputOk, "coca", "Enter", 10, 100);
+    expect(r1.eventoTerminador.defaultPrevented).toBe(false);
+
+    const r2 = emitirRafaga(inputOk, "coca", "Tab", 10, 400);
+    expect(r2.eventoTerminador.defaultPrevented).toBe(false);
+
+    const r3 = emitirRafaga(inputOk, "gaseosa", "Enter", 12, 800);
+    expect(r3.eventoTerminador.defaultPrevented).toBe(false);
+
+    const r4 = emitirRafaga(inputOk, "coca 2l", "Enter", 10, 1300);
+    expect(r4.eventoTerminador.defaultPrevented).toBe(false);
+
+    const r5 = emitirRafaga(inputOk, "1234", "Enter", 10, 1800);
+    expect(r5.eventoTerminador.defaultPrevented).toBe(false);
+
+    expect(onCodigo).not.toHaveBeenCalled();
+
+    // En cambio un código EAN-13 real rápido sí se intercepta y se limpia el input.
+    const r6 = emitirRafaga(inputOk, "7790895000997", "Enter", 10, 2300);
+    expect(r6.eventoTerminador.defaultPrevented).toBe(true);
+    expect(onCodigo).toHaveBeenCalledTimes(1);
+    expect(onCodigo).toHaveBeenCalledWith("7790895000997");
+  });
+
+  it("no bloquea los caracteres intermedios al tipear rápido 'coca' en data-scanner-ok", () => {
+    const onCodigo = vi.fn();
+    render(createElement(ArnesEscaner, { onCodigo }));
+    const inputOk = screen.getByLabelText("Campo permitido") as HTMLInputElement;
+
+    const spy = vi.spyOn(performance, "now");
+    let t = 1000;
+    const cancelados: string[] = [];
+    for (const ch of "coca") {
+      t += 12;
+      spy.mockReturnValue(t);
+      const ev = new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true });
+      inputOk.dispatchEvent(ev);
+      if (ev.defaultPrevented) cancelados.push(ch);
+    }
+    t += 12;
+    spy.mockReturnValue(t);
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    inputOk.dispatchEvent(enter);
+    spy.mockRestore();
+
+    expect(cancelados).toEqual([]);
+    expect(enter.defaultPrevented).toBe(false);
+    expect(onCodigo).not.toHaveBeenCalled();
+  });
+
+  it("protege inputs numéricos del POS incluso si tuvieran data-scanner-ok", () => {
+    const onCodigo = vi.fn();
+    render(createElement(ArnesEscaner, { onCodigo }));
+
+    const r1 = emitirRafaga(screen.getByLabelText("Campo numérico type"), "12500.50", "Enter", 8, 100);
+    const r2 = emitirRafaga(screen.getByLabelText("Campo monto decimal"), "12500,50", "Enter", 8, 500);
+    const r3 = emitirRafaga(screen.getByLabelText("Campo cuotas numérico"), "123456", "Tab", 8, 900);
+    const r4 = emitirRafaga(screen.getByLabelText("Campo marcado no scanner"), "7790895000997", "Enter", 8, 1300);
+
+    expect(r1.eventoTerminador.defaultPrevented).toBe(false);
+    expect(r2.eventoTerminador.defaultPrevented).toBe(false);
+    expect(r3.eventoTerminador.defaultPrevented).toBe(false);
+    expect(r4.eventoTerminador.defaultPrevented).toBe(false);
+    expect(onCodigo).not.toHaveBeenCalled();
+  });
+
+  it("soporta teclas muertas ev.key === 'Dead' en teclados ES/LATAM", () => {
+    expect(mapearTeclaUs({ code: "Backquote", key: "Dead" })).toBe("`");
+    expect(mapearTeclaUs({ code: "Backquote", key: "Dead", shiftKey: true })).toBe("~");
+    expect(mapearTeclaUs({ code: "BracketLeft", key: "Dead" })).toBe("[");
+    expect(mapearTeclaUs({ code: "BracketLeft", key: "Dead", shiftKey: true })).toBe("{");
+    expect(mapearTeclaUs({ code: "Quote", key: "Dead" })).toBe("'");
+    expect(mapearTeclaUs({ code: "Quote", key: "Dead", shiftKey: true })).toBe('"');
+    expect(mapearTeclaUs({ code: "Digit6", key: "Dead", shiftKey: true })).toBe("^");
+    expect(mapearTeclaUs({ code: "Unidentified", key: "Dead" })).toBeNull();
+
+    const onCodigo = vi.fn();
+    render(
+      createElement(ArnesEscaner, {
+        onCodigo,
+        opciones: { activo: true, usarMapaUs: true },
+      }),
+    );
+
+    const spy = vi.spyOn(performance, "now");
+    let t = 2000;
+    const teclas = [
+      { key: "A", code: "KeyA", shiftKey: true },
+      { key: "B", code: "KeyB", shiftKey: true },
+      { key: "Dead", code: "BracketLeft", shiftKey: false },
+      { key: "1", code: "Digit1", shiftKey: false },
+      { key: "2", code: "Digit2", shiftKey: false },
+      { key: "Dead", code: "Unidentified", shiftKey: false },
+      { key: "3", code: "Digit3", shiftKey: false },
+      { key: "Dead", code: "BracketRight", shiftKey: false },
+    ];
+    for (const tk of teclas) {
+      t += 8;
+      spy.mockReturnValue(t);
+      fireEvent.keyDown(window, tk);
+    }
+    t += 8;
+    spy.mockReturnValue(t);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    spy.mockRestore();
+
+    expect(onCodigo).toHaveBeenCalledWith("AB[123]");
+  });
+
+  it("corrige fecha GS1-128 AI (17) con día '00' al último día del mes (incluye bisiestos)", () => {
+    expect(parsearCodigoEscaner("(01)07790895000997(17)240200(10)B24")).toEqual({
+      tipo: "gs1",
+      gtin: "07790895000997",
+      lote: "B24",
+      vencimiento: "2024-02-29",
+      raw: "(01)07790895000997(17)240200(10)B24",
+    });
+    expect(parsearCodigoEscaner("(01)07790895000997(17)260200(10)B26")).toEqual({
+      tipo: "gs1",
+      gtin: "07790895000997",
+      lote: "B26",
+      vencimiento: "2026-02-28",
+      raw: "(01)07790895000997(17)260200(10)B26",
+    });
+    expect(parsearCodigoEscaner("01077908950009971700020010L00\x1d")).toMatchObject({
+      tipo: "gs1",
+      vencimiento: "2000-02-29",
+    });
+    expect(parsearCodigoEscaner("01077908950009971725040010L04\x1d")).toMatchObject({
+      tipo: "gs1",
+      vencimiento: "2025-04-30",
+    });
+    expect(parsearCodigoEscaner("01077908950009971726010010L01\x1d")).toMatchObject({
+      tipo: "gs1",
+      vencimiento: "2026-01-31",
+    });
+    expect(parsearCodigoEscaner("(01)07790895000997(17)261200(10)L12")).toMatchObject({
+      tipo: "gs1",
+      vencimiento: "2026-12-31",
+    });
+    // Fechas imposibles no deben producir strings inválidos.
+    expect(parsearCodigoEscaner("(01)07790895000997(17)261301(10)BAD")).toMatchObject({
+      tipo: "gs1",
+      vencimiento: null,
+    });
+    expect(parsearCodigoEscaner("(01)07790895000997(17)260230(10)BAD")).toMatchObject({
+      tipo: "gs1",
+      vencimiento: null,
+    });
+  });
+
+  it("descarta la ráfaga en curso si el usuario usa Backspace o flechas", () => {
+    const onCodigo = vi.fn();
+    render(createElement(ArnesEscaner, { onCodigo }));
+    const spy = vi.spyOn(performance, "now");
+    let t = 500;
+    for (const ch of "7790895") {
+      t += 8;
+      spy.mockReturnValue(t);
+      fireEvent.keyDown(window, { key: ch });
+    }
+    t += 8;
+    spy.mockReturnValue(t);
+    fireEvent.keyDown(window, { key: "Backspace" });
+    t += 8;
+    spy.mockReturnValue(t);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    spy.mockRestore();
+
+    expect(onCodigo).not.toHaveBeenCalled();
   });
 
   it("parsea QR interno, QR fiscal ARCA, GS1-128 y etiquetas de balanza", () => {

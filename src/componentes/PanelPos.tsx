@@ -1,20 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Minus, Pause, Plus, Printer, ShieldCheck, ShoppingCart, StickyNote, Trash2, X } from "lucide-react";
-import { MiniaturaProducto } from "./catalogo/SelectorImagenProducto";
-import { type DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
+import { type DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalSupervisor } from "./ModalSupervisor";
-import { BadgeEstado } from "./ui/BadgeEstado";
-import { Combobox } from "./ui/Combobox";
+import { ModalAltaRapidaPos } from "./pos/ModalAltaRapidaPos";
+import { PosCatalogo } from "./pos/PosCatalogo";
+import { PosFooterCobro } from "./pos/PosFooterCobro";
+import { PosTicketHeader, PosTicketLineas } from "./pos/PosTicket";
+import {
+  aplicarListaPrecio,
+  calcularBilletesRapidos,
+  calcularCobroPos,
+  centavosAInputEs,
+  CLAVE_SESION_CARRITO_DEFAULT,
+  crearColaSerializada,
+  esCodigoCobroDigital,
+  ESTADO_CARRITO_VACIO,
+  formatearEtiquetaVariante,
+  guardarPosLocal,
+  leerPosLocal,
+  LIMITE_CATALOGO_POS,
+  quitarClaveDraft,
+  type EstadoTurnoPos,
+  type OrdenPos,
+  type TramoPagoUi,
+  type VistaPos,
+} from "./pos/posCalculos";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
-import { EmptyState } from "./ui/EmptyState";
-import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { type FiltroActivoResumen } from "./ui/FiltrosBar";
 import { ModalCobroDigital } from "./ui/ModalCobroDigital";
-import { MoneyInput } from "./ui/MoneyInput";
-import { SegmentedControl } from "./ui/SegmentedControl";
-import { Select } from "./ui/Select";
-import { Switch } from "./ui/Switch";
-import { useModalAccesible } from "./ui/useModalAccesible";
 import {
   crearIntencionMercadopagoPoint,
   crearOrdenMercadopagoQr,
@@ -22,15 +35,20 @@ import {
   type CobroDigital,
   type GeometriaQr,
 } from "../lib/arca";
-import { notificar } from "../lib/avisos";
+import { notificar, type TonoAviso } from "../lib/avisos";
 import {
-  guardarProducto,
+  listarAlicuotasIva,
   listarCategorias,
   listarListasPrecios,
+  listarSeriesProducto,
   obtenerImagenDataUrl,
+  obtenerProductoDetalle,
   resolverCodigoBarrasPos,
+  type AlicuotaIva,
   type Categoria,
   type ListaPrecio,
+  type SerieProducto,
+  type VarianteProducto,
 } from "../lib/catalogo";
 import {
   crearColaFifoAsync,
@@ -42,9 +60,6 @@ import { suscribirLecturasMoviles, useConfigEscanerHid } from "../lib/escaner_mo
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
-  aplicarBpsHalfUp,
-  calcularIvaIncluido,
-  calcularTotalLinea,
   formatearBpsEs,
   formatearCentavosEs,
   formatearMilesimasEs,
@@ -54,9 +69,12 @@ import {
 } from "../lib/dinero";
 import { comprobanteDtoADatos, ventaAComprobante } from "../lib/impresion_helpers";
 import { extraerMensajeError } from "../lib/ipc";
-import { emitirDatosActualizados, EVENTO_DATOS_ACTUALIZADOS } from "../lib/navegacion";
+import {
+  emitirDatosActualizados,
+  escribirVistaEnHash,
+  EVENTO_DATOS_ACTUALIZADOS,
+} from "../lib/navegacion";
 import { imprimirVentaTicket, obtenerComprobanteVenta } from "../lib/reportes_impresion";
-import { truncarMedio } from "../lib/soporte";
 import { enEntornoTauri } from "../lib/tauri";
 import { requiereIdentificacionConsumidorFinal } from "../lib/validacion";
 import {
@@ -67,58 +85,32 @@ import {
   guardarPresupuesto,
   limpiarIdempotenciaVenta,
   listarClientes,
+  listarDenominacionesEfectivo,
   listarMediosPago,
   listarProductosPos,
   obtenerCarritoYEsperas,
+  obtenerTurnoActivo,
   prepararConversionPresupuesto,
   retomarCarrito,
   type CarritoEspera,
   type ClienteResumen,
+  type DenominacionEfectivo,
   type LineaCarrito,
   type MedioPago,
   type ProductoPos,
+  type TurnoCaja,
 } from "../lib/transacciones";
+import { calcularTotalLinea } from "../lib/dinero";
 
-interface TramoPagoUi {
-  id: string;
-  codigo: string;
-  montoTexto: string;
-  cuotas: number;
-  referencia: string;
-}
-
-function quitarClaveDraft(
-  mapa: Record<string, string>,
-  clave: string,
-): Record<string, string> {
-  return Object.fromEntries(Object.entries(mapa).filter(([k]) => k !== clave));
-}
-
-function aplicarListaPrecio(precioBase: number, lista: ListaPrecio | null): number {
-  if (!lista || lista.ajuste_bps === 0) return precioBase;
-  return Math.max(0, precioBase + aplicarBpsHalfUp(precioBase, lista.ajuste_bps));
-}
-
-function leerPosLocal(clave: string): string | null {
-  try {
-    return window.localStorage.getItem(clave);
-  } catch {
-    return null;
-  }
-}
-
-function guardarPosLocal(clave: string, valor: string): void {
-  try {
-    window.localStorage.setItem(clave, valor);
-  } catch {
-    // Ignorar errores de cuota/sandbox.
-  }
+interface ToastPostVentaPendiente {
+  tono: TonoAviso;
+  texto: string;
 }
 
 /**
- * Punto de venta ergonómico `100dvh`:
- * izquierda con buscador `F2`, favoritos/categorías y grilla con miniaturas;
- * derecha con renglones editables en línea y footer fijo (`Total` y `Cobrar (F12)` siempre visibles).
+ * Punto de venta ergonómico `100dvh` con 2 columnas reales desde `960px`:
+ * catálogo y tickets en espera a la izquierda; renglones editables, estado de caja
+ * y footer fijo (`Total` y `Confirmar venta (F12)`) a la derecha.
  */
 export function PanelPos() {
   const { perfil, moduloActivo, preferenciasUi, guardarPreferenciasUi } = usePerfil();
@@ -126,14 +118,20 @@ export function PanelPos() {
   const combosActivos = moduloActivo("mod_combos_promos");
   const balanzaActiva = moduloActivo("mod_balanzas_ean13");
   const arcaActiva = moduloActivo("mod_arca_fiscal");
+  const variantesActivas = moduloActivo("mod_variantes");
+  const seriesActivas = moduloActivo("mod_series_garantia");
+  const cuentasCorrientesActivas = moduloActivo("mod_cuentas_corrientes");
   const { puede } = useSesion();
   const puedeDescuento = puede("pos.discount");
   const puedeAltaRapida = puede("catalog.edit");
   const cfgHid = useConfigEscanerHid();
   const colaEscanerRef = useRef(crearColaFifoAsync());
+  const colaGuardadoRef = useRef(crearColaSerializada());
+  const seqCatalogoRef = useRef(0);
+  const enTauri = enEntornoTauri();
 
   const [busqueda, setBusqueda] = useState("");
-  const [vistaPos, setVistaPos] = useState<"todos" | "favoritos">(() => {
+  const [vistaPos, setVistaPos] = useState<VistaPos>(() => {
     const pref = preferenciasUi.pos.vistaPos;
     if (pref === "todos" || pref === "favoritos") return pref;
     const local = leerPosLocal("mostrador_pos_vista");
@@ -150,9 +148,7 @@ export function PanelPos() {
   const [soloBajoStock, setSoloBajoStock] = useState(false);
   const [soloCombos, setSoloCombos] = useState(false);
   const [soloPesables, setSoloPesables] = useState(false);
-  const [ordenPos, setOrdenPos] = useState<
-    "favoritos" | "nombre" | "precio_asc" | "precio_desc" | "stock_desc"
-  >(() => {
+  const [ordenPos, setOrdenPos] = useState<OrdenPos>(() => {
     const pref = preferenciasUi.pos.ordenPos;
     if (
       pref === "favoritos" ||
@@ -175,7 +171,10 @@ export function PanelPos() {
     }
     return "favoritos";
   });
+
   const [categorias, setCategorias] = useState<Categoria[]>([]);
+  const [alicuotasIva, setAlicuotasIva] = useState<AlicuotaIva[]>([]);
+  const [denominaciones, setDenominaciones] = useState<DenominacionEfectivo[]>([]);
   const [productos, setProductos] = useState<ProductoPos[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
   const [clientes, setClientes] = useState<ClienteResumen[]>([]);
@@ -203,43 +202,54 @@ export function PanelPos() {
     geo: GeometriaQr | null;
     cobro: CobroDigital | null;
     tramoId?: string;
+    tramoMixto?: boolean;
   } | null>(null);
   const [confirmarVaciar, setConfirmarVaciar] = useState(false);
+  const [esperaABorrar, setEsperaABorrar] = useState<CarritoEspera | null>(null);
   const [notaAbierta, setNotaAbierta] = useState(false);
   const [cantidadesDraft, setCantidadesDraft] = useState<Record<string, string>>({});
   const [lineaFlashId, setLineaFlashId] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const thumbsPedidosRef = useRef<Set<string>>(new Set());
+  const [variantesPorProducto, setVariantesPorProducto] = useState<
+    Record<number, VarianteProducto[]>
+  >({});
+  const variantesPedidosRef = useRef<Set<number>>(new Set());
+  const [seriesPorProducto, setSeriesPorProducto] = useState<Record<number, SerieProducto[]>>({});
+  const seriesPedidosRef = useRef<Set<number>>(new Set());
 
-  // Refs para atajos F2 / F4 / F8 y foco pos-cobro
+  const [turnoActivo, setTurnoActivo] = useState<TurnoCaja | null>(null);
+  const [estadoTurno, setEstadoTurno] = useState<EstadoTurnoPos>(() =>
+    enTauri ? "cargando" : "desconocido",
+  );
+  const [altaCodigo, setAltaCodigo] = useState<string | null>(null);
+  const [ventaToastPendiente, setVentaToastPendiente] = useState<ToastPostVentaPendiente | null>(
+    null,
+  );
+  const [focoBusquedaPendiente, setFocoBusquedaPendiente] = useState(false);
+
   const searchRef = useRef<HTMLInputElement>(null);
   const clienteRef = useRef<HTMLDivElement>(null);
   const descRef = useRef<HTMLInputElement>(null);
   const cobrarBtnRef = useRef<HTMLButtonElement>(null);
   const descTimerRef = useRef<number | null>(null);
   const notaTimerRef = useRef<number | null>(null);
+  const notaLineaTimerRef = useRef<number | null>(null);
   const lineaFlashTimerRef = useRef<number | null>(null);
   const focoTimerRef = useRef<number | null>(null);
   const montadoRef = useRef(true);
-
-  // Alta rápida cuando un código escaneado no existe
-  const [altaCodigo, setAltaCodigo] = useState<string | null>(null);
-  const [altaNombre, setAltaNombre] = useState("");
-  const [altaPrecio, setAltaPrecio] = useState("");
-  const [altaStock, setAltaStock] = useState("1");
-  const altaDlgRef = useRef<HTMLDialogElement>(null);
 
   const [cobrando, setCobrando] = useState(false);
   const cobrandoRef = useRef(false);
   const [generandoCobro, setGenerandoCobro] = useState(false);
   const generandoCobroRef = useRef(false);
-  const [creandoAlta, setCreandoAlta] = useState(false);
-  const creandoAltaRef = useRef(false);
   const busquedaMontadaRef = useRef(false);
   const [vistaMovilPos, setVistaMovilPos] = useState<"catalogo" | "ticket">("catalogo");
 
   const lineasRef = useRef<LineaCarrito[]>(lineas);
   lineasRef.current = lineas;
+
+  const claveSesion = CLAVE_SESION_CARRITO_DEFAULT;
 
   const errorDescuento = useMemo(() => {
     const limpio = descuentoTexto.trim();
@@ -264,21 +274,24 @@ export function PanelPos() {
       montadoRef.current = false;
       if (descTimerRef.current !== null) window.clearTimeout(descTimerRef.current);
       if (notaTimerRef.current !== null) window.clearTimeout(notaTimerRef.current);
+      if (notaLineaTimerRef.current !== null) window.clearTimeout(notaLineaTimerRef.current);
       if (lineaFlashTimerRef.current !== null) window.clearTimeout(lineaFlashTimerRef.current);
       if (focoTimerRef.current !== null) window.clearTimeout(focoTimerRef.current);
     };
   }, []);
 
+  const irACaja = useCallback(() => {
+    escribirVistaEnHash("caja");
+  }, []);
+
   const persistirPrefPos = useCallback(
     (parche: {
       ocultarSinStock?: boolean;
-      ordenPos?: "favoritos" | "nombre" | "precio_asc" | "precio_desc" | "stock_desc";
-      vistaPos?: "todos" | "favoritos";
+      ordenPos?: OrdenPos;
+      vistaPos?: VistaPos;
     }) => {
       if (enEntornoTauri()) {
-        void guardarPreferenciasUi({
-          pos: { ...preferenciasUi.pos, ...parche },
-        });
+        void guardarPreferenciasUi({ pos: { ...preferenciasUi.pos, ...parche } });
         return;
       }
       if (parche.ocultarSinStock !== undefined) {
@@ -312,28 +325,56 @@ export function PanelPos() {
     ) {
       setOrdenPos(o);
     }
-  }, [preferenciasUi.pos.ocultarSinStock, preferenciasUi.pos.vistaPos, preferenciasUi.pos.ordenPos]);
+  }, [
+    preferenciasUi.pos.ocultarSinStock,
+    preferenciasUi.pos.vistaPos,
+    preferenciasUi.pos.ordenPos,
+  ]);
+
+  const cargarThumbsDe = useCallback((prods: ProductoPos[]) => {
+    for (const p of prods) {
+      if (p.imagen_hash && !thumbsPedidosRef.current.has(p.imagen_hash)) {
+        const h = p.imagen_hash;
+        thumbsPedidosRef.current.add(h);
+        void obtenerImagenDataUrl(h, "thumb")
+          .then((url) => {
+            if (url && montadoRef.current) setThumbs((prev) => ({ ...prev, [h]: url }));
+          })
+          .catch(() => {
+            thumbsPedidosRef.current.delete(h);
+          });
+      }
+    }
+  }, []);
+
+  const cargarTurno = useCallback(async () => {
+    if (!enEntornoTauri()) {
+      setTurnoActivo(null);
+      setEstadoTurno("desconocido");
+      return;
+    }
+    try {
+      const turno = await obtenerTurnoActivo();
+      if (!montadoRef.current) return;
+      setTurnoActivo(turno);
+      setEstadoTurno(turno?.abierto ? "abierta" : "cerrada");
+    } catch {
+      if (!montadoRef.current) return;
+      setEstadoTurno("desconocido");
+    }
+  }, []);
 
   const cargarCatalogoPos = useCallback(
     async (q = busqueda, catIdStr = categoriaFiltroId, ocultar = ocultarSinStock) => {
+      const seq = ++seqCatalogoRef.current;
       try {
         const cid = catIdStr ? Number(catIdStr) : null;
-        const prods = await listarProductosPos(q, 500, cid, ocultar);
+        const prods = await listarProductosPos(q, LIMITE_CATALOGO_POS, cid, ocultar);
+        if (!montadoRef.current || seq !== seqCatalogoRef.current) return;
         setProductos(prods);
-        for (const p of prods) {
-          if (p.imagen_hash && !thumbsPedidosRef.current.has(p.imagen_hash)) {
-            const h = p.imagen_hash;
-            thumbsPedidosRef.current.add(h);
-            void obtenerImagenDataUrl(h, "thumb")
-              .then((url) => {
-                if (url && montadoRef.current) setThumbs((prev) => ({ ...prev, [h]: url }));
-              })
-              .catch(() => {
-                thumbsPedidosRef.current.delete(h);
-              });
-          }
-        }
+        cargarThumbsDe(prods);
       } catch (err) {
+        if (!montadoRef.current || seq !== seqCatalogoRef.current) return;
         notificar({
           id: "pos-catalogo-error",
           tono: "error",
@@ -341,37 +382,46 @@ export function PanelPos() {
         });
       }
     },
-    [busqueda, categoriaFiltroId, ocultarSinStock],
+    [busqueda, cargarThumbsDe, categoriaFiltroId, ocultarSinStock],
   );
 
   const ocultarSinStockInicialRef = useRef(ocultarSinStock);
 
   const cargarInicial = useCallback(async () => {
+    const seq = ++seqCatalogoRef.current;
     try {
-      const [prods, mps, clis, ce, lsts, cats] = await Promise.all([
-        listarProductosPos("", 500, null, ocultarSinStockInicialRef.current),
+      const [prods, mps, clis, ce, lsts, cats, ivas, denoms, turnoRes] = await Promise.all([
+        listarProductosPos("", LIMITE_CATALOGO_POS, null, ocultarSinStockInicialRef.current),
         listarMediosPago(true),
         listarClientes(),
-        obtenerCarritoYEsperas("caja-1"),
+        obtenerCarritoYEsperas(claveSesion),
         listarListasPrecios().catch(() => []),
         listarCategorias().catch(() => []),
+        listarAlicuotasIva().catch(() => []),
+        listarDenominacionesEfectivo().catch(() => []),
+        enEntornoTauri()
+          ? obtenerTurnoActivo()
+              .then((t) => ({ ok: true as const, turno: t }))
+              .catch(() => ({ ok: false as const, turno: null }))
+          : Promise.resolve({ ok: false as const, turno: null }),
       ]);
-      setProductos(prods);
+      if (!montadoRef.current) return;
+      if (seq === seqCatalogoRef.current) {
+        setProductos(prods);
+        cargarThumbsDe(prods);
+      }
       setMedios(mps);
       setClientes(clis);
       setListasPrecios(lsts);
       setCategorias(cats);
-      for (const p of prods) {
-        if (p.imagen_hash && !thumbsPedidosRef.current.has(p.imagen_hash)) {
-          const h = p.imagen_hash;
-          thumbsPedidosRef.current.add(h);
-          void obtenerImagenDataUrl(h, "thumb")
-            .then((url) => {
-              if (url && montadoRef.current) setThumbs((prev) => ({ ...prev, [h]: url }));
-            })
-            .catch(() => {
-              thumbsPedidosRef.current.delete(h);
-            });
+      setAlicuotasIva(ivas);
+      setDenominaciones(denoms);
+      if (enEntornoTauri()) {
+        if (turnoRes.ok) {
+          setTurnoActivo(turnoRes.turno);
+          setEstadoTurno(turnoRes.turno?.abierto ? "abierta" : "cerrada");
+        } else {
+          setEstadoTurno("desconocido");
         }
       }
       setLineas(ce.activo.lineas);
@@ -400,20 +450,23 @@ export function PanelPos() {
         texto: extraerMensajeError(err, "No se pudo cargar el punto de venta."),
       });
     }
-  }, []);
+  }, [cargarThumbsDe, claveSesion]);
 
   useEffect(() => {
     void cargarInicial();
   }, [cargarInicial]);
 
-  // Refresca el catálogo ante cambios externos (ajuste de stock, compras, conteo móvil).
+  // Refresca catálogo, turno y caches de variantes/series ante cambios externos.
   useEffect(() => {
     const alActualizar = () => {
+      variantesPedidosRef.current.clear();
+      seriesPedidosRef.current.clear();
       void cargarCatalogoPos(busqueda, categoriaFiltroId, ocultarSinStock);
+      void cargarTurno();
     };
     window.addEventListener(EVENTO_DATOS_ACTUALIZADOS, alActualizar);
     return () => window.removeEventListener(EVENTO_DATOS_ACTUALIZADOS, alActualizar);
-  }, [busqueda, cargarCatalogoPos, categoriaFiltroId, ocultarSinStock]);
+  }, [busqueda, cargarCatalogoPos, cargarTurno, categoriaFiltroId, ocultarSinStock]);
 
   // Búsqueda reactiva con debounce corto sin obligar a presionar Enter.
   useEffect(() => {
@@ -426,6 +479,65 @@ export function PanelPos() {
     }, 220);
     return () => window.clearTimeout(timer);
   }, [busqueda, cargarCatalogoPos, categoriaFiltroId, ocultarSinStock]);
+
+  const solicitarVariantes = useCallback((productoId: number) => {
+    if (!enEntornoTauri() || variantesPedidosRef.current.has(productoId)) return;
+    variantesPedidosRef.current.add(productoId);
+    void obtenerProductoDetalle(productoId)
+      .then((det) => {
+        if (!montadoRef.current) return;
+        setVariantesPorProducto((prev) => ({ ...prev, [productoId]: det.variantes }));
+      })
+      .catch(() => {
+        variantesPedidosRef.current.delete(productoId);
+      });
+  }, []);
+
+  const solicitarSeries = useCallback((productoId: number) => {
+    if (!enEntornoTauri() || seriesPedidosRef.current.has(productoId)) return;
+    seriesPedidosRef.current.add(productoId);
+    void listarSeriesProducto(productoId)
+      .then((lista) => {
+        if (!montadoRef.current) return;
+        const disponibles = lista.filter((s) => s.estado === "disponible");
+        setSeriesPorProducto((prev) => ({ ...prev, [productoId]: disponibles }));
+      })
+      .catch(() => {
+        seriesPedidosRef.current.delete(productoId);
+      });
+  }, []);
+
+  // Dispara el toast post-venta (con CTA "Imprimir (F10)") y foco a búsqueda solo sin modales abiertos.
+  const hayModalAbierto =
+    modalSupAbierto ||
+    modalCompAbierto ||
+    altaCodigo !== null ||
+    cobroModal !== null ||
+    confirmarVaciar ||
+    esperaABorrar !== null;
+
+  useEffect(() => {
+    if (hayModalAbierto || !ventaToastPendiente) return;
+    const pendiente = ventaToastPendiente;
+    setVentaToastPendiente(null);
+    notificar({
+      id: "pos-venta-ok",
+      tono: pendiente.tono,
+      texto: pendiente.texto,
+      accion: {
+        etiqueta: "Imprimir (F10)",
+        onClick: () => setModalCompAbierto(true),
+      },
+    });
+    if (focoBusquedaPendiente) {
+      setFocoBusquedaPendiente(false);
+      if (focoTimerRef.current !== null) window.clearTimeout(focoTimerRef.current);
+      focoTimerRef.current = window.setTimeout(() => {
+        searchRef.current?.focus();
+        focoTimerRef.current = null;
+      }, 0);
+    }
+  }, [focoBusquedaPendiente, hayModalAbierto, ventaToastPendiente]);
 
   const productosPorId = useMemo(() => {
     const mapa = new Map<number, ProductoPos>();
@@ -575,11 +687,7 @@ export function PanelPos() {
       });
     }
     if (soloBajoStock) {
-      lista.push({
-        clave: "bajo",
-        etiqueta: "Bajo stock",
-        onQuitar: () => setSoloBajoStock(false),
-      });
+      lista.push({ clave: "bajo", etiqueta: "Bajo stock", onQuitar: () => setSoloBajoStock(false) });
     }
     if (soloCombos) {
       lista.push({ clave: "combos", etiqueta: "Combos", onQuitar: () => setSoloCombos(false) });
@@ -603,7 +711,7 @@ export function PanelPos() {
       });
     }
     if (ordenPos !== "favoritos") {
-      const labels: Record<"nombre" | "precio_asc" | "precio_desc" | "stock_desc", string> = {
+      const labels: Record<Exclude<OrdenPos, "favoritos">, string> = {
         nombre: "Nombre A–Z",
         precio_asc: "Menor precio",
         precio_desc: "Mayor precio",
@@ -665,68 +773,25 @@ export function PanelPos() {
     [lineas, listaActiva],
   );
 
-  const subtotal = useMemo(
+  const calculo = useMemo(
     () =>
-      lineasConLista.reduce(
-        (acc, l) => acc + calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
-        0,
-      ),
-    [lineasConLista],
+      calcularCobroPos({
+        lineas: lineasConLista,
+        descuentoBps,
+        tramos,
+        medios,
+      }),
+    [descuentoBps, lineasConLista, medios, tramos],
   );
-  const descuentoCentavos = useMemo(
-    () => aplicarBpsHalfUp(subtotal, descuentoBps),
-    [subtotal, descuentoBps],
-  );
-  const baseNeta = Math.max(0, subtotal - descuentoCentavos);
-
-  const ajustePagoCentavos = useMemo(() => {
-    if (tramos.length !== 1) return 0;
-    const medio = medios.find((m) => m.codigo === tramos[0]?.codigo);
-    if (!medio || medio.ajuste_bps === 0) return 0;
-    return aplicarBpsHalfUp(baseNeta, medio.ajuste_bps);
-  }, [tramos, medios, baseNeta]);
-
-  const totalNeto = Math.max(0, baseNeta + ajustePagoCentavos);
-
-  const ivaTotalEstimado = useMemo(
-    () =>
-      lineasConLista.reduce(
-        (acc, l) =>
-          acc +
-          calcularIvaIncluido(
-            calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli),
-            l.alicuota_iva_bps,
-          ),
-        0,
-      ),
-    [lineasConLista],
-  );
-
-  const hayTramoInvalido = useMemo(() => {
-    if (tramos.length <= 1) return false;
-    return tramos.some((t) => {
-      const txt = t.montoTexto.trim();
-      return txt !== "" && parsearCentavosEs(txt) === null;
-    });
-  }, [tramos]);
-
-  const sumaTramosMulti = useMemo(() => {
-    if (tramos.length <= 1) return totalNeto;
-    return tramos.reduce((acc, t) => acc + (parsearCentavosEs(t.montoTexto) ?? 0), 0);
-  }, [tramos, totalNeto]);
-
-  const diferenciaMulti = totalNeto - sumaTramosMulti;
-  const faltanteMulti = Math.max(0, diferenciaMulti);
-  const excedenteMulti = Math.max(0, -diferenciaMulti);
-  const pagoMixtoDescuadrado =
-    tramos.length > 1 && (hayTramoInvalido || diferenciaMulti !== 0);
 
   const clienteSeleccionado = useMemo(
     () => clientes.find((c) => c.id === clienteId) ?? null,
     [clientes, clienteId],
   );
   const alertaRg5700 =
-    arcaActiva && requiereIdentificacionConsumidorFinal(totalNeto, clienteSeleccionado?.documento);
+    arcaActiva &&
+    requiereIdentificacionConsumidorFinal(calculo.totalNeto, clienteSeleccionado?.documento);
+  const faltaClienteRequerido = calculo.requiereClientePorMedio && clienteId === null;
 
   const abonadoCentavos = useMemo(
     () => (abonadoTexto.trim() ? parsearCentavosEs(abonadoTexto) : null),
@@ -734,23 +799,19 @@ export function PanelPos() {
   );
 
   const vueltoOFaltante = useMemo(() => {
-    if (abonadoCentavos === null) return null;
-    return abonadoCentavos - totalNeto;
-  }, [abonadoCentavos, totalNeto]);
+    if (!calculo.hayEfectivo || calculo.montoEfectivo <= 0 || abonadoCentavos === null) {
+      return null;
+    }
+    return abonadoCentavos - calculo.montoEfectivo;
+  }, [abonadoCentavos, calculo.hayEfectivo, calculo.montoEfectivo]);
 
-  const billetesRapidos = useMemo(() => {
-    if (totalNeto <= 0) return [];
-    const base = [100_000, 200_000, 500_000, 1_000_000, 2_000_000];
-    const sugeridos = new Set<number>([totalNeto]);
-    for (const step of [50_000, 100_000, 500_000, 1_000_000]) {
-      const red = Math.ceil(totalNeto / step) * step;
-      if (red > totalNeto) sugeridos.add(red);
-    }
-    for (const b of base) {
-      if (b > totalNeto && sugeridos.size < 4) sugeridos.add(b);
-    }
-    return Array.from(sugeridos).sort((a, b) => a - b).slice(0, 4);
-  }, [totalNeto]);
+  const billetesRapidos = useMemo(
+    () =>
+      calculo.hayEfectivo
+        ? calcularBilletesRapidos(calculo.montoEfectivo, denominaciones)
+        : [],
+    [calculo.hayEfectivo, calculo.montoEfectivo, denominaciones],
+  );
 
   const persistir = useCallback(
     async (
@@ -760,26 +821,30 @@ export function PanelPos() {
       n = nota,
       presId = presupuestoId,
     ) => {
-      limpiarIdempotenciaVenta("caja-1");
+      limpiarIdempotenciaVenta(claveSesion);
       lineasRef.current = nuevasLineas;
       setLineas(nuevasLineas);
-      try {
-        await guardarCarritoActivo({
-          lineas: nuevasLineas,
-          descuento_bps: descBps,
-          cliente_id: cli,
-          nota: n,
-          presupuesto_origen_id: presId,
-        });
-      } catch (err) {
-        notificar({
-          id: "pos-guardar-ticket-error",
-          tono: "error",
-          texto: extraerMensajeError(err, "No se pudo guardar el ticket."),
-        });
-      }
+      const snapshot = {
+        lineas: nuevasLineas,
+        descuento_bps: descBps,
+        cliente_id: cli,
+        nota: n,
+        presupuesto_origen_id: presId,
+      };
+      await colaGuardadoRef.current.encolar(async () => {
+        try {
+          await guardarCarritoActivo(snapshot, claveSesion);
+        } catch (err) {
+          if (!montadoRef.current) return;
+          notificar({
+            id: "pos-guardar-ticket-error",
+            tono: "error",
+            texto: extraerMensajeError(err, "No se pudo guardar el ticket."),
+          });
+        }
+      });
     },
-    [descuentoBps, clienteId, nota, presupuestoId],
+    [claveSesion, clienteId, descuentoBps, nota, presupuestoId],
   );
 
   async function agregarProducto(p: ProductoPos) {
@@ -805,9 +870,13 @@ export function PanelPos() {
         return;
       }
     }
-    const delta =
-      restante !== null && restante < p.paso_milli ? restante : p.paso_milli;
-    const existente = actuales.find((l) => l.producto_id === p.id);
+    const delta = restante !== null && restante < p.paso_milli ? restante : p.paso_milli;
+    const existente = actuales.find((l) => l.producto_id === p.id && !l.variante_id);
+    if (existente) {
+      setCantidadesDraft((prev) =>
+        existente.linea_id in prev ? quitarClaveDraft(prev, existente.linea_id) : prev,
+      );
+    }
     const nuevas = existente
       ? actuales.map((l) =>
           l.linea_id === existente.linea_id
@@ -857,6 +926,7 @@ export function PanelPos() {
   }
 
   function cambiarCantidadLinea(lineaId: string, deltaMilli: number) {
+    setCantidadesDraft((prev) => (lineaId in prev ? quitarClaveDraft(prev, lineaId) : prev));
     const linea = lineasRef.current.find((l) => l.linea_id === lineaId);
     if (!linea) return;
     let deltaEfectivo = deltaMilli;
@@ -929,7 +999,9 @@ export function PanelPos() {
     if (!permitirNeg && controlaStk && !esCombo && stockTotal !== undefined) {
       const otras = lineasRef.current.reduce(
         (acc, l) =>
-          l.linea_id !== lineaId && l.producto_id === linea.producto_id ? acc + l.cantidad_milli : acc,
+          l.linea_id !== lineaId && l.producto_id === linea.producto_id
+            ? acc + l.cantidad_milli
+            : acc,
         0,
       );
       const maxDisponible = Math.max(0, stockTotal - otras);
@@ -958,6 +1030,7 @@ export function PanelPos() {
   }
 
   function ajustarLineaAStock(lineaId: string, maxMilli: number) {
+    setCantidadesDraft((prev) => (lineaId in prev ? quitarClaveDraft(prev, lineaId) : prev));
     const nuevas =
       maxMilli <= 0
         ? lineasRef.current.filter((l) => l.linea_id !== lineaId)
@@ -967,14 +1040,68 @@ export function PanelPos() {
     void persistir(nuevas);
   }
 
+  function cambiarNotaLinea(lineaId: string, notaNueva: string) {
+    limpiarIdempotenciaVenta(claveSesion);
+    const nuevas = lineasRef.current.map((l) =>
+      l.linea_id === lineaId ? { ...l, nota: notaNueva } : l,
+    );
+    lineasRef.current = nuevas;
+    setLineas(nuevas);
+    if (notaLineaTimerRef.current !== null) window.clearTimeout(notaLineaTimerRef.current);
+    notaLineaTimerRef.current = window.setTimeout(() => {
+      notaLineaTimerRef.current = null;
+      void persistir(lineasRef.current);
+    }, 300);
+  }
+
+  function seleccionarVarianteLinea(lineaId: string, variante: VarianteProducto | null) {
+    const actuales = lineasRef.current;
+    const linea = actuales.find((l) => l.linea_id === lineaId);
+    if (!linea) return;
+    const prod = linea.producto_id !== null ? productosPorId.get(linea.producto_id) : undefined;
+    const precioBase = prod?.precio_centavos ?? linea.precio_orig_centavos;
+    const precioConVar = variante
+      ? Math.max(0, precioBase + variante.precio_extra_centavos)
+      : precioBase;
+    const etiquetaVar = variante
+      ? formatearEtiquetaVariante(variante.atributos_json, variante.sku_variante)
+      : (prod?.variante ?? "");
+    const nuevas = actuales.map((l) =>
+      l.linea_id === lineaId
+        ? {
+            ...l,
+            variante_id: variante?.id ?? null,
+            variante: etiquetaVar,
+            precio_orig_centavos: precioConVar,
+            precio_unit_centavos: precioConVar,
+            stock_milli: variante ? variante.stock_milli : (prod?.stock_milli ?? l.stock_milli),
+          }
+        : l,
+    );
+    void persistir(nuevas);
+  }
+
   const procesarCodigoEscaneado = useCallback(
     async (raw: string) => {
       if (!enEntornoTauri()) return;
+      if (estadoTurno === "cerrada") {
+        notificar({
+          id: "pos-turno-cerrado-aviso",
+          tono: "aviso",
+          texto: "Caja cerrada: abrí un turno en Caja antes de cobrar.",
+          accion: { etiqueta: "Abrir caja", onClick: irACaja },
+        });
+      }
       const parsed = parsearCodigoEscaner(raw);
       if (parsed.tipo === "presupuesto") {
         try {
           const carrito = await prepararConversionPresupuesto(parsed.id, false, false);
-          await guardarCarritoActivo(carrito);
+          await colaGuardadoRef.current.encolar(() => guardarCarritoActivo(carrito, claveSesion));
+          setListaPrecioId(null);
+          setTokenAutorizacion(null);
+          setAutorizadoPor(null);
+          setAbonadoTexto("");
+          setCantidadesDraft({});
           await cargarInicial();
           reproducirBeepEscaner("ok", cfgHid.sonido_habilitado);
           notificar({
@@ -1020,9 +1147,6 @@ export function PanelPos() {
           reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
           if (puedeAltaRapida) {
             setAltaCodigo(codigo);
-            setAltaNombre("");
-            setAltaPrecio("");
-            setAltaStock("1");
             notificar({
               id: "pos-codigo-no-encontrado",
               tono: "info",
@@ -1080,9 +1204,14 @@ export function PanelPos() {
             avisoStockBajo = true;
           }
         }
-        const existente = actuales.find((l) => l.producto_id === res.producto_id);
+        const existente = actuales.find((l) => l.producto_id === res.producto_id && !l.variante_id);
         const nuevaLineaId =
           existente?.linea_id ?? `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        if (existente) {
+          setCantidadesDraft((prev) =>
+            existente.linea_id in prev ? quitarClaveDraft(prev, existente.linea_id) : prev,
+          );
+        }
         const notaLinea =
           parsed.tipo === "gs1" && (parsed.lote || parsed.vencimiento)
             ? `Lote ${parsed.lote ?? "—"}${parsed.vencimiento ? ` · Vto ${parsed.vencimiento}` : ""}`
@@ -1149,7 +1278,16 @@ export function PanelPos() {
         });
       }
     },
-    [cargarInicial, cfgHid.sonido_habilitado, persistir, productosPorId, puedeAltaRapida],
+    [
+      cargarInicial,
+      cfgHid.sonido_habilitado,
+      claveSesion,
+      estadoTurno,
+      irACaja,
+      persistir,
+      productosPorId,
+      puedeAltaRapida,
+    ],
   );
 
   const manejarCodigoEscaneado = useCallback(
@@ -1183,6 +1321,95 @@ export function PanelPos() {
     await cargarCatalogoPos(busqueda, categoriaFiltroId, ocultarSinStock);
   }
 
+  const manejarGenerarCobroDigital = useCallback(
+    async (tramoId: string) => {
+      if (generandoCobroRef.current) return;
+      if (enEntornoTauri() && estadoTurno === "cerrada") {
+        notificar({
+          id: "pos-cobro-caja-cerrada",
+          tono: "error",
+          texto: "Abrí un turno de caja antes de generar un cobro digital.",
+          accion: { etiqueta: "Abrir caja", onClick: irACaja },
+        });
+        return;
+      }
+      const tramo = tramos.find((t) => t.id === tramoId && esCodigoCobroDigital(t.codigo));
+      if (!tramo) return;
+
+      const monto =
+        tramos.length === 1 ? calculo.totalNeto : parsearCentavosEs(tramo.montoTexto);
+      if (monto === null || monto <= 0) {
+        notificar({
+          id: "pos-cobro-monto-vacio",
+          tono: "error",
+          texto:
+            tramos.length > 1
+              ? "Ingresá un monto mayor a cero en el tramo digital antes de generar el cobro."
+              : "El total debe ser mayor a cero para generar el cobro digital.",
+        });
+        return;
+      }
+
+      const ref = `POS-${Date.now()}`;
+      generandoCobroRef.current = true;
+      setGenerandoCobro(true);
+      try {
+        if (tramo.codigo.includes("point")) {
+          const cobro = await crearIntencionMercadopagoPoint({
+            monto_centavos: monto,
+            referencia: ref,
+            descripcion: "Venta en mostrador",
+          });
+          setCobroModal({
+            titulo: "Cobro con Mercado Pago Point",
+            monto,
+            payload: cobro.qr_payload,
+            geo: cobro.qr_geometria,
+            cobro,
+            tramoId: tramo.id,
+            tramoMixto: tramos.length > 1,
+          });
+        } else if (tramo.codigo.includes("mercado") || tramo.codigo.includes("mp")) {
+          const cobro = await crearOrdenMercadopagoQr({
+            monto_centavos: monto,
+            referencia: ref,
+            descripcion: "Venta en mostrador",
+          });
+          setCobroModal({
+            titulo: "Cobro con Mercado Pago QR",
+            monto,
+            payload: cobro.qr_payload,
+            geo: cobro.qr_geometria,
+            cobro,
+            tramoId: tramo.id,
+            tramoMixto: tramos.length > 1,
+          });
+        } else {
+          const qr = await generarQrCobro(monto, ref);
+          setCobroModal({
+            titulo: "Cobro con QR Transferencias 3.0",
+            monto,
+            payload: qr.payload,
+            geo: qr.qr_geometria,
+            cobro: null,
+            tramoId: tramo.id,
+            tramoMixto: tramos.length > 1,
+          });
+        }
+      } catch (err) {
+        notificar({
+          id: "pos-cobro-digital-error",
+          tono: "error",
+          texto: extraerMensajeError(err, "No se pudo generar el cobro digital."),
+        });
+      } finally {
+        generandoCobroRef.current = false;
+        setGenerandoCobro(false);
+      }
+    },
+    [calculo.totalNeto, estadoTurno, irACaja, tramos],
+  );
+
   const manejarCobrar = useCallback(async () => {
     if (cobrandoRef.current) return;
     if (!enEntornoTauri()) {
@@ -1214,15 +1441,40 @@ export function PanelPos() {
       descRef.current?.focus();
       return;
     }
-    if (pagoMixtoDescuadrado) {
+    if (calculo.pagoMixtoDescuadrado) {
       notificar({
         id: "pos-pago-descuadrado",
         tono: "error",
-        texto: hayTramoInvalido
+        texto: calculo.hayTramoInvalido
           ? "Revisá los importes de los medios de pago."
-          : excedenteMulti > 0
-            ? `Los pagos exceden el total por ${formatearCentavosEs(excedenteMulti)}.`
-            : `Falta cubrir ${formatearCentavosEs(faltanteMulti)} en los medios de pago.`,
+          : calculo.excedenteMulti > 0
+            ? `Los pagos exceden el total por ${formatearCentavosEs(calculo.excedenteMulti)}.`
+            : `Falta cubrir ${formatearCentavosEs(calculo.faltanteParaUltimoTramo)} en los medios de pago.`,
+      });
+      return;
+    }
+    if (faltaClienteRequerido) {
+      notificar({
+        id: "pos-requiere-cliente",
+        tono: "error",
+        texto: !cuentasCorrientesActivas
+          ? "El módulo de Cuentas Corrientes está desactivado en Configuración."
+          : "Seleccioná un cliente para cobrar con este medio de pago.",
+      });
+      clienteRef.current?.querySelector("input")?.focus();
+      return;
+    }
+    if (
+      calculo.hayEfectivo &&
+      calculo.montoEfectivo > 0 &&
+      abonadoCentavos !== null &&
+      abonadoCentavos > 0 &&
+      abonadoCentavos < calculo.montoEfectivo
+    ) {
+      notificar({
+        id: "pos-efectivo-insuficiente",
+        tono: "error",
+        texto: "El efectivo abonado no cubre la porción en efectivo.",
       });
       return;
     }
@@ -1235,12 +1487,26 @@ export function PanelPos() {
       });
       return;
     }
+
+    if (descTimerRef.current !== null) {
+      window.clearTimeout(descTimerRef.current);
+      descTimerRef.current = null;
+    }
+    if (notaTimerRef.current !== null) {
+      window.clearTimeout(notaTimerRef.current);
+      notaTimerRef.current = null;
+    }
+    if (notaLineaTimerRef.current !== null) {
+      window.clearTimeout(notaLineaTimerRef.current);
+      notaLineaTimerRef.current = null;
+    }
+
     const pagos =
       tramos.length === 1
         ? [
             {
               medio_pago_codigo: tramos[0]?.codigo ?? "efectivo",
-              monto_centavos: totalNeto,
+              monto_centavos: calculo.totalNeto,
               cuotas: tramos[0]?.cuotas ?? 1,
               referencia: tramos[0]?.referencia ?? "",
             },
@@ -1251,7 +1517,7 @@ export function PanelPos() {
             cuotas: t.cuotas,
             referencia: t.referencia,
           }));
-    const abonado = abonadoCentavos ?? 0;
+    const abonado = calculo.hayEfectivo ? (abonadoCentavos ?? 0) : 0;
 
     cobrandoRef.current = true;
     setCobrando(true);
@@ -1280,20 +1546,15 @@ export function PanelPos() {
         abonado_centavos: abonado,
         nota,
         presupuesto_origen_id: presupuestoId,
-        clave_sesion_carrito: "caja-1",
+        clave_sesion_carrito: claveSesion,
         token_autorizacion: tokenAutorizacion,
       });
       setTokenAutorizacion(null);
       setAutorizadoPor(null);
-      try {
-        const dto = await obtenerComprobanteVenta(venta.id);
-        setUltimaVenta(comprobanteDtoADatos(dto, "venta"));
-      } catch {
-        setUltimaVenta(ventaAComprobante(venta, perfil, "venta"));
-      }
-      await cargarInicial();
-      emitirDatosActualizados();
+      setListaPrecioId(null);
+      setCantidadesDraft({});
       setAbonadoTexto("");
+      setNotaAbierta(false);
       setTramos([
         {
           id: "p-1",
@@ -1303,24 +1564,33 @@ export function PanelPos() {
           referencia: "",
         },
       ]);
-      if (venta.advertencia_impresion) {
-        notificar({
-          id: "pos-venta-ok",
-          tono: "aviso",
-          texto: `Venta #${venta.id} cobrada (${formatearCentavosEs(venta.total_centavos)}). Impresión: ${venta.advertencia_impresion}`,
-        });
-      } else {
-        notificar({
-          id: "pos-venta-ok",
-          tono: "exito",
-          texto: `Venta #${venta.id} cobrada: ${formatearCentavosEs(venta.total_centavos)}`,
-        });
+      try {
+        const dto = await obtenerComprobanteVenta(venta.id);
+        setUltimaVenta(comprobanteDtoADatos(dto, "venta"));
+      } catch {
+        setUltimaVenta(ventaAComprobante(venta, perfil, "venta"));
       }
+      await cargarInicial();
+      emitirDatosActualizados();
+      setFocoBusquedaPendiente(true);
+      setVentaToastPendiente(
+        venta.advertencia_impresion
+          ? {
+              tono: "aviso",
+              texto: `Venta #${venta.id} cobrada (${formatearCentavosEs(venta.total_centavos)}). Impresión: ${venta.advertencia_impresion}`,
+            }
+          : {
+              tono: "exito",
+              texto: `Venta #${venta.id} cobrada: ${formatearCentavosEs(venta.total_centavos)}`,
+            },
+      );
     } catch (err) {
       notificar({
         id: "pos-venta-error",
         tono: "error",
         texto: extraerMensajeError(err, "No se pudo confirmar la venta."),
+        accion:
+          estadoTurno === "cerrada" ? { etiqueta: "Abrir caja", onClick: irACaja } : undefined,
       });
     } finally {
       cobrandoRef.current = false;
@@ -1328,25 +1598,26 @@ export function PanelPos() {
     }
   }, [
     abonadoCentavos,
+    calculo,
     cargarInicial,
+    claveSesion,
     clienteId,
+    cuentasCorrientesActivas,
     descuentoBps,
     errorDescuento,
-    excedenteMulti,
-    faltanteMulti,
-    hayTramoInvalido,
+    estadoTurno,
+    faltaClienteRequerido,
+    irACaja,
     lineasConExcesoStock,
     listaActiva,
     listaPrecioId,
     listasActivas,
     medios,
     nota,
-    pagoMixtoDescuadrado,
     perfil,
     presupuestoId,
     puedeDescuento,
     tokenAutorizacion,
-    totalNeto,
     tramos,
   ]);
 
@@ -1368,13 +1639,17 @@ export function PanelPos() {
       return;
     }
     try {
-      const res = await aparcarCarrito("", {
-        lineas: lineasRef.current,
-        descuento_bps: descuentoBps,
-        cliente_id: clienteId,
-        nota,
-        presupuesto_origen_id: presupuestoId,
-      });
+      const res = await aparcarCarrito(
+        "",
+        {
+          lineas: lineasRef.current,
+          descuento_bps: descuentoBps,
+          cliente_id: clienteId,
+          nota,
+          presupuesto_origen_id: presupuestoId,
+        },
+        claveSesion,
+      );
       lineasRef.current = res.activo.lineas;
       setLineas(res.activo.lineas);
       setEsperas(res.esperas);
@@ -1387,9 +1662,10 @@ export function PanelPos() {
       setNota(res.activo.nota);
       setNotaAbierta(false);
       setPresupuestoId(res.activo.presupuesto_origen_id);
+      setListaPrecioId(null);
       setCantidadesDraft({});
       setAbonadoTexto("");
-      limpiarIdempotenciaVenta("caja-1");
+      limpiarIdempotenciaVenta(claveSesion);
       notificar({ id: "pos-espera-ok", tono: "exito", texto: "Ticket dejado en espera." });
     } catch (err) {
       notificar({
@@ -1398,7 +1674,90 @@ export function PanelPos() {
         texto: extraerMensajeError(err, "No se pudo dejar el ticket en espera."),
       });
     }
-  }, [clienteId, descuentoBps, nota, presupuestoId]);
+  }, [claveSesion, clienteId, descuentoBps, nota, presupuestoId]);
+
+  const manejarRetomarEspera = useCallback(
+    async (esperaId: number) => {
+      try {
+        const res = await retomarCarrito(esperaId, claveSesion);
+        lineasRef.current = res.activo.lineas;
+        setLineas(res.activo.lineas);
+        setEsperas(res.esperas);
+        setDescuentoTexto(
+          res.activo.descuento_bps === 0
+            ? "0"
+            : formatearBpsEs(res.activo.descuento_bps, 2).replace("%", ""),
+        );
+        setClienteId(res.activo.cliente_id);
+        setNota(res.activo.nota);
+        setNotaAbierta(Boolean(res.activo.nota.trim()));
+        setPresupuestoId(res.activo.presupuesto_origen_id);
+        setListaPrecioId(null);
+        setCantidadesDraft({});
+        setAbonadoTexto("");
+        limpiarIdempotenciaVenta(claveSesion);
+      } catch (err) {
+        notificar({
+          id: "pos-retomar-error",
+          tono: "error",
+          texto: extraerMensajeError(err, "No se pudo retomar el ticket."),
+        });
+      }
+    },
+    [claveSesion],
+  );
+
+  // Descarta una espera usando comandos IPC existentes preservando el ticket activo sin pérdidas.
+  const manejarDescartarEspera = useCallback(
+    async (espera: CarritoEspera) => {
+      try {
+        const teniaActivo = lineasRef.current.length > 0;
+        const idsPrevios = new Set(esperas.map((e) => e.id));
+        const res1 = await retomarCarrito(espera.id, claveSesion);
+        let resFinal = res1;
+
+        await colaGuardadoRef.current.encolar(() =>
+          guardarCarritoActivo(ESTADO_CARRITO_VACIO, claveSesion),
+        );
+
+        if (teniaActivo) {
+          const autoEspera = res1.esperas.find((e) => !idsPrevios.has(e.id));
+          if (autoEspera) {
+            resFinal = await retomarCarrito(autoEspera.id, claveSesion);
+          }
+        } else {
+          resFinal = { activo: ESTADO_CARRITO_VACIO, esperas: res1.esperas };
+        }
+
+        lineasRef.current = resFinal.activo.lineas;
+        setLineas(resFinal.activo.lineas);
+        setEsperas(resFinal.esperas);
+        setDescuentoTexto(
+          resFinal.activo.descuento_bps === 0
+            ? "0"
+            : formatearBpsEs(resFinal.activo.descuento_bps, 2).replace("%", ""),
+        );
+        setClienteId(resFinal.activo.cliente_id);
+        setNota(resFinal.activo.nota);
+        setNotaAbierta(Boolean(resFinal.activo.nota.trim()));
+        setPresupuestoId(resFinal.activo.presupuesto_origen_id);
+        setCantidadesDraft({});
+        limpiarIdempotenciaVenta(claveSesion);
+        notificar({
+          id: "pos-espera-borrada",
+          tono: "info",
+          texto: `Ticket en espera “${espera.etiqueta}” descartado.`,
+        });
+      } catch (err) {
+        notificar({
+          id: "pos-espera-borrar-error",
+          tono: "error",
+          texto: extraerMensajeError(err, "No se pudo descartar el ticket en espera."),
+        });
+      }
+    },
+    [claveSesion, esperas],
+  );
 
   const manejarGuardarPresupuesto = useCallback(async () => {
     if (lineasRef.current.length === 0) {
@@ -1470,7 +1829,11 @@ export function PanelPos() {
         void manejarAparcar();
       } else if (ev.key === "F8") {
         ev.preventDefault();
-        descRef.current?.focus();
+        if (!puedeDescuento && !tokenAutorizacion) {
+          setModalSupAbierto(true);
+        } else {
+          descRef.current?.focus();
+        }
       } else if (ev.key === "F9") {
         ev.preventDefault();
         void manejarGuardarPresupuesto();
@@ -1493,28 +1856,14 @@ export function PanelPos() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [manejarAparcar, manejarCobrar, manejarGuardarPresupuesto, ultimaVenta]);
-
-  useEffect(() => {
-    const dlg = altaDlgRef.current;
-    if (!dlg) return;
-    if (altaCodigo !== null && !dlg.open) dlg.showModal();
-    if (altaCodigo === null && dlg.open) dlg.close();
-  }, [altaCodigo]);
-
-  useEffect(() => {
-    const dlg = altaDlgRef.current;
-    return () => {
-      if (dlg?.open) dlg.close();
-    };
-  }, []);
-
-  useModalAccesible({
-    abierto: altaCodigo !== null,
-    contenedor: altaDlgRef,
-    focoInicial: "#alta-rapida-nom",
-    alEscape: creandoAlta ? undefined : () => setAltaCodigo(null),
-  });
+  }, [
+    manejarAparcar,
+    manejarCobrar,
+    manejarGuardarPresupuesto,
+    puedeDescuento,
+    tokenAutorizacion,
+    ultimaVenta,
+  ]);
 
   const opcionesClientes = useMemo(
     () =>
@@ -1567,7 +1916,6 @@ export function PanelPos() {
 
   return (
     <div className={`pos-shell movil-${vistaMovilPos}`}>
-      {/* Selector móvil Catálogo / Ticket (< 1024px) */}
       <div className="pos-mobile-tabs" role="tablist" aria-label="Vista del punto de venta">
         <button
           type="button"
@@ -1589,901 +1937,249 @@ export function PanelPos() {
         </button>
       </div>
 
-      {/* Columna izquierda: búsqueda, filtros agrupados colapsables y grilla scrollable */}
-      <section className="pos-izq" aria-label="Catálogo de productos">
-        <FiltrosColapsables
-          ariaLabel="Filtros del catálogo de venta"
-          claveStorage="mostrador_pos_filtros_abiertos"
-          abiertoPorDefecto={false}
-          filtrosActivos={filtrosActivosPos}
-          onLimpiarTodo={limpiarFiltrosPos}
-          buscador={
-            <form
-              onSubmit={(e) => void manejarBuscar(e)}
-              className="acciones-fila"
-              style={{ flexWrap: "nowrap", width: "100%" }}
-            >
-              <input
-                ref={searchRef}
-                type="search"
-                data-scanner-ok="true"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="Buscar producto, código o escanear… (F2)"
-                aria-label="Buscar producto"
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
-                style={{ flex: 1, minWidth: 0 }}
-              />
-              <button type="submit" className="btn btn-sm">
-                Buscar
-              </button>
-            </form>
-          }
-        >
-          <div className="campo">
-            <label htmlFor="pos-filtro-cat">Categoría</label>
-            <Combobox
-              id="pos-filtro-cat"
-              opciones={opcionesCategorias}
-              valor={categoriaFiltroId}
-              placeholder="Todas las categorías"
-              onChange={(val) => {
-                setCategoriaFiltroId(val);
-                void cargarCatalogoPos(busqueda, val, ocultarSinStock);
-              }}
-            />
-          </div>
-          <div className="campo">
-            <span>Vista rápida</span>
-            <SegmentedControl
-              ariaLabel="Vista de productos"
-              valor={vistaPos}
-              onChange={(v) => {
-                setVistaPos(v);
-                persistirPrefPos({ vistaPos: v });
-              }}
-              opciones={[
-                { valor: "todos", etiqueta: "Todos" },
-                { valor: "favoritos", etiqueta: "Favoritos" },
-              ]}
-            />
-          </div>
-          <Select
-            id="pos-filtro-orden"
-            etiqueta="Ordenar por"
-            value={ordenPos}
-            onChange={(e) => {
-              const siguiente = e.target.value as
-                | "favoritos"
-                | "nombre"
-                | "precio_asc"
-                | "precio_desc"
-                | "stock_desc";
-              setOrdenPos(siguiente);
-              persistirPrefPos({ ordenPos: siguiente });
-            }}
-            opciones={[
-              { valor: "favoritos", etiqueta: "Favoritos primero" },
-              { valor: "nombre", etiqueta: "Nombre (A–Z)" },
-              { valor: "precio_asc", etiqueta: "Menor precio" },
-              { valor: "precio_desc", etiqueta: "Mayor precio" },
-              { valor: "stock_desc", etiqueta: "Mayor stock" },
-            ]}
-          />
-          <Switch
-            etiqueta="Ocultar sin stock"
-            activo={ocultarSinStock}
-            onChange={(v) => {
-              setOcultarSinStock(v);
-              persistirPrefPos({ ocultarSinStock: v });
-              void cargarCatalogoPos(busqueda, categoriaFiltroId, v);
-            }}
-          />
-          <Switch
-            etiqueta="Solo bajo stock"
-            activo={soloBajoStock}
-            onChange={setSoloBajoStock}
-          />
-          {combosActivos && (
-            <Switch etiqueta="Solo combos" activo={soloCombos} onChange={setSoloCombos} />
-          )}
-          {balanzaActiva && (
-            <Switch
-              etiqueta="Solo pesables"
-              activo={soloPesables}
-              onChange={setSoloPesables}
-            />
-          )}
-        </FiltrosColapsables>
+      <PosCatalogo
+        searchRef={searchRef}
+        busqueda={busqueda}
+        onBusquedaChange={setBusqueda}
+        onBuscarSubmit={(e) => void manejarBuscar(e)}
+        categoriaFiltroId={categoriaFiltroId}
+        opcionesCategorias={opcionesCategorias}
+        onCategoriaChange={(val) => {
+          setCategoriaFiltroId(val);
+          void cargarCatalogoPos(busqueda, val, ocultarSinStock);
+        }}
+        vistaPos={vistaPos}
+        onVistaPosChange={(v) => {
+          setVistaPos(v);
+          persistirPrefPos({ vistaPos: v });
+        }}
+        ordenPos={ordenPos}
+        onOrdenPosChange={(siguiente) => {
+          setOrdenPos(siguiente);
+          persistirPrefPos({ ordenPos: siguiente });
+        }}
+        ocultarSinStock={ocultarSinStock}
+        onOcultarSinStockChange={(v) => {
+          setOcultarSinStock(v);
+          persistirPrefPos({ ocultarSinStock: v });
+          void cargarCatalogoPos(busqueda, categoriaFiltroId, v);
+        }}
+        soloBajoStock={soloBajoStock}
+        onSoloBajoStockChange={setSoloBajoStock}
+        combosActivos={combosActivos}
+        soloCombos={soloCombos}
+        onSoloCombosChange={setSoloCombos}
+        balanzaActiva={balanzaActiva}
+        soloPesables={soloPesables}
+        onSoloPesablesChange={setSoloPesables}
+        filtrosActivosPos={filtrosActivosPos}
+        onLimpiarFiltros={limpiarFiltrosPos}
+        totalCatalogoCargado={productos.length}
+        productosVisibles={productosVisibles}
+        lineas={lineas}
+        cantidadEnTicketPorId={cantidadEnTicketPorId}
+        thumbs={thumbs}
+        listaActiva={listaActiva}
+        stockRestanteDe={stockRestanteDe}
+        onAgregarProducto={(p) => void agregarProducto(p)}
+        esperas={esperas}
+        onRetomarEspera={(id) => void manejarRetomarEspera(id)}
+        onSolicitarBorrarEspera={(es) => setEsperaABorrar(es)}
+      />
 
-        <div className="pos-productos-scroll">
-          {productosVisibles.length === 0 ? (
-            <EmptyState
-              icono={<ShoppingCart size={26} />}
-              titulo="No hay productos para este filtro"
-              descripcion="Probá cambiando la búsqueda o limpiando los filtros."
-              accion={
-                filtrosActivosPos.length > 0 ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={limpiarFiltrosPos}
-                  >
-                    Limpiar filtros
-                  </button>
-                ) : undefined
-              }
-            />
-          ) : (
-            <div className="pos-productos-grid">
-              {productosVisibles.map((p) => {
-                const restante = stockRestanteDe(p, lineas);
-                const sinStockInicial =
-                  !p.permitir_stock_negativo &&
-                  p.controla_stock &&
-                  !p.es_combo &&
-                  p.stock_milli <= 0;
-                const agotadoEnTicket =
-                  !sinStockInicial && restante !== null && restante <= 0;
-                const bloqueado = sinStockInicial || agotadoEnTicket;
-                const umbralBajo =
-                  p.stock_min_milli && p.stock_min_milli > 0 ? p.stock_min_milli : 5000;
-                const stockBajo =
-                  !sinStockInicial &&
-                  !agotadoEnTicket &&
-                  p.controla_stock &&
-                  !p.es_combo &&
-                  (restante ?? p.stock_milli) <= umbralBajo;
-                const enTicket = cantidadEnTicketPorId.get(p.id) ?? 0;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="pos-prod-card"
-                    disabled={bloqueado}
-                    aria-disabled={bloqueado}
-                    title={
-                      sinStockInicial
-                        ? `${p.nombre}: sin stock disponible.`
-                        : agotadoEnTicket
-                          ? `${p.nombre}: ya agregaste todo el stock disponible (${formatearMilesimasEs(p.stock_milli)} ${p.unidad}).`
-                          : p.nombre
-                    }
-                    onClick={() => void agregarProducto(p)}
-                  >
-                    <MiniaturaProducto
-                      src={p.imagen_hash ? thumbs[p.imagen_hash] : undefined}
-                      alt={p.imagen_alt || p.nombre}
-                      nombre={p.nombre}
-                      tamano={36}
-                    />
-                    <div className="pos-prod-body">
-                      <div className="pos-prod-nombre" dir="auto" title={p.nombre}>
-                        {p.nombre}
-                      </div>
-                      <div className="pos-prod-meta mono" title={p.sku}>
-                        {truncarMedio(p.sku, 10)}
-                        {p.controla_stock && !p.es_combo && !sinStockInicial
-                          ? ` · ${formatearMilesimasEs(Math.max(0, restante ?? p.stock_milli))} ${p.unidad}`
-                          : ""}
-                      </div>
-                      <div className="pos-prod-pie">
-                        <strong className="mono pos-prod-precio">
-                          {formatearCentavosEs(
-                            aplicarListaPrecio(p.precio_centavos, listaActiva),
-                          )}
-                        </strong>
-                        {sinStockInicial ? (
-                          <span className="pos-stk-pill err">Sin stock</span>
-                        ) : agotadoEnTicket ? (
-                          <span className="pos-stk-pill warn">
-                            Tope {formatearMilesimasEs(enTicket)}
-                          </span>
-                        ) : stockBajo ? (
-                          <span className="pos-stk-pill warn">Bajo</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {esperas.length > 0 && (
-          <div className="acciones-fila" style={{ paddingTop: 4, borderTop: "1px solid var(--line)" }}>
-            <BadgeEstado tono="warn">En espera</BadgeEstado>
-            {esperas.map((es) => (
-              <button
-                key={es.id}
-                type="button"
-                className="btn btn-sm"
-                onClick={async () => {
-                  try {
-                    const res = await retomarCarrito(es.id);
-                    lineasRef.current = res.activo.lineas;
-                    setLineas(res.activo.lineas);
-                    setEsperas(res.esperas);
-                    setDescuentoTexto(
-                      res.activo.descuento_bps === 0
-                        ? "0"
-                        : formatearBpsEs(res.activo.descuento_bps, 2).replace("%", ""),
-                    );
-                    setClienteId(res.activo.cliente_id);
-                    setNota(res.activo.nota);
-                    setNotaAbierta(Boolean(res.activo.nota.trim()));
-                    setPresupuestoId(res.activo.presupuesto_origen_id);
-                    setCantidadesDraft({});
-                    setAbonadoTexto("");
-                    limpiarIdempotenciaVenta("caja-1");
-                  } catch (err) {
-                    notificar({
-                      id: "pos-retomar-error",
-                      tono: "error",
-                      texto: extraerMensajeError(err, "No se pudo retomar el ticket."),
-                    });
-                  }
-                }}
-              >
-                {es.etiqueta} ({es.estado.lineas.length})
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Columna derecha: renglones + footer sticky con Total y Cobrar (F12) */}
       <section className="pos-der" aria-label="Ticket actual">
-        <div className="pos-ticket-head">
-          <div className="acciones-fila" style={{ gap: 6 }}>
-            <ShoppingCart size={16} aria-hidden="true" />
-            <strong style={{ fontSize: "0.94rem" }}>Ticket ({lineas.length})</strong>
-          </div>
-          <div className="acciones-fila" style={{ gap: 4 }}>
-            <button
-              type="button"
-              className={`btn btn-ghost btn-sm ${notaAbierta ? "btn-filtros-con-activos" : ""}`}
-              title={nota.trim() ? `Nota: ${nota}` : "Agregar nota al ticket"}
-              aria-expanded={notaAbierta}
-              onClick={() => setNotaAbierta((v) => !v)}
-            >
-              <StickyNote size={14} aria-hidden="true" />
-              <span>Nota</span>
-              {nota.trim() && <span className="pos-nota-dot" aria-label="con nota" />}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              title="Vaciar ticket"
-              disabled={lineas.length === 0}
-              onClick={() => setConfirmarVaciar(true)}
-            >
-              <Trash2 size={14} aria-hidden="true" />
-              <span>Vaciar</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              title="Dejar en espera (F6)"
-              onClick={() => void manejarAparcar()}
-            >
-              <Pause size={14} aria-hidden="true" />
-              <span>Espera</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              title="Guardar presupuesto (F9)"
-              onClick={() => void manejarGuardarPresupuesto()}
-            >
-              <span>Presup.</span>
-            </button>
-            {ultimaVenta && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon"
-                aria-label="Reimprimir último comprobante (F10)"
-                title="Reimprimir último (F10)"
-                onClick={() => setModalCompAbierto(true)}
-              >
-                <Printer size={15} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </div>
+        <PosTicketHeader
+          cantidadLineas={lineas.length}
+          estadoTurno={estadoTurno}
+          enTauri={enTauri}
+          turnoId={turnoActivo?.id ?? null}
+          notaAbierta={notaAbierta}
+          tieneNota={Boolean(nota.trim())}
+          puedeReimprimir={ultimaVenta !== null}
+          onAbrirCaja={irACaja}
+          onToggleNota={() => setNotaAbierta((v) => !v)}
+          onVaciar={() => setConfirmarVaciar(true)}
+          onAparcar={() => void manejarAparcar()}
+          onGuardarPresupuesto={() => void manejarGuardarPresupuesto()}
+          onReimprimir={() => setModalCompAbierto(true)}
+        />
 
-        <div className="pos-ticket-scroll">
-          {lineas.length === 0 ? (
-            <EmptyState
-              titulo="Ticket vacío"
-              descripcion="Escaneá un código o tocá un producto para empezar."
-            />
-          ) : (
-            lineasConLista.map((l) => {
-              const subtotalLinea = calcularTotalLinea(l.precio_unit_centavos, l.cantidad_milli);
-              const prod = l.producto_id !== null ? productosPorId.get(l.producto_id) : undefined;
-              const restante = prod ? stockRestanteDe(prod, lineas) : null;
-              const maxExcedido = lineasConExcesoStock.get(l.linea_id);
-              const sinMasStock = restante !== null && restante <= 0;
-              const paso = prod && prod.paso_milli > 0 ? prod.paso_milli : 1000;
-              const labelRestar =
-                paso === 1000
-                  ? `Restar uno de ${l.nombre}`
-                  : `Restar ${formatearMilesimasEs(paso)} ${l.unidad} de ${l.nombre}`;
-              const labelSumar =
-                paso === 1000
-                  ? `Sumar uno de ${l.nombre}`
-                  : `Sumar ${formatearMilesimasEs(paso)} ${l.unidad} de ${l.nombre}`;
-              return (
-                <div
-                  key={l.linea_id}
-                  className={`pos-linea-row ${lineaFlashId === l.linea_id ? "item-recien-agregado" : ""} ${maxExcedido !== undefined ? "con-error-stock" : ""}`}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div
-                      style={{ fontWeight: 600, fontSize: "0.86rem", overflowWrap: "anywhere" }}
-                      dir="auto"
-                    >
-                      {l.nombre}
-                    </div>
-                    <div className="mono" style={{ fontSize: "0.75rem", color: "var(--ink-muted)" }}>
-                      {formatearCentavosEs(l.precio_unit_centavos)} ×{" "}
-                      {formatearMilesimasEs(l.cantidad_milli)} {l.unidad}
-                      {maxExcedido !== undefined && (
-                        <span style={{ color: "var(--err-text)", fontWeight: 600 }}>
-                          {" "}
-                          · Disp. {formatearMilesimasEs(maxExcedido)}
-                        </span>
-                      )}
-                    </div>
-                    {maxExcedido !== undefined && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ marginTop: 4, minHeight: 24, fontSize: "0.72rem" }}
-                        onClick={() => ajustarLineaAStock(l.linea_id, maxExcedido)}
-                      >
-                        {maxExcedido <= 0
-                          ? "Quitar (sin stock)"
-                          : `Ajustar a ${formatearMilesimasEs(maxExcedido)}`}
-                      </button>
-                    )}
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
-                    <strong className="mono" style={{ fontSize: "0.9rem" }}>
-                      {formatearCentavosEs(subtotalLinea)}
-                    </strong>
-                    <div className="pos-linea-controles">
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-icon"
-                        aria-label={labelRestar}
-                        onClick={() => cambiarCantidadLinea(l.linea_id, -paso)}
-                      >
-                        <Minus size={13} aria-hidden="true" />
-                      </button>
-                      <input
-                        type="text"
-                        inputMode={prod?.permite_decimales ? "decimal" : "numeric"}
-                        className="pos-linea-cant mono"
-                        aria-label={`Cantidad de ${l.nombre}`}
-                        value={cantidadesDraft[l.linea_id] ?? formatearMilesimasEs(l.cantidad_milli)}
-                        onChange={(e) =>
-                          setCantidadesDraft((prev) => ({
-                            ...prev,
-                            [l.linea_id]: e.target.value,
-                          }))
-                        }
-                        onBlur={(e) => fijarCantidadLinea(l.linea_id, e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.currentTarget.blur();
-                          } else if (e.key === "Escape") {
-                            setCantidadesDraft((prev) => quitarClaveDraft(prev, l.linea_id));
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-icon"
-                        disabled={sinMasStock}
-                        title={
-                          sinMasStock
-                            ? "No queda más stock disponible para agregar."
-                            : labelSumar
-                        }
-                        aria-label={labelSumar}
-                        onClick={() => cambiarCantidadLinea(l.linea_id, paso)}
-                      >
-                        <Plus size={13} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm btn-icon"
-                        aria-label={`Quitar ${l.nombre}`}
-                        onClick={() =>
-                          void persistir(lineasRef.current.filter((x) => x.linea_id !== l.linea_id))
-                        }
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+        <PosTicketLineas
+          lineas={lineas}
+          lineasConLista={lineasConLista}
+          productosPorId={productosPorId}
+          lineasConExcesoStock={lineasConExcesoStock}
+          cantidadesDraft={cantidadesDraft}
+          lineaFlashId={lineaFlashId}
+          variantesActivas={variantesActivas}
+          seriesActivas={seriesActivas}
+          variantesPorProducto={variantesPorProducto}
+          seriesPorProducto={seriesPorProducto}
+          onSolicitarVariantes={solicitarVariantes}
+          onSolicitarSeries={solicitarSeries}
+          stockRestanteDe={stockRestanteDe}
+          onCambiarCantidad={cambiarCantidadLinea}
+          onDraftCantidadChange={(id, val) =>
+            setCantidadesDraft((prev) => ({ ...prev, [id]: val }))
+          }
+          onFijarCantidad={fijarCantidadLinea}
+          onDescartarDraftCantidad={(id) =>
+            setCantidadesDraft((prev) => quitarClaveDraft(prev, id))
+          }
+          onAjustarAStock={ajustarLineaAStock}
+          onEliminarLinea={(id) => {
+            setCantidadesDraft((prev) => (id in prev ? quitarClaveDraft(prev, id) : prev));
+            void persistir(lineasRef.current.filter((x) => x.linea_id !== id));
+          }}
+          onCambiarNotaLinea={cambiarNotaLinea}
+          onSeleccionarVarianteLinea={seleccionarVarianteLinea}
+        />
 
-        <div className="pos-ticket-footer">
-          {notaAbierta && (
-            <div className="pos-nota-popover">
-              <label htmlFor="pos-nota-ticket" style={{ fontSize: "0.76rem", fontWeight: 600 }}>
-                Nota del ticket
-              </label>
-              <input
-                id="pos-nota-ticket"
-                type="text"
-                maxLength={240}
-                placeholder="Ej.: envío a domicilio, seña, referencia…"
-                value={nota}
-                onChange={(e) => {
-                  const txt = e.target.value;
-                  limpiarIdempotenciaVenta("caja-1");
-                  setNota(txt);
-                  if (notaTimerRef.current !== null) window.clearTimeout(notaTimerRef.current);
-                  notaTimerRef.current = window.setTimeout(() => {
-                    void persistir(lineasRef.current, descuentoBps, clienteId, txt);
-                  }, 300);
-                }}
-                onBlur={() => {
-                  if (notaTimerRef.current !== null) {
-                    window.clearTimeout(notaTimerRef.current);
-                    notaTimerRef.current = null;
-                  }
-                  void persistir(lineasRef.current, descuentoBps, clienteId, nota);
-                }}
-                style={{ minHeight: 32, fontSize: "0.82rem" }}
-              />
-            </div>
-          )}
-
-          <div className="acciones-fila" style={{ flexWrap: "nowrap" }}>
-            <div ref={clienteRef} style={{ flex: 1, minWidth: 0 }}>
-              <Combobox
-                ariaLabel="Cliente"
-                opciones={opcionesClientes}
-                valor={clienteId ? String(clienteId) : ""}
-                placeholder="Consumidor final (F4)"
-                onCrear={(txt) => void crearClienteRapido(txt)}
-                onChange={(val) => {
-                  const next = val ? Number(val) : null;
-                  setClienteId(next);
-                  void persistir(lineasRef.current, descuentoBps, next, nota);
-                }}
-              />
-            </div>
-            <div className="input-con-boton" style={{ width: 120, flexShrink: 0 }}>
-              <div className="input-afijo" style={{ flex: 1 }}>
-                <input
-                  ref={descRef}
-                  type="text"
-                  inputMode="decimal"
-                  aria-label="Descuento porcentaje"
-                  title="Descuento % (F8)"
-                  placeholder="0"
-                  disabled={!puedeDescuento && !tokenAutorizacion}
-                  aria-invalid={errorDescuento ? true : undefined}
-                  aria-describedby={errorDescuento ? "pos-desc-err" : undefined}
-                  value={descuentoTexto}
-                  onChange={(e) => {
-                    const txt = e.target.value;
-                    limpiarIdempotenciaVenta("caja-1");
-                    setDescuentoTexto(txt);
-                    if (descTimerRef.current !== null) window.clearTimeout(descTimerRef.current);
-                    const limpio = txt.trim();
-                    const bps = limpio === "" ? 0 : parsearBpsEs(limpio, false);
-                    if (bps !== null && bps <= 10_000) {
-                      descTimerRef.current = window.setTimeout(() => {
-                        void persistir(lineasRef.current, bps, clienteId, nota);
-                      }, 280);
-                    }
-                  }}
-                  onBlur={() => {
-                    if (descTimerRef.current !== null) {
-                      window.clearTimeout(descTimerRef.current);
-                      descTimerRef.current = null;
-                    }
-                    const limpio = descuentoTexto.trim();
-                    const bps = limpio === "" ? 0 : parsearBpsEs(limpio, false);
-                    if (bps !== null && bps <= 10_000) {
-                      void persistir(lineasRef.current, bps, clienteId, nota);
-                    }
-                  }}
-                  style={{ minHeight: 34, fontSize: "0.84rem", textAlign: "right" }}
-                />
-                <span className="input-afijo-tag" aria-hidden="true">
-                  %
-                </span>
-              </div>
-              {!puedeDescuento && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-icon"
-                  aria-label="Autorizar descuento"
-                  onClick={() => setModalSupAbierto(true)}
-                >
-                  <ShieldCheck size={14} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {errorDescuento && (
-            <span id="pos-desc-err" className="texto-err" role="alert">
-              {errorDescuento}
-            </span>
-          )}
-
-          {listasActivas && listasPrecios.length > 0 && (
-            <select
-              aria-label="Lista de precios"
-              value={listaPrecioId ?? ""}
-              onChange={(e) => {
-                limpiarIdempotenciaVenta("caja-1");
-                setListaPrecioId(e.target.value ? Number(e.target.value) : null);
-              }}
-              style={{ minHeight: 34, fontSize: "0.84rem" }}
-            >
-              <option value="">Lista base</option>
-              {listasPrecios.map((lp) => (
-                <option key={lp.id} value={lp.id}>
-                  {lp.nombre} ({formatearBpsEs(lp.ajuste_bps, 1)})
-                </option>
-              ))}
-            </select>
-          )}
-
-          {autorizadoPor && (
-            <small className="texto-suave">Autorizado por {autorizadoPor}.</small>
-          )}
-
-          <div className="form-stack" style={{ gap: 4 }}>
-            {tramos.map((t, idx) => (
-              <div key={t.id} className="acciones-fila" style={{ flexWrap: "nowrap", gap: 4 }}>
-                <select
-                  aria-label={`Medio de pago ${idx + 1}`}
-                  value={t.codigo}
-                  style={{ flex: 1, minHeight: 34, fontSize: "0.84rem" }}
-                  onChange={(e) => {
-                    limpiarIdempotenciaVenta("caja-1");
-                    setTramos((prev) =>
-                      prev.map((x) => (x.id === t.id ? { ...x, codigo: e.target.value } : x)),
-                    );
-                  }}
-                >
-                  {medios.map((m) => (
-                    <option key={m.codigo} value={m.codigo}>
-                      {m.nombre}
-                      {m.ajuste_bps !== 0
-                        ? ` (${m.ajuste_bps > 0 ? "+" : ""}${formatearBpsEs(m.ajuste_bps, 1)})`
-                        : ""}
-                    </option>
-                  ))}
-                </select>
-                {tramos.length > 1 && (
-                  <>
-                    <div style={{ width: 108 }}>
-                      <MoneyInput
-                        ariaLabel={`Monto para medio de pago ${idx + 1}`}
-                        placeholder="0,00"
-                        valor={t.montoTexto}
-                        onChange={(v) => {
-                          limpiarIdempotenciaVenta("caja-1");
-                          setTramos((prev) =>
-                            prev.map((x) => (x.id === t.id ? { ...x, montoTexto: v } : x)),
-                          );
-                        }}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-icon"
-                      aria-label={`Quitar medio de pago ${idx + 1}`}
-                      onClick={() => {
-                        limpiarIdempotenciaVenta("caja-1");
-                        setTramos((prev) => prev.filter((x) => x.id !== t.id));
-                      }}
-                    >
-                      <Trash2 size={13} aria-hidden="true" />
-                    </button>
-                  </>
-                )}
-              </div>
-            ))}
-            <div className="acciones-fila" style={{ justifyContent: "space-between", gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  limpiarIdempotenciaVenta("caja-1");
-                  setTramos((prev) => [
-                    ...prev,
-                    {
-                      id: `p-${Date.now()}`,
-                      codigo: medios[1]?.codigo ?? "qr",
-                      montoTexto: "",
-                      cuotas: 1,
-                      referencia: "",
-                    },
-                  ]);
-                }}
-              >
-                + Agregar medio de pago
-              </button>
-              {tramos.length > 1 && faltanteMulti > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    const last = tramos[tramos.length - 1];
-                    if (!last) return;
-                    const actual = parsearCentavosEs(last.montoTexto) ?? 0;
-                    const nuevo = actual + faltanteMulti;
-                    const txt = `${Math.trunc(nuevo / 100)},${String(nuevo % 100).padStart(2, "0")}`;
-                    limpiarIdempotenciaVenta("caja-1");
-                    setTramos((prev) =>
-                      prev.map((x) => (x.id === last.id ? { ...x, montoTexto: txt } : x)),
-                    );
-                  }}
-                >
-                  Completar resto
-                </button>
-              )}
-              {totalNeto > 0 &&
-                tramos.some((t) => /qr|mp|mercado|point|transfer/i.test(t.codigo)) && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={generandoCobro}
-                    onClick={async () => {
-                      if (generandoCobroRef.current) return;
-                      const tramo = tramos.find((t) =>
-                        /qr|mp|mercado|point|transfer/i.test(t.codigo),
-                      );
-                      if (!tramo) return;
-                      const monto =
-                        tramos.length === 1
-                          ? totalNeto
-                          : (parsearCentavosEs(tramo.montoTexto) ?? totalNeto);
-                      const ref = `POS-${Date.now()}`;
-                      generandoCobroRef.current = true;
-                      setGenerandoCobro(true);
-                      try {
-                        if (tramo.codigo.includes("point")) {
-                          const cobro = await crearIntencionMercadopagoPoint({
-                            monto_centavos: monto,
-                            referencia: ref,
-                            descripcion: "Venta en mostrador",
-                          });
-                          setCobroModal({
-                            titulo: "Cobro con Mercado Pago Point",
-                            monto,
-                            payload: cobro.qr_payload,
-                            geo: cobro.qr_geometria,
-                            cobro,
-                            tramoId: tramo.id,
-                          });
-                        } else if (tramo.codigo.includes("mercado") || tramo.codigo.includes("mp")) {
-                          const cobro = await crearOrdenMercadopagoQr({
-                            monto_centavos: monto,
-                            referencia: ref,
-                            descripcion: "Venta en mostrador",
-                          });
-                          setCobroModal({
-                            titulo: "Cobro con Mercado Pago QR",
-                            monto,
-                            payload: cobro.qr_payload,
-                            geo: cobro.qr_geometria,
-                            cobro,
-                            tramoId: tramo.id,
-                          });
-                        } else {
-                          const qr = await generarQrCobro(monto, ref);
-                          setCobroModal({
-                            titulo: "Cobro con QR Transferencias 3.0",
-                            monto,
-                            payload: qr.payload,
-                            geo: qr.qr_geometria,
-                            cobro: null,
-                            tramoId: tramo.id,
-                          });
-                        }
-                      } catch (err) {
-                        notificar({
-                          id: "pos-cobro-digital-error",
-                          tono: "error",
-                          texto: extraerMensajeError(err, "No se pudo generar el cobro digital."),
-                        });
-                      } finally {
-                        generandoCobroRef.current = false;
-                        setGenerandoCobro(false);
-                      }
-                    }}
-                  >
-                    {generandoCobro ? "Generando…" : "Generar cobro"}
-                  </button>
-                )}
-            </div>
-            {tramos.length > 1 && totalNeto > 0 && (
-              <div
-                className="acciones-fila"
-                role="status"
-                style={{
-                  justifyContent: "space-between",
-                  fontSize: "0.78rem",
-                  color: pagoMixtoDescuadrado ? "var(--err-text)" : "var(--ok-text)",
-                }}
-              >
-                <span>
-                  {hayTramoInvalido
-                    ? "Importe inválido en medio de pago"
-                    : excedenteMulti > 0
-                      ? "Excede el total"
-                      : faltanteMulti > 0
-                        ? "Falta asignar"
-                        : "Pagos cubiertos"}
-                </span>
-                {!hayTramoInvalido && (
-                  <strong className="mono">
-                    {formatearCentavosEs(
-                      excedenteMulti > 0 ? excedenteMulti : faltanteMulti > 0 ? faltanteMulti : totalNeto,
-                    )}
-                  </strong>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="acciones-fila" style={{ gap: 4, flexWrap: "nowrap" }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <MoneyInput
-                id="pos-abonado"
-                ariaLabel="Abona con"
-                placeholder="Abona con…"
-                valor={abonadoTexto}
-                onChange={(v) => {
-                  limpiarIdempotenciaVenta("caja-1");
-                  setAbonadoTexto(v);
-                }}
-              />
-            </div>
-            {billetesRapidos.slice(0, 2).map((monto) => (
-              <button
-                key={monto}
-                type="button"
-                className="btn btn-sm mono"
-                onClick={() => {
-                  limpiarIdempotenciaVenta("caja-1");
-                  setAbonadoTexto(
-                    `${Math.trunc(monto / 100)},${String(monto % 100).padStart(2, "0")}`,
-                  );
-                }}
-              >
-                {monto === totalNeto ? "Exacto" : formatearCentavosEs(monto).replace(",00", "")}
-              </button>
-            ))}
-          </div>
-
-          {vueltoOFaltante !== null && (
-            <div
-              className="acciones-fila"
-              style={{
-                justifyContent: "space-between",
-                fontSize: "0.82rem",
-                color: vueltoOFaltante < 0 ? "var(--err-text)" : "var(--ok-text)",
-              }}
-            >
-              <span>{vueltoOFaltante < 0 ? "Falta" : "Vuelto"}</span>
-              <strong className="mono">{formatearCentavosEs(Math.abs(vueltoOFaltante))}</strong>
-            </div>
-          )}
-
-          <div className="pos-total-bar">
-            <div>
-              <div style={{ fontSize: "0.78rem", color: "var(--ink-muted)", fontWeight: 600 }}>
-                Total
-              </div>
-              <div style={{ fontSize: "0.72rem", color: "var(--ink-muted)" }} className="mono">
-                IVA incl. {formatearCentavosEs(ivaTotalEstimado)}
-                {descuentoCentavos > 0 ? ` · Desc. -${formatearCentavosEs(descuentoCentavos)}` : ""}
-                {ajustePagoCentavos !== 0
-                  ? ` · Ajuste ${ajustePagoCentavos > 0 ? "+" : ""}${formatearCentavosEs(ajustePagoCentavos)}`
-                  : ""}
-              </div>
-            </div>
-            <div className="pos-total-monto">{formatearCentavosEs(totalNeto)}</div>
-          </div>
-
-          {alertaRg5700 && (
-            <div className="alerta warn" role="alert" style={{ fontSize: "0.78rem", padding: "6px 8px" }}>
-              <span>
-                Supera $10.000.000 (RG 5700/2025): identificá al cliente con DNI o CUIT antes de
-                emitir factura.
-              </span>
-            </div>
-          )}
-
-          <button
-            ref={cobrarBtnRef}
-            type="button"
-            className="btn btn-primario pos-cobrar-btn"
-            disabled={
-              cobrando ||
-              lineasConExcesoStock.size > 0 ||
-              Boolean(errorDescuento) ||
-              pagoMixtoDescuadrado
+        <PosFooterCobro
+          clienteRef={clienteRef}
+          descRef={descRef}
+          cobrarBtnRef={cobrarBtnRef}
+          notaAbierta={notaAbierta}
+          nota={nota}
+          onNotaChange={(txt) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setNota(txt);
+            if (notaTimerRef.current !== null) window.clearTimeout(notaTimerRef.current);
+            notaTimerRef.current = window.setTimeout(() => {
+              notaTimerRef.current = null;
+              void persistir(lineasRef.current, descuentoBps, clienteId, txt);
+            }, 300);
+          }}
+          onNotaBlur={() => {
+            if (notaTimerRef.current !== null) {
+              window.clearTimeout(notaTimerRef.current);
+              notaTimerRef.current = null;
             }
-            title={
-              cobrando
-                ? "Confirmando la venta…"
-                : errorDescuento
-                  ? errorDescuento
-                  : pagoMixtoDescuadrado
-                    ? "Los medios de pago deben sumar exactamente el total."
-                    : lineasConExcesoStock.size > 0
-                      ? "Ajustá las cantidades que superan el stock disponible."
-                      : "Confirmar venta (F12)"
+            void persistir(lineasRef.current, descuentoBps, clienteId, nota);
+          }}
+          opcionesClientes={opcionesClientes}
+          clienteId={clienteId}
+          onCrearClienteRapido={(txt) => void crearClienteRapido(txt)}
+          onClienteChange={(next) => {
+            setClienteId(next);
+            void persistir(lineasRef.current, descuentoBps, next, nota);
+          }}
+          descuentoTexto={descuentoTexto}
+          puedeDescuento={puedeDescuento}
+          tokenAutorizacion={tokenAutorizacion}
+          autorizadoPor={autorizadoPor}
+          errorDescuento={errorDescuento}
+          onDescuentoChange={(txt) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setDescuentoTexto(txt);
+            if (descTimerRef.current !== null) window.clearTimeout(descTimerRef.current);
+            const limpio = txt.trim();
+            const bps = limpio === "" ? 0 : parsearBpsEs(limpio, false);
+            if (bps !== null && bps <= 10_000) {
+              descTimerRef.current = window.setTimeout(() => {
+                descTimerRef.current = null;
+                void persistir(lineasRef.current, bps, clienteId, nota);
+              }, 280);
             }
-            onClick={() => void manejarCobrar()}
-          >
-            {cobrando
-              ? "Cobrando…"
-              : errorDescuento
-                ? "Revisar descuento"
-                : pagoMixtoDescuadrado
-                  ? "Ajustar medios de pago"
-                  : lineasConExcesoStock.size > 0
-                    ? "Revisar stock antes de cobrar"
-                    : "Confirmar venta (F12)"}
-          </button>
-        </div>
-
-        <div className="pos-shortcuts" aria-hidden="true">
-          <span>
-            <kbd>F2</kbd> Buscar
-          </span>
-          <span className="pos-shortcut-sec">
-            <kbd>F4</kbd> Cliente
-          </span>
-          <span className="pos-shortcut-sec">
-            <kbd>F6</kbd> Espera
-          </span>
-          <span>
-            <kbd>F8</kbd> Desc.
-          </span>
-          <span className="pos-shortcut-sec">
-            <kbd>F9</kbd> Presup.
-          </span>
-          <span>
-            <kbd>F10</kbd> Ticket
-          </span>
-          <span>
-            <kbd>F12</kbd> Cobrar
-          </span>
-        </div>
+          }}
+          onDescuentoBlur={() => {
+            if (descTimerRef.current !== null) {
+              window.clearTimeout(descTimerRef.current);
+              descTimerRef.current = null;
+            }
+            const limpio = descuentoTexto.trim();
+            const bps = limpio === "" ? 0 : parsearBpsEs(limpio, false);
+            if (bps !== null && bps <= 10_000) {
+              void persistir(lineasRef.current, bps, clienteId, nota);
+            }
+          }}
+          onAbrirSupervisor={() => setModalSupAbierto(true)}
+          listasActivas={listasActivas}
+          listasPrecios={listasPrecios}
+          listaPrecioId={listaPrecioId}
+          onListaPrecioChange={(id) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setListaPrecioId(id);
+          }}
+          tramos={tramos}
+          medios={medios}
+          calculo={calculo}
+          onCambiarCodigoTramo={(tramoId, codigo) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setTramos((prev) =>
+              prev.map((x) => (x.id === tramoId ? { ...x, codigo, cuotas: 1 } : x)),
+            );
+          }}
+          onCambiarMontoTramo={(tramoId, montoTexto) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setTramos((prev) =>
+              prev.map((x) => (x.id === tramoId ? { ...x, montoTexto } : x)),
+            );
+          }}
+          onCambiarCuotasTramo={(tramoId, cuotas) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setTramos((prev) => prev.map((x) => (x.id === tramoId ? { ...x, cuotas } : x)));
+          }}
+          onCambiarReferenciaTramo={(tramoId, referencia) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setTramos((prev) =>
+              prev.map((x) => (x.id === tramoId ? { ...x, referencia } : x)),
+            );
+          }}
+          onEliminarTramo={(tramoId) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setTramos((prev) => prev.filter((x) => x.id !== tramoId));
+          }}
+          onAgregarTramo={() => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setTramos((prev) => [
+              ...prev,
+              {
+                id: `p-${Date.now()}`,
+                codigo: medios[1]?.codigo ?? medios[0]?.codigo ?? "qr",
+                montoTexto: "",
+                cuotas: 1,
+                referencia: "",
+              },
+            ]);
+          }}
+          onCompletarResto={() => {
+            const last = tramos[tramos.length - 1];
+            if (!last || calculo.faltanteParaUltimoTramo <= 0) return;
+            const actual = parsearCentavosEs(last.montoTexto) ?? 0;
+            const nuevo = actual + calculo.faltanteParaUltimoTramo;
+            limpiarIdempotenciaVenta(claveSesion);
+            setTramos((prev) =>
+              prev.map((x) => (x.id === last.id ? { ...x, montoTexto: centavosAInputEs(nuevo) } : x)),
+            );
+          }}
+          generandoCobro={generandoCobro}
+          onGenerarCobroDigital={(tramoId) => void manejarGenerarCobroDigital(tramoId)}
+          abonadoTexto={abonadoTexto}
+          abonadoCentavos={abonadoCentavos}
+          vueltoOFaltante={vueltoOFaltante}
+          billetesRapidos={billetesRapidos}
+          onAbonadoChange={(v) => {
+            limpiarIdempotenciaVenta(claveSesion);
+            setAbonadoTexto(v);
+          }}
+          alertaRg5700={alertaRg5700}
+          faltaClienteRequerido={faltaClienteRequerido}
+          cuentasCorrientesActivas={cuentasCorrientesActivas}
+          enTauri={enTauri}
+          estadoTurno={estadoTurno}
+          onAbrirCaja={irACaja}
+          cobrando={cobrando}
+          hayExcesoStock={lineasConExcesoStock.size > 0}
+          onCobrar={() => void manejarCobrar()}
+        />
       </section>
 
-      {/* Barra fija inferior solo en móvil (< 1024px) para que Total y Cobrar estén siempre visibles */}
       <div className="pos-mobile-bar">
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: "0.72rem", color: "var(--ink-muted)", fontWeight: 600 }}>
-            Total ({lineas.length})
-          </div>
-          <div className="mono" style={{ fontSize: "1.12rem", fontWeight: 800 }}>
-            {formatearCentavosEs(totalNeto)}
+        <div className="pos-flex-1-min0">
+          <div className="pos-mobile-bar-etiqueta">Total ({lineas.length})</div>
+          <div className="mono pos-mobile-bar-monto">
+            {formatearCentavosEs(calculo.totalNeto)}
           </div>
         </div>
         {vistaMovilPos === "catalogo" ? (
@@ -2503,7 +2199,8 @@ export function PanelPos() {
               lineasConExcesoStock.size > 0 ||
               lineas.length === 0 ||
               Boolean(errorDescuento) ||
-              pagoMixtoDescuadrado
+              calculo.pagoMixtoDescuadrado ||
+              faltaClienteRequerido
             }
             onClick={() => void manejarCobrar()}
           >
@@ -2511,9 +2208,11 @@ export function PanelPos() {
               ? "Cobrando…"
               : errorDescuento
                 ? "Revisar desc."
-                : pagoMixtoDescuadrado
+                : calculo.pagoMixtoDescuadrado
                   ? "Ajustar pagos"
-                  : "Cobrar"}
+                  : faltaClienteRequerido
+                    ? "Elegir cliente"
+                    : "Cobrar"}
           </button>
         )}
       </div>
@@ -2531,212 +2230,44 @@ export function PanelPos() {
         }
       />
 
-      <dialog
-        ref={altaDlgRef}
-        className="modal"
-        aria-labelledby="titulo-alta-rapida"
-        onCancel={(e) => {
-          e.preventDefault();
-          setAltaCodigo(null);
+      <ModalAltaRapidaPos
+        codigo={altaCodigo}
+        categorias={categorias}
+        alicuotasIva={alicuotasIva}
+        onCerrar={() => setAltaCodigo(null)}
+        onCreado={async (nuevoPos) => {
+          setProductos((prev) => [nuevoPos, ...prev.filter((x) => x.id !== nuevoPos.id)]);
+          await persistir([
+            ...lineasRef.current,
+            {
+              linea_id: `ln-${Date.now()}`,
+              producto_id: nuevoPos.id,
+              sku: nuevoPos.sku,
+              nombre: nuevoPos.nombre,
+              variante: "",
+              unidad: nuevoPos.unidad,
+              cantidad_milli: 1000,
+              precio_unit_centavos: nuevoPos.precio_centavos,
+              precio_orig_centavos: nuevoPos.precio_centavos,
+              costo_unit_centavos: nuevoPos.costo_centavos,
+              alicuota_iva_bps: nuevoPos.alicuota_iva_bps,
+              nota: "",
+              permite_decimales: false,
+              paso_milli: 1000,
+              stock_milli: nuevoPos.stock_milli,
+              controla_stock: nuevoPos.controla_stock,
+              es_combo: nuevoPos.es_combo,
+              permitir_stock_negativo: false,
+            },
+          ]);
+          emitirDatosActualizados();
+          notificar({
+            id: "pos-alta-ok",
+            tono: "exito",
+            texto: `“${nuevoPos.nombre}” creado y sumado al ticket.`,
+          });
         }}
-      >
-        <div className="modal-head">
-          <h2 id="titulo-alta-rapida">Alta rápida de producto</h2>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
-            aria-label="Cerrar alta rápida"
-            disabled={creandoAlta}
-            onClick={() => setAltaCodigo(null)}
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        </div>
-        <form
-          className="modal-body form-stack"
-          onSubmit={async (ev) => {
-            ev.preventDefault();
-            if (!altaCodigo || creandoAltaRef.current) return;
-            const precioC = parsearCentavosEs(altaPrecio);
-            const stockIniMilli = parsearMilesimas(
-              altaStock.trim() === "" ? "1" : altaStock,
-              false,
-            );
-            if (!altaNombre.trim()) {
-              notificar({
-                id: "pos-alta-nombre",
-                tono: "error",
-                texto: "Ingresá un nombre para el producto.",
-              });
-              return;
-            }
-            if (!precioC || precioC <= 0) {
-              notificar({
-                id: "pos-alta-precio",
-                tono: "error",
-                texto: "Ingresá un precio de venta válido.",
-              });
-              return;
-            }
-            if (stockIniMilli === null || stockIniMilli < 1000) {
-              notificar({
-                id: "pos-alta-stock",
-                tono: "error",
-                texto: "El stock inicial debe ser al menos 1.",
-              });
-              return;
-            }
-            creandoAltaRef.current = true;
-            setCreandoAlta(true);
-            try {
-              const guardado = await guardarProducto({
-                id: null,
-                sku: altaCodigo,
-                nombre: altaNombre.trim(),
-                variante: "",
-                marca: "",
-                ubicacion: "",
-                categoria_id: null,
-                proveedor_id: null,
-                unidad_id: null,
-                alicuota_iva_id: null,
-                costo_centavos: null,
-                precio_centavos: precioC,
-                stock_milli: stockIniMilli,
-                stock_min_milli: 0,
-                stock_obj_milli: 0,
-                controla_stock: true,
-                es_pesable: false,
-                es_combo: false,
-                favorito: false,
-                activo: true,
-                codigos: [
-                  {
-                    id: 0,
-                    codigo: altaCodigo,
-                    es_principal: true,
-                    cantidad_bulto_milli: 1000,
-                  },
-                ],
-                variantes: [],
-                lotes: [],
-                combo_componentes: [],
-              });
-              setAltaCodigo(null);
-              const prod = guardado.producto;
-              const nuevoPos: ProductoPos = {
-                id: prod.id,
-                sku: prod.sku,
-                codigo_barras: altaCodigo,
-                nombre: prod.nombre,
-                variante: prod.variante,
-                unidad: prod.unidad_codigo || "un",
-                permite_decimales: false,
-                paso_milli: 1000,
-                precio_centavos: prod.precio_centavos,
-                costo_centavos: prod.costo_centavos,
-                stock_milli: prod.stock_milli,
-                controla_stock: prod.controla_stock,
-                alicuota_iva_bps: prod.alicuota_iva_bps,
-                favorito: prod.favorito,
-                categoria_id: prod.categoria_id,
-                categoria_nombre: prod.categoria_nombre,
-                stock_min_milli: prod.stock_min_milli,
-                es_combo: prod.es_combo,
-                es_pesable: prod.es_pesable,
-              };
-              setProductos((prev) => [nuevoPos, ...prev.filter((x) => x.id !== prod.id)]);
-              await persistir([
-                ...lineasRef.current,
-                {
-                  linea_id: `ln-${Date.now()}`,
-                  producto_id: prod.id,
-                  sku: prod.sku,
-                  nombre: prod.nombre,
-                  variante: "",
-                  unidad: prod.unidad_codigo || "un",
-                  cantidad_milli: 1000,
-                  precio_unit_centavos: prod.precio_centavos,
-                  precio_orig_centavos: prod.precio_centavos,
-                  costo_unit_centavos: prod.costo_centavos,
-                  alicuota_iva_bps: prod.alicuota_iva_bps,
-                  nota: "",
-                  permite_decimales: false,
-                  paso_milli: 1000,
-                  stock_milli: prod.stock_milli,
-                  controla_stock: prod.controla_stock,
-                  es_combo: prod.es_combo,
-                  permitir_stock_negativo: false,
-                },
-              ]);
-              emitirDatosActualizados();
-              notificar({
-                id: "pos-alta-ok",
-                tono: "exito",
-                texto: `“${prod.nombre}” creado y sumado al ticket.`,
-              });
-            } catch (err) {
-              notificar({
-                id: "pos-alta-error",
-                tono: "error",
-                texto: extraerMensajeError(err, "No se pudo crear el producto."),
-              });
-            } finally {
-              creandoAltaRef.current = false;
-              setCreandoAlta(false);
-            }
-          }}
-        >
-          <p className="texto-suave">
-            Código escaneado: <strong className="mono">{altaCodigo}</strong>. Se mantienen los
-            productos ya cargados en el ticket.
-          </p>
-          <div className="campo">
-            <label htmlFor="alta-rapida-nom">Nombre</label>
-            <input
-              id="alta-rapida-nom"
-              type="text"
-              required
-              autoComplete="off"
-              value={altaNombre}
-              onChange={(e) => setAltaNombre(e.target.value)}
-            />
-          </div>
-          <MoneyInput
-            id="alta-rapida-precio"
-            etiqueta="Precio de venta"
-            valor={altaPrecio}
-            onChange={setAltaPrecio}
-          />
-          <div className="campo">
-            <label htmlFor="alta-rapida-stock">Stock inicial</label>
-            <input
-              id="alta-rapida-stock"
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              value={altaStock}
-              onChange={(e) => setAltaStock(e.target.value)}
-            />
-            <small className="texto-suave">
-              Mínimo 1 unidad para poder agregarlo al ticket inmediatamente.
-            </small>
-          </div>
-          <div className="modal-foot" style={{ padding: 0, border: 0 }}>
-            <button
-              type="button"
-              className="btn"
-              disabled={creandoAlta}
-              onClick={() => setAltaCodigo(null)}
-            >
-              Cancelar
-            </button>
-            <button type="submit" className="btn btn-primario" disabled={creandoAlta}>
-              {creandoAlta ? "Creando…" : "Crear y agregar"}
-            </button>
-          </div>
-        </form>
-      </dialog>
+      />
 
       <ModalCobroDigital
         abierto={cobroModal !== null}
@@ -2745,10 +2276,11 @@ export function PanelPos() {
         payload={cobroModal?.payload ?? ""}
         geometria={cobroModal?.geo ?? null}
         cobroInicial={cobroModal?.cobro ?? null}
+        tramoMixto={cobroModal?.tramoMixto}
         onAprobado={(cobroAprobado) => {
           const tramoDestino = cobroModal?.tramoId;
           if (tramoDestino) {
-            limpiarIdempotenciaVenta("caja-1");
+            limpiarIdempotenciaVenta(claveSesion);
             setTramos((prev) =>
               prev.map((x) =>
                 x.id === tramoDestino
@@ -2780,10 +2312,14 @@ export function PanelPos() {
         titulo="Vaciar ticket"
         descripcion={`Se quitarán ${lineas.length} ${lineas.length === 1 ? "producto" : "productos"} del ticket actual.`}
         etiquetaConfirmar="Vaciar ticket"
+        peligroso
         onConfirmar={() => {
           setConfirmarVaciar(false);
           setDescuentoTexto("0");
           setClienteId(null);
+          setListaPrecioId(null);
+          setTokenAutorizacion(null);
+          setAutorizadoPor(null);
           setNota("");
           setNotaAbierta(false);
           setPresupuestoId(null);
@@ -2793,6 +2329,24 @@ export function PanelPos() {
           notificar({ id: "pos-ticket-vaciado", tono: "info", texto: "Ticket vaciado." });
         }}
         onCancelar={() => setConfirmarVaciar(false)}
+      />
+
+      <DialogoConfirmacion
+        abierto={esperaABorrar !== null}
+        titulo="Descartar ticket en espera"
+        descripcion={
+          esperaABorrar
+            ? `Se eliminará “${esperaABorrar.etiqueta}” (${esperaABorrar.estado.lineas.length} ${esperaABorrar.estado.lineas.length === 1 ? "producto" : "productos"}).`
+            : ""
+        }
+        etiquetaConfirmar="Descartar espera"
+        peligroso
+        onConfirmar={() => {
+          const objetivo = esperaABorrar;
+          setEsperaABorrar(null);
+          if (objetivo) void manejarDescartarEspera(objetivo);
+        }}
+        onCancelar={() => setEsperaABorrar(null)}
       />
 
       <ModalSupervisor
