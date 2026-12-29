@@ -3,12 +3,14 @@
  *
  * Navega secciones y consulta en una sola llamada `buscar_rapido_global` (productos, clientes,
  * ventas y presupuestos filtrados según permisos del usuario). Al elegir una entidad concreta
- * abre ese registro o aplica el término buscado como filtro inicial de la vista destino.
+ * abre ese registro o aplica el término buscado como filtro inicial de la vista destino sin
+ * robar el foco al Drawer que se abre.
  */
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowRight, Search } from "lucide-react";
 import { formatearCentavosEs } from "../../lib/dinero";
+import { extraerMensajeError } from "../../lib/ipc";
 import { buscarRapidoGlobal, normalizarTextoBusqueda } from "../../lib/soporte";
 import type { VistaApp } from "../../lib/navegacion";
 import { useModalAccesible } from "./useModalAccesible";
@@ -34,6 +36,15 @@ interface AccionPaleta {
   ejecutar: () => void;
 }
 
+interface GrupoPaleta {
+  id: string;
+  nombre: string;
+  items: Array<{ ac: AccionPaleta; idxGlobal: number }>;
+}
+
+const SELECTOR_ENFOCABLE_DIALOGO =
+  'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function PaletaComandos({
   abierta,
   rutas,
@@ -53,9 +64,42 @@ export function PaletaComandos({
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
+  const navegoAEntidadRef = useRef(false);
+  const rafFocoRef = useRef<number | null>(null);
   const [query, setQuery] = useState("");
   const [activa, setActiva] = useState(0);
   const [remotos, setRemotos] = useState<AccionPaleta[]>([]);
+  const [cargando, setCargando] = useState(false);
+  const [errorRemoto, setErrorRemoto] = useState<string | null>(null);
+
+  const cancelarRafFoco = useCallback(() => {
+    if (rafFocoRef.current !== null) {
+      window.cancelAnimationFrame(rafFocoRef.current);
+      rafFocoRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return cancelarRafFoco;
+  }, [cancelarRafFoco]);
+
+  const abrirEntidad = useCallback(
+    (vista: VistaApp, entidad: EntidadPaleta, terminoFiltro: string) => {
+      navegoAEntidadRef.current = true;
+      // Cerramos primero la paleta para que su salida no compita con el Drawer destino.
+      if (ref.current?.open) ref.current.close();
+      onCerrar();
+      onIrAVista(vista);
+      if (onSeleccionarEntidad) {
+        onSeleccionarEntidad(entidad);
+      } else if (onAplicarFiltro) {
+        onAplicarFiltro(vista, terminoFiltro);
+      } else {
+        window.dispatchEvent(new CustomEvent("mostrador:seleccionar-entidad", { detail: entidad }));
+      }
+    },
+    [onAplicarFiltro, onCerrar, onIrAVista, onSeleccionarEntidad],
+  );
 
   useEffect(() => {
     if (!abierta) return;
@@ -69,14 +113,34 @@ export function PaletaComandos({
     const dlg = ref.current;
     if (!dlg) return;
     if (abierta) {
+      cancelarRafFoco();
+      navegoAEntidadRef.current = false;
       if (!dlg.open) dlg.showModal();
       setQuery("");
       setActiva(0);
       setRemotos([]);
-    } else if (dlg.open) {
-      dlg.close();
+      setCargando(false);
+      setErrorRemoto(null);
+    } else {
+      if (dlg.open) dlg.close();
+      if (navegoAEntidadRef.current) {
+        navegoAEntidadRef.current = false;
+        cancelarRafFoco();
+        // Si al cerrar se abrió un Drawer destino y la restauración de foco volvió al disparador,
+        // devolvemos el foco al primer control visible del diálogo destino.
+        rafFocoRef.current = window.requestAnimationFrame(() => {
+          rafFocoRef.current = null;
+          const dialogoDestino = Array.from(
+            document.querySelectorAll<HTMLDialogElement>("dialog[open]"),
+          ).find((d) => d !== ref.current);
+          if (dialogoDestino && !dialogoDestino.contains(document.activeElement)) {
+            const primero = dialogoDestino.querySelector<HTMLElement>(SELECTOR_ENFOCABLE_DIALOGO);
+            primero?.focus();
+          }
+        });
+      }
     }
-  }, [abierta]);
+  }, [abierta, cancelarRafFoco]);
 
   useEffect(() => {
     const dlg = ref.current;
@@ -93,28 +157,20 @@ export function PaletaComandos({
   });
 
   useEffect(() => {
-    if (!abierta || query.trim().length < 2) {
+    const termino = query.trim();
+    if (!abierta || termino.length < 2) {
       setRemotos([]);
+      setCargando(false);
+      setErrorRemoto(null);
       return;
     }
     let vigente = true;
+    setCargando(true);
+    setErrorRemoto(null);
     const t = window.setTimeout(() => {
-      void buscarRapidoGlobal(query, 5)
+      void buscarRapidoGlobal(termino, 5)
         .then((res) => {
           if (!vigente) return;
-          const abrirEntidad = (vista: VistaApp, entidad: EntidadPaleta) => {
-            onIrAVista(vista);
-            if (onSeleccionarEntidad) {
-              onSeleccionarEntidad(entidad);
-            } else if (onAplicarFiltro) {
-              onAplicarFiltro(vista, query.trim());
-            } else {
-              window.dispatchEvent(
-                new CustomEvent("mostrador:seleccionar-entidad", { detail: entidad }),
-              );
-            }
-            onCerrar();
-          };
           const items: AccionPaleta[] = [];
           for (const p of res.productos) {
             items.push({
@@ -124,7 +180,11 @@ export function PaletaComandos({
               subtexto: p.sku,
               extra: formatearCentavosEs(p.precio_centavos),
               ejecutar: () =>
-                abrirEntidad("productos", { tipo: "producto", id: p.id, texto: p.nombre }),
+                abrirEntidad(
+                  "productos",
+                  { tipo: "producto", id: p.id, texto: p.nombre },
+                  termino,
+                ),
             });
           }
           for (const c of res.clientes) {
@@ -135,7 +195,11 @@ export function PaletaComandos({
               subtexto: c.documento || "Sin documento",
               extra: c.saldo_centavos !== 0 ? formatearCentavosEs(c.saldo_centavos) : undefined,
               ejecutar: () =>
-                abrirEntidad("clientes", { tipo: "cliente", id: c.id, texto: c.nombre }),
+                abrirEntidad(
+                  "clientes",
+                  { tipo: "cliente", id: c.id, texto: c.nombre },
+                  termino,
+                ),
             });
           }
           for (const v of res.ventas) {
@@ -146,11 +210,11 @@ export function PaletaComandos({
               subtexto: v.fecha,
               extra: formatearCentavosEs(v.total_centavos),
               ejecutar: () =>
-                abrirEntidad("ventas", {
-                  tipo: "venta",
-                  id: v.id,
-                  texto: `Venta #${v.id}`,
-                }),
+                abrirEntidad(
+                  "ventas",
+                  { tipo: "venta", id: v.id, texto: `Venta #${v.id}` },
+                  termino,
+                ),
             });
           }
           for (const pr of res.presupuestos) {
@@ -161,25 +225,30 @@ export function PaletaComandos({
               subtexto: pr.fecha,
               extra: formatearCentavosEs(pr.total_centavos),
               ejecutar: () =>
-                abrirEntidad("presupuestos", {
-                  tipo: "presupuesto",
-                  id: pr.id,
-                  texto: `Presupuesto #${pr.id}`,
-                }),
+                abrirEntidad(
+                  "presupuestos",
+                  { tipo: "presupuesto", id: pr.id, texto: `Presupuesto #${pr.id}` },
+                  termino,
+                ),
             });
           }
           setRemotos(items);
+          setCargando(false);
+          setErrorRemoto(null);
           setActiva(0);
         })
-        .catch(() => {
-          if (vigente) setRemotos([]);
+        .catch((err) => {
+          if (!vigente) return;
+          setRemotos([]);
+          setCargando(false);
+          setErrorRemoto(extraerMensajeError(err, "No se pudo completar la búsqueda."));
         });
     }, 150);
     return () => {
       vigente = false;
       window.clearTimeout(t);
     };
-  }, [abierta, query, onIrAVista, onCerrar, onSeleccionarEntidad, onAplicarFiltro]);
+  }, [abierta, query, abrirEntidad]);
 
   const acciones = useMemo<AccionPaleta[]>(() => {
     const q = normalizarTextoBusqueda(query);
@@ -191,12 +260,34 @@ export function PaletaComandos({
         titulo: r.titulo,
         subtexto: r.grupo,
         ejecutar: () => {
-          onIrAVista(r.vista);
+          if (ref.current?.open) ref.current.close();
           onCerrar();
+          onIrAVista(r.vista);
         },
       }));
     return [...navItems, ...remotos];
   }, [rutas, query, remotos, onIrAVista, onCerrar]);
+
+  const grupos = useMemo<GrupoPaleta[]>(() => {
+    const resultado: GrupoPaleta[] = [];
+    for (let idxGlobal = 0; idxGlobal < acciones.length; idxGlobal += 1) {
+      const ac = acciones[idxGlobal];
+      if (!ac) continue;
+      const ultimo = resultado[resultado.length - 1];
+      if (ultimo && ultimo.nombre === ac.grupo) {
+        ultimo.items.push({ ac, idxGlobal });
+      } else {
+        resultado.push({
+          id: `${listId}-grupo-${resultado.length}`,
+          nombre: ac.grupo,
+          items: [{ ac, idxGlobal }],
+        });
+      }
+    }
+    return resultado;
+  }, [acciones, listId]);
+
+  const idxActivo = acciones.length === 0 ? -1 : Math.min(activa, acciones.length - 1);
 
   function onKeyDown(ev: KeyboardEvent<HTMLInputElement>) {
     if (ev.key === "ArrowDown") {
@@ -206,7 +297,7 @@ export function PaletaComandos({
       ev.preventDefault();
       setActiva((i) => (acciones.length === 0 ? 0 : (i - 1 + acciones.length) % acciones.length));
     } else if (ev.key === "Enter") {
-      const sel = acciones[activa];
+      const sel = idxActivo >= 0 ? acciones[idxActivo] : undefined;
       if (sel) {
         ev.preventDefault();
         sel.ejecutar();
@@ -214,7 +305,7 @@ export function PaletaComandos({
     }
   }
 
-  const activaId = acciones[activa] ? `${listId}-op-${activa}` : undefined;
+  const activaId = idxActivo >= 0 ? `${listId}-op-${idxActivo}` : undefined;
 
   return (
     <dialog
@@ -250,47 +341,51 @@ export function PaletaComandos({
         />
         <kbd>Esc</kbd>
       </div>
+      {cargando && (
+        <div className="paleta-estado texto-suave" role="status">
+          Buscando…
+        </div>
+      )}
+      {errorRemoto && (
+        <div className="paleta-estado alerta err" role="alert">
+          {errorRemoto}
+        </div>
+      )}
       <div ref={listRef} id={listId} className="paleta-lista" role="listbox" aria-label="Resultados">
-        {acciones.length === 0 ? (
-          <p className="texto-suave" style={{ padding: 14 }}>
-            Sin resultados para “{query}”.
-          </p>
-        ) : (
-          acciones.map((ac, idx) => {
-            const mostrarGrupo = idx === 0 || acciones[idx - 1]?.grupo !== ac.grupo;
-            return (
-              <div key={ac.id}>
-                {mostrarGrupo && (
-                  <div className="paleta-grupo" role="presentation">
-                    {ac.grupo}
-                  </div>
-                )}
-                <button
-                  id={`${listId}-op-${idx}`}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === activa}
-                  className={`paleta-item ${idx === activa ? "activa" : ""}`}
-                  onClick={ac.ejecutar}
-                >
-                  <span style={{ minWidth: 0 }}>
-                    <strong style={{ display: "block" }} dir="auto">
-                      {ac.titulo}
-                    </strong>
-                    {ac.subtexto && (
-                      <small style={{ color: "var(--ink-muted)" }}>{ac.subtexto}</small>
-                    )}
-                  </span>
-                  <span className="acciones-fila" style={{ gap: 6 }}>
-                    {ac.extra && <span className="mono">{ac.extra}</span>}
-                    <ArrowRight size={14} aria-hidden="true" />
-                  </span>
-                </button>
+        {grupos.map((g) => (
+          <div key={g.id} role="group" aria-labelledby={g.id}>
+            <div id={g.id} className="paleta-grupo" role="presentation">
+              {g.nombre}
+            </div>
+            {g.items.map(({ ac, idxGlobal }) => (
+              <div
+                key={ac.id}
+                id={`${listId}-op-${idxGlobal}`}
+                role="option"
+                aria-selected={idxGlobal === idxActivo}
+                tabIndex={-1}
+                className={`paleta-item ${idxGlobal === idxActivo ? "activa" : ""}`}
+                onMouseEnter={() => setActiva(idxGlobal)}
+                onClick={ac.ejecutar}
+              >
+                <span className="paleta-item-texto">
+                  <strong className="paleta-item-titulo" dir="auto">
+                    {ac.titulo}
+                  </strong>
+                  {ac.subtexto && <small className="paleta-item-sub">{ac.subtexto}</small>}
+                </span>
+                <span className="acciones-fila paleta-item-extra">
+                  {ac.extra && <span className="mono">{ac.extra}</span>}
+                  <ArrowRight size={14} aria-hidden="true" />
+                </span>
               </div>
-            );
-          })
-        )}
+            ))}
+          </div>
+        ))}
       </div>
+      {!cargando && !errorRemoto && acciones.length === 0 && (
+        <p className="paleta-estado texto-suave">Sin resultados para “{query}”.</p>
+      )}
     </dialog>
   );
 }

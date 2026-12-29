@@ -9,6 +9,7 @@ import {
   type AnchoComprobante,
   type DatosComprobante,
 } from "../comprobantes/ComprobanteImprimible";
+import { SeccionCard } from "../ui/SeccionCard";
 import { parsearEnteroNoNegativo } from "../../lib/dinero";
 import type {
   AnchoTicketPerfil,
@@ -118,233 +119,246 @@ export function TabComercioTicket({
   };
 
   return (
-    <div className="pos-grid">
-      <form className="card form-stack" onSubmit={onGuardar}>
-        <h2>Identidad fiscal y preferencias</h2>
-        <div className="form-grid">
-          <div className="campo">
-            <label htmlFor="cfg-nombre">Nombre comercial</label>
-            <input
-              id="cfg-nombre"
-              type="text"
-              value={form.nombre_comercio}
-              disabled={!puedeConfig}
-              onChange={(e) => setForm((p) => ({ ...p, nombre_comercio: e.target.value }))}
-              required
-            />
+    <div className="grid-12">
+      <form className="col-span-7 form-stack" onSubmit={onGuardar}>
+        <SeccionCard titulo="Identidad fiscal y contacto">
+          <div className="form-grid-3">
+            <div className="campo">
+              <label htmlFor="cfg-nombre">Nombre comercial</label>
+              <input
+                id="cfg-nombre"
+                type="text"
+                value={form.nombre_comercio}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, nombre_comercio: e.target.value }))}
+                required
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-razon">Razón social</label>
+              <input
+                id="cfg-razon"
+                type="text"
+                value={form.razon_social}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, razon_social: e.target.value }))}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-cuit">CUIT (Módulo 11)</label>
+              <input
+                id="cfg-cuit"
+                type="text"
+                className="mono"
+                placeholder="20-12345678-9"
+                value={form.cuit}
+                disabled={!puedeConfig}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, cuit: formatearCuitEnVivo(e.target.value) }))
+                }
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-iva">Condición frente al IVA</label>
+              <select
+                id="cfg-iva"
+                value={form.condicion_iva}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, condicion_iva: e.target.value }))}
+              >
+                <option value="Responsable Monotributo">Responsable Monotributo</option>
+                <option value="IVA Responsable Inscripto">IVA Responsable Inscripto</option>
+                <option value="IVA Sujeto Exento">IVA Sujeto Exento</option>
+              </select>
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-iibb">Ingresos Brutos</label>
+              <input
+                id="cfg-iibb"
+                type="text"
+                value={form.ingresos_brutos}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, ingresos_brutos: e.target.value }))}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-inicio">Inicio de actividades</label>
+              <input
+                id="cfg-inicio"
+                type="text"
+                placeholder="01/03/2021"
+                value={form.inicio_actividades}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, inicio_actividades: e.target.value }))}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-dir">Domicilio comercial</label>
+              <input
+                id="cfg-dir"
+                type="text"
+                value={form.direccion}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, direccion: e.target.value }))}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-tel">Teléfono</label>
+              <input
+                id="cfg-tel"
+                type="text"
+                value={form.telefono}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, telefono: e.target.value }))}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-email">Correo electrónico</label>
+              <input
+                id="cfg-email"
+                type="text"
+                value={form.email}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
+              />
+            </div>
           </div>
-          <div className="campo">
-            <label htmlFor="cfg-razon">Razón social</label>
-            <input
-              id="cfg-razon"
-              type="text"
-              value={form.razon_social}
-              disabled={!puedeConfig}
-              onChange={(e) => setForm((p) => ({ ...p, razon_social: e.target.value }))}
-            />
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-cuit">CUIT (Módulo 11)</label>
-            <input
-              id="cfg-cuit"
-              type="text"
-              className="mono"
-              placeholder="20-12345678-9"
-              value={form.cuit}
-              disabled={!puedeConfig}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, cuit: formatearCuitEnVivo(e.target.value) }))
-              }
-            />
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-iva">Condición frente al IVA</label>
-            <select
-              id="cfg-iva"
-              value={form.condicion_iva}
-              disabled={!puedeConfig}
-              onChange={(e) => setForm((p) => ({ ...p, condicion_iva: e.target.value }))}
-            >
-              <option value="Responsable Monotributo">Responsable Monotributo</option>
-              <option value="IVA Responsable Inscripto">IVA Responsable Inscripto</option>
-              <option value="IVA Sujeto Exento">IVA Sujeto Exento</option>
-            </select>
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-iibb">Ingresos Brutos</label>
-            <input
-              id="cfg-iibb"
-              type="text"
-              value={form.ingresos_brutos}
-              disabled={!puedeConfig}
-              onChange={(e) => setForm((p) => ({ ...p, ingresos_brutos: e.target.value }))}
-            />
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-inicio">Inicio de actividades</label>
-            <input
-              id="cfg-inicio"
-              type="text"
-              placeholder="01/03/2021"
-              value={form.inicio_actividades}
-              disabled={!puedeConfig}
-              onChange={(e) => setForm((p) => ({ ...p, inicio_actividades: e.target.value }))}
-            />
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-dir">Domicilio comercial</label>
-            <input
-              id="cfg-dir"
-              type="text"
-              value={form.direccion}
-              disabled={!puedeConfig}
-              onChange={(e) => setForm((p) => ({ ...p, direccion: e.target.value }))}
-            />
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-tel">Teléfono</label>
-            <input
-              id="cfg-tel"
-              type="text"
-              value={form.telefono}
-              disabled={!puedeConfig}
-              onChange={(e) => setForm((p) => ({ ...p, telefono: e.target.value }))}
-            />
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-email">Correo electrónico</label>
-            <input
-              id="cfg-email"
-              type="text"
-              value={form.email}
-              disabled={!puedeConfig}
-              onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
-            />
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-tema">Tema visual</label>
-            <select
-              id="cfg-tema"
-              value={form.tema}
-              onChange={(e) => {
-                const next = e.target.value as TemaPreferencia;
-                setForm((p) => ({ ...p, tema: next }));
-                onCambiarTema(next);
-              }}
-            >
-              <option value="papel">Papel (claro)</option>
-              <option value="obsidiana">Obsidiana (oscuro)</option>
-              <option value="sistema">Según sistema operativo</option>
-            </select>
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-paleta">Paleta visual</label>
-            <select
-              id="cfg-paleta"
-              value={paleta}
-              onChange={(e) => onCambiarPaleta(e.target.value as PaletaPreferida)}
-            >
-              <option value="ninguna">Cobalto predeterminada</option>
-              <option value="lino">Lino</option>
-              <option value="argenpos">ArgenPOS</option>
-            </select>
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-densidad">Densidad de interfaz</label>
-            <select
-              id="cfg-densidad"
-              value={densidad}
-              onChange={(e) => onCambiarDensidad(e.target.value as DensidadUi)}
-            >
-              <option value="comoda">Cómoda</option>
-              <option value="compacta">Compacta</option>
-            </select>
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-toast-pos">Posición de avisos</label>
-            <select
-              id="cfg-toast-pos"
-              value={toastPosicion}
-              onChange={(e) => onCambiarToastPosicion(e.target.value as ToastPosicionUi)}
-            >
-              <option value="top-left">Arriba a la izquierda</option>
-              <option value="top-center">Arriba al centro</option>
-              <option value="top-right">Arriba a la derecha</option>
-              <option value="bottom-left">Abajo a la izquierda</option>
-              <option value="bottom-center">Abajo al centro</option>
-              <option value="bottom-right">Abajo a la derecha</option>
-            </select>
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-ancho">Ancho predeterminado de comprobante</label>
-            <select
-              id="cfg-ancho"
-              value={form.ancho_ticket}
-              disabled={!puedeConfig}
-              onChange={(e) => {
-                const next = e.target.value as AnchoTicketPerfil;
-                setForm((p) => ({ ...p, ancho_ticket: next }));
-                onChangePreviewAncho(next);
-              }}
-            >
-              <option value="58mm">Ticket térmico 58 mm</option>
-              <option value="80mm">Ticket térmico 80 mm</option>
-              <option value="a4">Hoja A4 (210×297 mm)</option>
-            </select>
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-redondeo">Redondeo comercial</label>
-            <select
-              id="cfg-redondeo"
-              value={form.redondeo_comercial_centavos}
-              disabled={!puedeConfig}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  redondeo_comercial_centavos: parsearEnteroNoNegativo(e.target.value) ?? 0,
-                }))
-              }
-            >
-              {OPCIONES_REDONDEO.map((op) => (
-                <option key={op.valor} value={op.valor}>
-                  {op.etiqueta}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="campo">
-            <label htmlFor="cfg-suba">Alerta de suba de costo (%)</label>
-            <input
-              id="cfg-suba"
-              type="text"
-              inputMode="decimal"
-              value={alertaSubaTexto}
-              disabled={!puedeConfig}
-              onChange={(e) => onChangeAlertaSuba(e.target.value)}
-            />
-          </div>
-        </div>
+        </SeccionCard>
 
-        <div className="campo">
-          <label htmlFor="cfg-pie">Pie de ticket</label>
-          <textarea
-            id="cfg-pie"
-            rows={2}
-            value={form.pie_ticket}
-            disabled={!puedeConfig}
-            onChange={(e) => setForm((p) => ({ ...p, pie_ticket: e.target.value }))}
-          />
-        </div>
-        <div className="campo">
-          <label htmlFor="cfg-cambio">Política de cambio (Ticket de cambio)</label>
-          <textarea
-            id="cfg-cambio"
-            rows={2}
-            value={form.politica_cambio}
-            disabled={!puedeConfig}
-            onChange={(e) => setForm((p) => ({ ...p, politica_cambio: e.target.value }))}
-          />
-        </div>
+        <SeccionCard titulo="Preferencias visuales">
+          <div className="form-grid-2">
+            <div className="campo">
+              <label htmlFor="cfg-tema">Tema visual</label>
+              <select
+                id="cfg-tema"
+                value={form.tema}
+                onChange={(e) => {
+                  const next = e.target.value as TemaPreferencia;
+                  setForm((p) => ({ ...p, tema: next }));
+                  onCambiarTema(next);
+                }}
+              >
+                <option value="papel">Papel (claro)</option>
+                <option value="obsidiana">Obsidiana (oscuro)</option>
+                <option value="sistema">Según sistema operativo</option>
+              </select>
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-paleta">Paleta visual</label>
+              <select
+                id="cfg-paleta"
+                value={paleta}
+                onChange={(e) => onCambiarPaleta(e.target.value as PaletaPreferida)}
+              >
+                <option value="ninguna">Cobalto predeterminada</option>
+                <option value="lino">Lino</option>
+                <option value="argenpos">ArgenPOS</option>
+              </select>
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-densidad">Densidad de interfaz</label>
+              <select
+                id="cfg-densidad"
+                value={densidad}
+                onChange={(e) => onCambiarDensidad(e.target.value as DensidadUi)}
+              >
+                <option value="comoda">Cómoda</option>
+                <option value="compacta">Compacta</option>
+              </select>
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-toast-pos">Posición de avisos</label>
+              <select
+                id="cfg-toast-pos"
+                value={toastPosicion}
+                onChange={(e) => onCambiarToastPosicion(e.target.value as ToastPosicionUi)}
+              >
+                <option value="top-left">Arriba a la izquierda</option>
+                <option value="top-center">Arriba al centro</option>
+                <option value="top-right">Arriba a la derecha</option>
+                <option value="bottom-left">Abajo a la izquierda</option>
+                <option value="bottom-center">Abajo al centro</option>
+                <option value="bottom-right">Abajo a la derecha</option>
+              </select>
+            </div>
+          </div>
+        </SeccionCard>
+
+        <SeccionCard titulo="Comprobante y política comercial">
+          <div className="form-grid-3">
+            <div className="campo">
+              <label htmlFor="cfg-ancho">Ancho predeterminado</label>
+              <select
+                id="cfg-ancho"
+                value={form.ancho_ticket}
+                disabled={!puedeConfig}
+                onChange={(e) => {
+                  const next = e.target.value as AnchoTicketPerfil;
+                  setForm((p) => ({ ...p, ancho_ticket: next }));
+                  onChangePreviewAncho(next);
+                }}
+              >
+                <option value="58mm">Ticket térmico 58 mm</option>
+                <option value="80mm">Ticket térmico 80 mm</option>
+                <option value="a4">Hoja A4 (210×297 mm)</option>
+              </select>
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-redondeo">Redondeo comercial</label>
+              <select
+                id="cfg-redondeo"
+                value={form.redondeo_comercial_centavos}
+                disabled={!puedeConfig}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    redondeo_comercial_centavos: parsearEnteroNoNegativo(e.target.value) ?? 0,
+                  }))
+                }
+              >
+                {OPCIONES_REDONDEO.map((op) => (
+                  <option key={op.valor} value={op.valor}>
+                    {op.etiqueta}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-suba">Alerta de suba de costo (%)</label>
+              <input
+                id="cfg-suba"
+                type="text"
+                inputMode="decimal"
+                value={alertaSubaTexto}
+                disabled={!puedeConfig}
+                onChange={(e) => onChangeAlertaSuba(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="form-grid-2">
+            <div className="campo">
+              <label htmlFor="cfg-pie">Pie de ticket</label>
+              <textarea
+                id="cfg-pie"
+                rows={2}
+                value={form.pie_ticket}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, pie_ticket: e.target.value }))}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="cfg-cambio">Política de cambio (Ticket de cambio)</label>
+              <textarea
+                id="cfg-cambio"
+                rows={2}
+                value={form.politica_cambio}
+                disabled={!puedeConfig}
+                onChange={(e) => setForm((p) => ({ ...p, politica_cambio: e.target.value }))}
+              />
+            </div>
+          </div>
+        </SeccionCard>
 
         <div className="acciones-fila">
           <button type="submit" className="btn btn-primario" disabled={!puedeConfig || procesando}>
@@ -354,9 +368,10 @@ export function TabComercioTicket({
         </div>
       </form>
 
-      <section className="card form-stack" aria-label="Vista previa en vivo del ticket">
-        <div className="card-head">
-          <h2>Vista previa en vivo</h2>
+      <SeccionCard
+        titulo="Vista previa en vivo"
+        className="col-span-5 sticky-aside"
+        acciones={
           <div className="acciones-fila" role="group" aria-label="Ancho de vista previa">
             {(["58mm", "80mm", "a4"] as const).map((a) => (
               <button
@@ -369,11 +384,12 @@ export function TabComercioTicket({
               </button>
             ))}
           </div>
-        </div>
-        <div className="comp-preview-marco">
+        }
+      >
+        <div className="comp-preview-marco comp-preview-sticky">
           <ComprobanteImprimible datos={comprobanteDemo} ancho={previewAncho} />
         </div>
-      </section>
+      </SeccionCard>
     </div>
   );
 }

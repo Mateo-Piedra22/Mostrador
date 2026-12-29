@@ -5,7 +5,7 @@
  * - Pistola USB / Calibrar (configuración persistida + diagnóstico de ráfaga en vivo).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Check,
   Copy,
@@ -22,9 +22,12 @@ import {
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { CodigoQr } from "../ui/CodigoQr";
 import { DialogoConfirmacion } from "../ui/DialogoConfirmacion";
+import { KpiStrip, type KpiItem } from "../ui/KpiStrip";
+import { SeccionCard } from "../ui/SeccionCard";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import { Switch } from "../ui/Switch";
 import { TablaDatos } from "../ui/TablaDatos";
-import { Tabs } from "../ui/Tabs";
+import { obtenerIdPanelTab, obtenerIdTab, TabPanel, Tabs } from "../ui/Tabs";
 import { useModalAccesible } from "../ui/useModalAccesible";
 import { notificar } from "../../lib/avisos";
 import { useSesion } from "../../lib/ContextoSesion";
@@ -63,6 +66,7 @@ import {
 import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
 
 type TabModalEscaner = "movil" | "hid";
+type VistaConteos = "resumen" | "detalle";
 
 const MODOS_ESCANER: Array<{ id: ModoEscanerMovil; etiqueta: string; detalle: string }> = [
   { id: "pos_venta", etiqueta: "Venta POS", detalle: "Suma productos al ticket actual" },
@@ -130,11 +134,13 @@ export function ModalEscanerMovil({
   onCambioEstado?: ((activo: boolean, segundosRestantes: number | null) => void) | undefined;
   onCerrar: () => void;
 }) {
+  const tabsId = useId();
   const { puede } = useSesion();
   const puedeEditarCatalogo = puede("catalog.edit");
 
   const dlgRef = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<TabModalEscaner>(tabInicial);
+  const [vistaConteos, setVistaConteos] = useState<VistaConteos>("resumen");
   const [estado, setEstado] = useState<EstadoServidorEscaner>(ESTADO_ESCANER_VACIO);
   const [conteos, setConteos] = useState<ConteoMovilItem[]>([]);
   const [modoConteo, setModoConteo] = useState<ModoConteoMovil>("sumar");
@@ -623,6 +629,39 @@ export function ModalEscanerMovil({
 
   const comandoMostrar = firewallCmd || estado.comando_firewall;
   const motivoMostrar = !estado.activo ? (motivoLocal ?? motivoDetencion) : null;
+  const mostrarResumenConteo =
+    puedeEditarCatalogo && vistaPreviaConteo.length > 0 && vistaConteos === "resumen";
+
+  const kpisHid: KpiItem[] = ultimaStats
+    ? [
+        {
+          clave: "crudo",
+          etiqueta: "Código crudo",
+          valor: <span className="detalle-wrap">{ultimaStats.codigoCrudo}</span>,
+          compacta: true,
+        },
+        {
+          clave: "mapeado",
+          etiqueta: "Código interpretado",
+          valor: <span className="detalle-wrap">{ultimaStats.codigoMapeado}</span>,
+          compacta: true,
+        },
+        {
+          clave: "vel",
+          etiqueta: "Velocidad",
+          valor: `${ultimaStats.velocidadMsPorChar} ms/car.`,
+          compacta: true,
+        },
+        {
+          clave: "term",
+          etiqueta: "Terminador / Prefijo",
+          valor: `${ultimaStats.terminador} · ${ultimaStats.prefijoDetectado || "ninguno"}${
+            ultimaStats.sufijoDetectado ? ` / ${ultimaStats.sufijoDetectado}` : ""
+          }`,
+          compacta: true,
+        },
+      ]
+    : [];
 
   return (
     <dialog
@@ -652,6 +691,8 @@ export function ModalEscanerMovil({
       <div className="drawer-body form-stack">
         <Tabs<TabModalEscaner>
           ariaLabel="Opciones de escáner"
+          baseId={tabsId}
+          conPanel
           activa={tab}
           onChange={setTab}
           tabs={[
@@ -666,320 +707,330 @@ export function ModalEscanerMovil({
               icono: <ScanBarcode size={14} aria-hidden="true" />,
             },
           ]}
+        />
+
+        <TabPanel
+          id={obtenerIdPanelTab(tabsId, "movil")}
+          labelledBy={obtenerIdTab(tabsId, "movil")}
+          oculto={tab !== "movil"}
         >
-          {tab === "movil" && (
-            <div className="form-stack">
-              <section className="card form-stack">
-                <div className="card-head">
-                  <div className="acciones-fila" style={{ gap: 8 }}>
-                    <strong>Servidor en red local</strong>
-                    <BadgeEstado tono={estado.activo ? "ok" : "info"}>
-                      {estado.activo ? "Activo" : "Apagado"}
-                    </BadgeEstado>
-                  </div>
-                  <div className="acciones-fila" style={{ gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void cargarTodo()}
-                    >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>Actualizar</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${estado.activo ? "btn-peligro" : "btn-primario"}`}
-                      disabled={procesando}
-                      onClick={() => void manejarIniciarDetener()}
-                    >
-                      <Power size={14} aria-hidden="true" />
-                      <span>{estado.activo ? "Detener servidor" : "Iniciar servidor"}</span>
-                    </button>
-                  </div>
+          <div className="form-stack">
+            <SeccionCard
+              titulo="Servidor en red local"
+              nivelTitulo="h3"
+              acciones={
+                <div className="toolbar-inline">
+                  <BadgeEstado tono={estado.activo ? "ok" : "info"}>
+                    {estado.activo ? "Activo" : "Apagado"}
+                  </BadgeEstado>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void cargarTodo()}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    <span>Actualizar</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${estado.activo ? "btn-peligro" : "btn-primario"}`}
+                    disabled={procesando}
+                    onClick={() => void manejarIniciarDetener()}
+                  >
+                    <Power size={14} aria-hidden="true" />
+                    <span>{estado.activo ? "Detener servidor" : "Iniciar servidor"}</span>
+                  </button>
                 </div>
-
-                <div className="form-grid">
-                  <div className="campo">
-                    <label htmlFor="esc-modo">Modo de lectura</label>
-                    <select
-                      id="esc-modo"
-                      value={estado.modo}
-                      onChange={(e) => void manejarCambioModo(e.target.value as ModoEscanerMovil)}
-                    >
-                      {MODOS_ESCANER.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.etiqueta} — {m.detalle}
+              }
+            >
+              <div className="form-grid-3">
+                <div className="campo">
+                  <label htmlFor="esc-modo">Modo de lectura</label>
+                  <select
+                    id="esc-modo"
+                    value={estado.modo}
+                    onChange={(e) => void manejarCambioModo(e.target.value as ModoEscanerMovil)}
+                  >
+                    {MODOS_ESCANER.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.etiqueta} — {m.detalle}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="campo">
+                  <label htmlFor="esc-ip">Red local (IP del equipo)</label>
+                  <select
+                    id="esc-ip"
+                    value={ipSel}
+                    disabled={estado.activo}
+                    onChange={(e) => setIpSel(e.target.value)}
+                  >
+                    {estado.interfaces_disponibles.length === 0 ? (
+                      <option value="">Detección automática</option>
+                    ) : (
+                      estado.interfaces_disponibles.map((iface) => (
+                        <option key={iface.ip} value={iface.ip}>
+                          {iface.ip} ({iface.nombre})
                         </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="campo">
-                    <label htmlFor="esc-ip">Red local (IP del equipo)</label>
-                    <select
-                      id="esc-ip"
-                      value={ipSel}
-                      disabled={estado.activo}
-                      onChange={(e) => setIpSel(e.target.value)}
-                    >
-                      {estado.interfaces_disponibles.length === 0 ? (
-                        <option value="">Detección automática</option>
-                      ) : (
-                        estado.interfaces_disponibles.map((iface) => (
-                          <option key={iface.ip} value={iface.ip}>
-                            {iface.ip} ({iface.nombre})
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-                  <div className="campo">
-                    <label htmlFor="esc-ttl">Duración de sesión (min)</label>
-                    <input
-                      id="esc-ttl"
-                      type="number"
-                      min={5}
-                      max={720}
-                      disabled={estado.activo}
-                      value={ttlMin}
-                      onChange={(e) => setTtlMin(e.target.value)}
-                    />
-                    <p className="texto-suave">Entre 5 y 720 minutos (hasta 12 horas).</p>
-                  </div>
-                </div>
-
-                {estado.activo && estado.expira_en && (
-                  <p className="texto-suave">
-                    Vigente hasta: <span className="mono">{estado.expira_en}</span>
-                  </p>
-                )}
-
-                {estado.activo &&
-                  segundosRestantes !== null &&
-                  segundosRestantes <= 60 && (
-                    <div className="alerta warn" role="alert">
-                      <div
-                        className="acciones-fila"
-                        style={{ justifyContent: "space-between", gap: 8 }}
-                      >
-                        <span>El escáner se corta en {segundosRestantes} s</span>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primario"
-                          disabled={renovando}
-                          onClick={() => void manejarExtenderSesion()}
-                        >
-                          <RefreshCw size={13} aria-hidden="true" />
-                          <span>Extender sesión</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                {motivoMostrar && (
-                  <div className="alerta warn" role="alert">
-                    <div
-                      className="acciones-fila"
-                      style={{ justifyContent: "space-between", gap: 8 }}
-                    >
-                      <span>{motivoMostrar.mensaje}</span>
-                      <div className="acciones-fila" style={{ gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primario"
-                          disabled={procesando}
-                          onClick={() => void manejarIniciarDetener()}
-                        >
-                          <QrCode size={13} aria-hidden="true" />
-                          <span>Generar QR nuevo</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          aria-label="Ocultar aviso de escáner detenido"
-                          onClick={() => {
-                            setMotivoLocal(null);
-                            onDescartarMotivoDetencion?.();
-                          }}
-                        >
-                          <X size={14} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </section>
-
-              {estado.activo && (
-                <div className="modulos-grid">
-                  <section className="card form-stack">
-                    <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
-                      <strong>
-                        <QrCode size={15} aria-hidden="true" /> Vía A: Cámara en vivo (HTTPS)
-                      </strong>
-                      <BadgeEstado tono="ok">:{estado.puerto_https}</BadgeEstado>
-                    </div>
-                    <p className="texto-suave">
-                      Recomendada para escaneo continuo. Instalá el certificado local una sola vez
-                      en el teléfono.
-                    </p>
-                    {estado.qr_https && (
-                      <div style={{ display: "flex", justifyContent: "center" }}>
-                        <CodigoQr
-                          geometria={estado.qr_https}
-                          payload={estado.url_https ?? undefined}
-                          tamanoPx={180}
-                          ariaLabel="Código QR Vía A HTTPS LAN"
-                          mostrarAcciones
-                          nombreArchivo="qr-escaner-https.svg"
-                        />
-                      </div>
+                      ))
                     )}
-                    <div className="acciones-fila">
-                      {estado.url_cert_crt && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            void copiarTexto(estado.url_cert_crt ?? "", "Enlace certificado Android")
-                          }
-                        >
-                          <Copy size={13} aria-hidden="true" />
-                          <span>Certificado Android (.crt)</span>
-                        </button>
-                      )}
-                      {estado.url_cert_ios && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            void copiarTexto(estado.url_cert_ios ?? "", "Enlace perfil iOS")
-                          }
-                        >
-                          <Copy size={13} aria-hidden="true" />
-                          <span>Perfil iOS (.mobileconfig)</span>
-                        </button>
-                      )}
-                    </div>
-                  </section>
-
-                  <section className="card form-stack">
-                    <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
-                      <strong>
-                        <QrCode size={15} aria-hidden="true" /> Vía B: Foto rápida (sin certificado)
-                      </strong>
-                      <BadgeEstado tono="info">:{estado.puerto_http_fallback}</BadgeEstado>
-                    </div>
-                    <p className="texto-suave">
-                      Funciona de inmediato desde cualquier navegador usando la cámara del teléfono
-                      para sacar fotos de códigos.
-                    </p>
-                    {estado.qr_http_fallback && (
-                      <div style={{ display: "flex", justifyContent: "center" }}>
-                        <CodigoQr
-                          geometria={estado.qr_http_fallback}
-                          payload={estado.url_http_fallback ?? undefined}
-                          tamanoPx={180}
-                          ariaLabel="Código QR Vía B HTTP sin certificado"
-                          mostrarAcciones
-                          nombreArchivo="qr-escaner-http.svg"
-                        />
-                      </div>
-                    )}
-                  </section>
+                  </select>
                 </div>
+                <div className="campo">
+                  <label htmlFor="esc-ttl">Duración de sesión (min)</label>
+                  <input
+                    id="esc-ttl"
+                    type="number"
+                    min={5}
+                    max={720}
+                    disabled={estado.activo}
+                    value={ttlMin}
+                    onChange={(e) => setTtlMin(e.target.value)}
+                  />
+                  <small className="texto-suave">Entre 5 y 720 minutos (hasta 12 horas).</small>
+                </div>
+              </div>
+
+              {estado.activo && estado.expira_en && (
+                <p className="texto-suave">
+                  Vigente hasta: <span className="mono">{estado.expira_en}</span>
+                </p>
               )}
 
-              <section className="card form-stack">
-                <h3>Dispositivos vinculados ({estado.dispositivos.length})</h3>
-                <TablaDatos
-                  ariaLabel="Dispositivos móviles vinculados"
-                  filas={estado.dispositivos}
-                  obtenerClave={(d) => d.id}
-                  vacio="Ningún teléfono conectado todavía."
-                  columnas={[
-                    { clave: "nombre", titulo: "Dispositivo", render: (d) => <strong dir="auto">{d.nombre}</strong> },
-                    {
-                      clave: "sas",
-                      titulo: "Código SAS",
-                      render: (d) => (
-                        <BadgeEstado tono={d.estado === "aprobado" ? "ok" : "warn"}>
-                          {d.codigo_sas}
-                        </BadgeEstado>
-                      ),
-                    },
-                    {
-                      clave: "estado",
-                      titulo: "Estado",
-                      render: (d) => (
-                        <BadgeEstado tono={d.estado === "aprobado" ? "ok" : "warn"}>
-                          {d.estado === "aprobado" ? "Aprobado" : "Pendiente"}
-                        </BadgeEstado>
-                      ),
-                    },
-                    {
-                      clave: "lecturas",
-                      titulo: "Lecturas",
-                      alineacion: "right",
-                      render: (d) => <span className="mono">{d.lecturas}</span>,
-                    },
-                    {
-                      clave: "acciones",
-                      titulo: "Acciones",
-                      render: (d) => (
-                        <div className="acciones-fila" style={{ gap: 4 }}>
-                          {d.estado === "pendiente" && (
-                            <button
-                              type="button"
-                              className="btn btn-primario btn-sm"
-                              onClick={() => void manejarAprobar(d.id)}
-                            >
-                              <Check size={13} aria-hidden="true" />
-                              <span>Aprobar</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => void manejarRevocar(d.id)}
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                            <span>Revocar</span>
-                          </button>
-                        </div>
-                      ),
-                    },
-                  ]}
-                />
-              </section>
+              {estado.activo &&
+                segundosRestantes !== null &&
+                segundosRestantes <= 60 && (
+                  <div className="alerta warn" role="alert">
+                    <div className="acciones-fila justify-between flex-1-min-0">
+                      <span>El escáner se corta en {segundosRestantes} s</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primario"
+                        disabled={renovando}
+                        onClick={() => void manejarExtenderSesion()}
+                      >
+                        <RefreshCw size={13} aria-hidden="true" />
+                        <span>Extender sesión</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-              <section className="card form-stack">
-                <div className="card-head">
-                  <h3>Borradores de conteo rápido ({conteos.length})</h3>
-                  {puedeEditarCatalogo && conteos.length > 0 && (
-                    <div className="acciones-fila" style={{ gap: 6 }}>
+              {motivoMostrar && (
+                <div className="alerta warn" role="alert">
+                  <div className="acciones-fila justify-between flex-1-min-0">
+                    <span>{motivoMostrar.mensaje}</span>
+                    <div className="acciones-fila resumen-sep-gap">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primario"
+                        disabled={procesando}
+                        onClick={() => void manejarIniciarDetener()}
+                      >
+                        <QrCode size={13} aria-hidden="true" />
+                        <span>Generar QR nuevo</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        aria-label="Ocultar aviso de escáner detenido"
+                        onClick={() => {
+                          setMotivoLocal(null);
+                          onDescartarMotivoDetencion?.();
+                        }}
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </SeccionCard>
+
+            {estado.activo && (
+              <div className="grid-12 grid-stretch">
+                <section className="card form-stack col-span-6 card-simetrica">
+                  <div className="acciones-fila justify-between">
+                    <strong>
+                      <QrCode size={15} aria-hidden="true" /> Vía A: Cámara en vivo (HTTPS)
+                    </strong>
+                    <BadgeEstado tono="ok">:{estado.puerto_https}</BadgeEstado>
+                  </div>
+                  <p className="texto-suave">
+                    Recomendada para escaneo continuo. Instalá el certificado local una sola vez en
+                    el teléfono.
+                  </p>
+                  {estado.qr_https && (
+                    <div className="qr-preview-centrado">
+                      <CodigoQr
+                        geometria={estado.qr_https}
+                        payload={estado.url_https ?? undefined}
+                        tamanoPx={180}
+                        ariaLabel="Código QR Vía A HTTPS LAN"
+                        mostrarAcciones
+                        nombreArchivo="qr-escaner-https.svg"
+                      />
+                    </div>
+                  )}
+                  <div className="acciones-fila card-simetrica-foot">
+                    {estado.url_cert_crt && (
                       <button
                         type="button"
                         className="btn btn-sm"
-                        disabled={procesando}
-                        onClick={() => void manejarDescartarConteos()}
+                        onClick={() =>
+                          void copiarTexto(estado.url_cert_crt ?? "", "Enlace certificado Android")
+                        }
                       >
-                        Descartar
+                        <Copy size={13} aria-hidden="true" />
+                        <span>Certificado Android (.crt)</span>
                       </button>
+                    )}
+                    {estado.url_cert_ios && (
                       <button
                         type="button"
-                        className="btn btn-primario btn-sm"
-                        disabled={procesando}
-                        onClick={manejarAplicarConteos}
+                        className="btn btn-sm"
+                        onClick={() =>
+                          void copiarTexto(estado.url_cert_ios ?? "", "Enlace perfil iOS")
+                        }
                       >
-                        Aplicar conteos
+                        <Copy size={13} aria-hidden="true" />
+                        <span>Perfil iOS (.mobileconfig)</span>
                       </button>
+                    )}
+                  </div>
+                </section>
+
+                <section className="card form-stack col-span-6 card-simetrica">
+                  <div className="acciones-fila justify-between">
+                    <strong>
+                      <QrCode size={15} aria-hidden="true" /> Vía B: Foto rápida (sin certificado)
+                    </strong>
+                    <BadgeEstado tono="info">:{estado.puerto_http_fallback}</BadgeEstado>
+                  </div>
+                  <p className="texto-suave">
+                    Funciona de inmediato desde cualquier navegador usando la cámara del teléfono
+                    para sacar fotos de códigos.
+                  </p>
+                  {estado.qr_http_fallback && (
+                    <div className="qr-preview-centrado">
+                      <CodigoQr
+                        geometria={estado.qr_http_fallback}
+                        payload={estado.url_http_fallback ?? undefined}
+                        tamanoPx={180}
+                        ariaLabel="Código QR Vía B HTTP sin certificado"
+                        mostrarAcciones
+                        nombreArchivo="qr-escaner-http.svg"
+                      />
                     </div>
                   )}
-                </div>
+                  <p className="texto-suave card-simetrica-foot">
+                    No requiere instalar certificados en el dispositivo.
+                  </p>
+                </section>
+              </div>
+            )}
 
-                {puedeEditarCatalogo && conteos.length > 0 && (
-                  <div className="form-stack">
-                    <div className="campo">
+            <SeccionCard titulo={`Dispositivos vinculados (${estado.dispositivos.length})`} nivelTitulo="h3">
+              <TablaDatos
+                ariaLabel="Dispositivos móviles vinculados"
+                filas={estado.dispositivos}
+                obtenerClave={(d) => d.id}
+                vacio="Ningún teléfono conectado todavía."
+                columnas={[
+                  {
+                    clave: "nombre",
+                    titulo: "Dispositivo",
+                    render: (d) => <strong dir="auto">{d.nombre}</strong>,
+                  },
+                  {
+                    clave: "sas",
+                    titulo: "Código SAS",
+                    tipo: "estado",
+                    render: (d) => (
+                      <BadgeEstado tono={d.estado === "aprobado" ? "ok" : "warn"}>
+                        {d.codigo_sas}
+                      </BadgeEstado>
+                    ),
+                  },
+                  {
+                    clave: "estado",
+                    titulo: "Estado",
+                    tipo: "estado",
+                    render: (d) => (
+                      <BadgeEstado tono={d.estado === "aprobado" ? "ok" : "warn"}>
+                        {d.estado === "aprobado" ? "Aprobado" : "Pendiente"}
+                      </BadgeEstado>
+                    ),
+                  },
+                  {
+                    clave: "lecturas",
+                    titulo: "Lecturas",
+                    tipo: "numero",
+                    render: (d) => d.lecturas,
+                  },
+                  {
+                    clave: "acciones",
+                    titulo: "Acciones",
+                    tipo: "acciones",
+                    render: (d) => (
+                      <div className="acciones-fila">
+                        {d.estado === "pendiente" && (
+                          <button
+                            type="button"
+                            className="btn btn-primario btn-sm"
+                            onClick={() => void manejarAprobar(d.id)}
+                          >
+                            <Check size={13} aria-hidden="true" />
+                            <span>Aprobar</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon btn-sm"
+                          title={`Revocar ${d.nombre}`}
+                          aria-label={`Revocar ${d.nombre}`}
+                          onClick={() => void manejarRevocar(d.id)}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            </SeccionCard>
+
+            <SeccionCard
+              titulo={`Borradores de conteo rápido (${conteos.length})`}
+              nivelTitulo="h3"
+              acciones={
+                puedeEditarCatalogo && conteos.length > 0 ? (
+                  <div className="toolbar-inline">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={procesando}
+                      onClick={() => void manejarDescartarConteos()}
+                    >
+                      Descartar
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primario btn-sm"
+                      disabled={procesando}
+                      onClick={manejarAplicarConteos}
+                    >
+                      Aplicar conteos
+                    </button>
+                  </div>
+                ) : undefined
+              }
+            >
+              {conteos.length > 0 && (
+                <div className="toolbar-inline justify-between">
+                  {puedeEditarCatalogo && (
+                    <div className="campo campo-grow">
                       <label htmlFor="esc-modo-conteo">Modo de aplicación del conteo</label>
                       <select
                         id="esc-modo-conteo"
@@ -989,89 +1040,99 @@ export function ModalEscanerMovil({
                         <option value="sumar">{DESCRIPCION_MODO_CONTEO.sumar.etiqueta}</option>
                         <option value="fijar">{DESCRIPCION_MODO_CONTEO.fijar.etiqueta}</option>
                       </select>
-                      <p className="texto-suave">{DESCRIPCION_MODO_CONTEO[modoConteo].detalle}</p>
                     </div>
+                  )}
+                  {puedeEditarCatalogo && vistaPreviaConteo.length > 0 && (
+                    <SegmentedControl<VistaConteos>
+                      ariaLabel="Vista de borradores de conteo"
+                      valor={vistaConteos}
+                      onChange={setVistaConteos}
+                      opciones={[
+                        { valor: "resumen", etiqueta: "Resumen" },
+                        { valor: "detalle", etiqueta: "Detalle" },
+                      ]}
+                    />
+                  )}
+                </div>
+              )}
 
-                    {vistaPreviaConteo.length > 0 && (
-                      <TablaDatos
-                        ariaLabel="Vista previa de ajuste de stock"
-                        filas={vistaPreviaConteo}
-                        obtenerClave={(p) => p.productoId}
-                        vacio="Sin productos vinculados para previsualizar."
-                        columnas={[
-                          {
-                            clave: "prod",
-                            titulo: "Producto",
-                            render: (p) => (
-                              <div className="acciones-fila" style={{ gap: 6 }}>
-                                <span>{p.nombre}</span>
-                                {p.cantidadFilas > 1 && (
-                                  <BadgeEstado tono="info">{p.cantidadFilas} lecturas</BadgeEstado>
-                                )}
-                                {!p.controlaStock && (
-                                  <BadgeEstado tono="warn">Sin control de stock</BadgeEstado>
-                                )}
-                                {p.tieneLotesOSeries && (
-                                  <BadgeEstado tono="warn">Lotes/series</BadgeEstado>
-                                )}
-                              </div>
-                            ),
-                          },
-                          {
-                            clave: "preview",
-                            titulo: "Actual → Nuevo",
-                            alineacion: "right",
-                            render: (p) => {
-                              if (!p.controlaStock) {
-                                return <span className="texto-suave">Se omite</span>;
-                              }
-                              const actual =
-                                p.stockActualMilli !== null
-                                  ? formatearMilesimasEs(p.stockActualMilli)
-                                  : "?";
-                              const nuevo =
-                                p.stockNuevoMilli !== null
-                                  ? formatearMilesimasEs(p.stockNuevoMilli)
-                                  : "?";
-                              return (
-                                <span className="mono">
-                                  {actual} → {nuevo}
-                                </span>
-                              );
-                            },
-                          },
-                          {
-                            clave: "delta",
-                            titulo: "Delta",
-                            alineacion: "right",
-                            render: (p) => {
-                              if (!p.controlaStock || p.deltaMilli === null) {
-                                return <span className="texto-suave">—</span>;
-                              }
-                              const tono =
-                                p.deltaMilli < 0 || (modoConteo === "fijar" && p.stockNuevoMilli === 0)
-                                  ? "warn"
-                                  : "ok";
-                              return (
-                                <BadgeEstado tono={tono}>
-                                  <span className="mono">{formatearDeltaMilli(p.deltaMilli)}</span>
-                                </BadgeEstado>
-                              );
-                            },
-                          },
-                        ]}
-                      />
-                    )}
-                  </div>
-                )}
+              {puedeEditarCatalogo && conteos.length > 0 && (
+                <p className="texto-suave">{DESCRIPCION_MODO_CONTEO[modoConteo].detalle}</p>
+              )}
 
+              {mostrarResumenConteo ? (
+                <TablaDatos
+                  ariaLabel="Vista previa de ajuste de stock"
+                  filas={vistaPreviaConteo}
+                  obtenerClave={(p) => p.productoId}
+                  vacio="Sin productos vinculados para previsualizar."
+                  columnas={[
+                    {
+                      clave: "prod",
+                      titulo: "Producto",
+                      render: (p) => (
+                        <div className="acciones-fila resumen-sep-gap">
+                          <span>{p.nombre}</span>
+                          {p.cantidadFilas > 1 && (
+                            <BadgeEstado tono="info">{p.cantidadFilas} lecturas</BadgeEstado>
+                          )}
+                          {!p.controlaStock && (
+                            <BadgeEstado tono="warn">Sin control de stock</BadgeEstado>
+                          )}
+                          {p.tieneLotesOSeries && (
+                            <BadgeEstado tono="warn">Lotes/series</BadgeEstado>
+                          )}
+                        </div>
+                      ),
+                    },
+                    {
+                      clave: "preview",
+                      titulo: "Actual → Nuevo",
+                      tipo: "numero",
+                      render: (p) => {
+                        if (!p.controlaStock) {
+                          return <span className="texto-suave">Se omite</span>;
+                        }
+                        const actual =
+                          p.stockActualMilli !== null
+                            ? formatearMilesimasEs(p.stockActualMilli)
+                            : "?";
+                        const nuevo =
+                          p.stockNuevoMilli !== null
+                            ? formatearMilesimasEs(p.stockNuevoMilli)
+                            : "?";
+                        return `${actual} → ${nuevo}`;
+                      },
+                    },
+                    {
+                      clave: "delta",
+                      titulo: "Delta",
+                      tipo: "numero",
+                      render: (p) => {
+                        if (!p.controlaStock || p.deltaMilli === null) {
+                          return <span className="texto-suave">—</span>;
+                        }
+                        const tono =
+                          p.deltaMilli < 0 || (modoConteo === "fijar" && p.stockNuevoMilli === 0)
+                            ? "warn"
+                            : "ok";
+                        return (
+                          <BadgeEstado tono={tono}>
+                            <span className="mono">{formatearDeltaMilli(p.deltaMilli)}</span>
+                          </BadgeEstado>
+                        );
+                      },
+                    },
+                  ]}
+                />
+              ) : (
                 <TablaDatos
                   ariaLabel="Borradores de conteo rápido"
                   filas={conteos}
                   obtenerClave={(c) => c.id}
                   vacio="No hay borradores de conteo pendientes."
                   columnas={[
-                    { clave: "cod", titulo: "Código", render: (c) => <span className="mono">{c.codigo}</span> },
+                    { clave: "cod", titulo: "Código", tipo: "codigo", render: (c) => c.codigo },
                     {
                       clave: "prod",
                       titulo: "Producto",
@@ -1080,61 +1141,64 @@ export function ModalEscanerMovil({
                     {
                       clave: "cant",
                       titulo: "Cantidad",
-                      alineacion: "right",
-                      render: (c) => (
-                        <span className="mono">{formatearMilesimasEs(c.cantidad_milli)}</span>
-                      ),
+                      tipo: "numero",
+                      render: (c) => formatearMilesimasEs(c.cantidad_milli),
                     },
                     { clave: "disp", titulo: "Teléfono", render: (c) => c.dispositivo_nombre },
                   ]}
                 />
-              </section>
+              )}
+            </SeccionCard>
 
-              <section className="card form-stack">
-                <div className="acciones-fila" style={{ gap: 6 }}>
-                  <ShieldAlert size={16} aria-hidden="true" />
-                  <strong>Ayuda de red local y Firewall de Windows</strong>
+            <SeccionCard
+              titulo="Ayuda de red local y Firewall de Windows"
+              nivelTitulo="h3"
+              acciones={<ShieldAlert size={16} aria-hidden="true" />}
+            >
+              <p className="texto-suave">
+                El teléfono y esta computadora deben estar conectados a la misma red Wi-Fi (perfil
+                privado). Si el celular no carga el enlace, habilitá los puertos en el Firewall de
+                Windows solo para red privada:
+              </p>
+              {comandoMostrar ? (
+                <div className="acciones-fila">
+                  <code className="mono-wrap flex-1-min-0">{comandoMostrar}</code>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void copiarTexto(comandoMostrar, "Comando de firewall")}
+                  >
+                    <Copy size={13} aria-hidden="true" />
+                    <span>Copiar</span>
+                  </button>
                 </div>
+              ) : (
                 <p className="texto-suave">
-                  El teléfono y esta computadora deben estar conectados a la misma red Wi-Fi (perfil
-                  privado). Si el celular no carga el enlace, habilitá los puertos en el Firewall de
-                  Windows solo para red privada:
+                  Iniciá el servidor desde la aplicación de escritorio para ver el comando exacto de
+                  tu red.
                 </p>
-                {comandoMostrar ? (
-                  <div className="acciones-fila" style={{ alignItems: "center", gap: 8 }}>
-                    <code className="mono-wrap" style={{ flex: 1, minWidth: 0 }}>
-                      {comandoMostrar}
-                    </code>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void copiarTexto(comandoMostrar, "Comando de firewall")}
-                    >
-                      <Copy size={13} aria-hidden="true" />
-                      <span>Copiar</span>
-                    </button>
-                  </div>
-                ) : (
-                  <p className="texto-suave">
-                    Iniciá el servidor desde la aplicación de escritorio para ver el comando exacto
-                    de tu red.
-                  </p>
-                )}
-              </section>
-            </div>
-          )}
+              )}
+            </SeccionCard>
+          </div>
+        </TabPanel>
 
-          {tab === "hid" && (
-            <div className="form-stack">
-              <form className="card form-stack" onSubmit={(e) => void manejarGuardarHid(e)}>
-                <div className="card-head">
-                  <h3>Configuración de pistola USB</h3>
-                  <BadgeEstado tono={cfgHid.calibrado ? "ok" : "info"}>
-                    {cfgHid.calibrado ? "Calibrada" : "Valores estándar"}
-                  </BadgeEstado>
-                </div>
-
-                <div className="form-grid">
+        <TabPanel
+          id={obtenerIdPanelTab(tabsId, "hid")}
+          labelledBy={obtenerIdTab(tabsId, "hid")}
+          oculto={tab !== "hid"}
+        >
+          <div className="form-stack">
+            <SeccionCard
+              titulo="Configuración de pistola USB"
+              nivelTitulo="h3"
+              acciones={
+                <BadgeEstado tono={cfgHid.calibrado ? "ok" : "info"}>
+                  {cfgHid.calibrado ? "Calibrada" : "Valores estándar"}
+                </BadgeEstado>
+              }
+            >
+              <form className="form-stack" onSubmit={(e) => void manejarGuardarHid(e)}>
+                <div className="form-grid-4">
                   <div className="campo">
                     <label htmlFor="hid-prefijo">Prefijo (opcional)</label>
                     <input
@@ -1175,7 +1239,7 @@ export function ModalEscanerMovil({
                     </select>
                   </div>
                   <div className="campo">
-                    <label htmlFor="hid-tol">Tolerancia entre teclas (ms)</label>
+                    <label htmlFor="hid-tol">Tolerancia (ms)</label>
                     <input
                       id="hid-tol"
                       type="number"
@@ -1192,7 +1256,7 @@ export function ModalEscanerMovil({
                   </div>
                 </div>
 
-                <div className="acciones-fila">
+                <div className="form-grid-2">
                   <Switch
                     activo={cfgHid.usar_mapa_us}
                     etiqueta="Corregir guiones y barras en teclado español"
@@ -1205,84 +1269,64 @@ export function ModalEscanerMovil({
                   />
                 </div>
 
-                <div className="acciones-fila">
+                <div className="acciones-fila justify-between">
                   <button type="submit" className="btn btn-primario btn-sm" disabled={procesando}>
                     Guardar configuración
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => reproducirBeepEscaner("ok", true)}
-                  >
-                    <Volume2 size={14} aria-hidden="true" />
-                    <span>Probar tono OK</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => reproducirBeepEscaner("warn", true)}
-                  >
-                    <span>Tono alerta</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => reproducirBeepEscaner("error", true)}
-                  >
-                    <span>Tono error</span>
-                  </button>
+                  <div className="toolbar-inline" role="group" aria-label="Pruebas de sonido">
+                    <span className="texto-suave">Sonidos:</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => reproducirBeepEscaner("ok", true)}
+                    >
+                      <Volume2 size={14} aria-hidden="true" />
+                      <span>Tono OK</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => reproducirBeepEscaner("warn", true)}
+                    >
+                      <span>Tono alerta</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => reproducirBeepEscaner("error", true)}
+                    >
+                      <span>Tono error</span>
+                    </button>
+                  </div>
                 </div>
               </form>
+            </SeccionCard>
 
-              <section className="card form-stack">
-                <h3>Prueba y calibración en vivo</h3>
-                <p className="texto-suave">
-                  Hacé clic en el recuadro y dispará la pistola sobre cualquier código de barras o
-                  QR para medir velocidad y prefijos.
-                </p>
-                <div className="campo">
-                  <label htmlFor="hid-prueba-input">Área de prueba</label>
-                  <input
-                    id="hid-prueba-input"
-                    type="text"
-                    data-scanner-ok="true"
-                    placeholder="Escaneá un código acá…"
-                    value={pruebaInput}
-                    onChange={(e) => setPruebaInput(e.target.value)}
-                  />
-                </div>
+            <SeccionCard
+              titulo="Prueba y calibración en vivo"
+              nivelTitulo="h3"
+              subtitulo="Hacé clic en el recuadro y dispará la pistola sobre cualquier código de barras o QR para medir velocidad y prefijos."
+            >
+              <div className="campo">
+                <label htmlFor="hid-prueba-input">Área de prueba</label>
+                <input
+                  id="hid-prueba-input"
+                  type="text"
+                  data-scanner-ok="true"
+                  placeholder="Escaneá un código acá…"
+                  value={pruebaInput}
+                  onChange={(e) => setPruebaInput(e.target.value)}
+                />
+              </div>
 
-                {ultimaStats ? (
-                  <div className="metric-grid">
-                    <div className="metric-cell">
-                      <div className="metric-lbl">Código crudo</div>
-                      <div className="metric-val mono">{ultimaStats.codigoCrudo}</div>
-                    </div>
-                    <div className="metric-cell">
-                      <div className="metric-lbl">Código interpretado</div>
-                      <div className="metric-val mono">{ultimaStats.codigoMapeado}</div>
-                    </div>
-                    <div className="metric-cell">
-                      <div className="metric-lbl">Velocidad</div>
-                      <div className="metric-val mono">
-                        {ultimaStats.velocidadMsPorChar} ms/car.
-                      </div>
-                    </div>
-                    <div className="metric-cell">
-                      <div className="metric-lbl">Terminador / Prefijo</div>
-                      <div className="metric-val mono">
-                        {ultimaStats.terminador} · {ultimaStats.prefijoDetectado || "ninguno"}
-                        {ultimaStats.sufijoDetectado ? ` / ${ultimaStats.sufijoDetectado}` : ""}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="texto-suave">Todavía no se detectó una ráfaga en esta prueba.</p>
-                )}
-              </section>
-            </div>
-          )}
-        </Tabs>
+              {ultimaStats ? (
+                <KpiStrip items={kpisHid} etiqueta="Resultados de la última ráfaga USB" />
+              ) : (
+                <p className="texto-suave">Todavía no se detectó una ráfaga en esta prueba.</p>
+              )}
+            </SeccionCard>
+          </div>
+        </TabPanel>
       </div>
 
       <DialogoConfirmacion

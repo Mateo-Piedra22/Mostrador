@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Printer, RotateCcw, Ticket, X, XCircle } from "lucide-react";
+import { Printer, ReceiptText, RotateCcw, Ticket, X, XCircle } from "lucide-react";
 import {
   type AnchoComprobante,
   type DatosComprobante,
@@ -12,9 +12,14 @@ import { DateRangePicker } from "./ui/DateRangePicker";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { KpiStrip, type KpiItem } from "./ui/KpiStrip";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { Select } from "./ui/Select";
+import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
+import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "./ui/Tabs";
 import { useModalAccesible } from "./ui/useModalAccesible";
 import { listarColaArca, reintentarItemArca, type ItemColaArca } from "../lib/arca";
 import { usePerfil } from "../lib/ContextoPerfil";
@@ -51,6 +56,8 @@ import {
   type VentaResumen,
 } from "../lib/transacciones";
 
+type TabVentas = "ventas" | "devoluciones";
+
 /** Historial de ventas con filtros, impresión 58/80/A4, ticket de cambio, anulación y devoluciones. */
 export function PanelVentas() {
   const { perfil, moduloActivo } = usePerfil();
@@ -61,6 +68,8 @@ export function PanelVentas() {
   const puedeVerCosto = puede("catalog.see_cost");
   const cfgHid = useConfigEscanerHid();
 
+  const [tab, setTab] = useState<TabVentas>("ventas");
+  const [cargando, setCargando] = useState(true);
   const [ventas, setVentas] = useState<VentaResumen[]>([]);
   const [devoluciones, setDevoluciones] = useState<DevolucionResumen[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
@@ -123,6 +132,8 @@ export function PanelVentas() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cargar el historial de ventas."),
       });
+    } finally {
+      setCargando(false);
     }
   }, [arcaActiva]);
 
@@ -315,12 +326,58 @@ export function PanelVentas() {
     }
   }
 
+  const kpisVentas = useMemo<KpiItem[]>(() => {
+    let validas = 0;
+    let anuladas = 0;
+    let totalVendido = 0;
+    let totalDevuelto = 0;
+    for (const v of ventas) {
+      if (v.anulada) {
+        anuladas += 1;
+      } else {
+        validas += 1;
+        totalVendido += v.total_centavos;
+      }
+      totalDevuelto += v.devuelto_centavos;
+    }
+    return [
+      {
+        clave: "validas",
+        etiqueta: "Ventas válidas",
+        valor: String(validas),
+        detalle: anuladas > 0 ? `${anuladas} anulada${anuladas === 1 ? "" : "s"}` : "Sin anulaciones",
+        tono: "ok",
+      },
+      {
+        clave: "vendido",
+        etiqueta: "Total vendido",
+        valor: formatearCentavosEs(totalVendido),
+        detalle: "Sobre ventas válidas",
+      },
+      {
+        clave: "devuelto",
+        etiqueta: "Total devuelto",
+        valor: formatearCentavosEs(totalDevuelto),
+        detalle: "Reembolsos acumulados",
+        tono: totalDevuelto > 0 ? "warn" : undefined,
+      },
+      {
+        clave: "devs",
+        etiqueta: "Devoluciones",
+        valor: String(devoluciones.length),
+        detalle: "Registros recientes",
+      },
+    ];
+  }, [ventas, devoluciones.length]);
+
+  const baseIdTabs = "ventas-seccion";
+
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Ventas y Devoluciones</h1>
-        <p>Historial unificado, comprobantes 58/80/A4, ticket de cambio, anulación y devoluciones.</p>
-      </div>
+      <PageHeader
+        titulo="Ventas y Devoluciones"
+        subtitulo="Historial unificado, comprobantes 58/80/A4, ticket de cambio, anulación y devoluciones."
+      />
 
       {!detalle && aviso && (
         <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
@@ -328,153 +385,227 @@ export function PanelVentas() {
         </AvisoEnLinea>
       )}
 
-      <div className="panel-dos-columnas solo-wide">
-      <section className="card form-stack" aria-labelledby="titulo-filtros-ventas">
-        <h2 id="titulo-filtros-ventas" className="sr-only">
-          Filtros de ventas
-        </h2>
-        <FiltrosColapsables
-          ariaLabel="Filtros de ventas"
-          claveStorage="mostrador_ventas_filtros"
-          filtrosActivos={filtrosActivosVentas}
-          onLimpiarTodo={() => {
-            setFiltroEstado("todas");
-            setFiltroMedio("");
-            setFiltroDesde("");
-            setFiltroHasta("");
-          }}
-          buscador={
-            <input
-              id="vta-buscar"
-              type="search"
-              aria-label="Buscar ventas"
-              placeholder="Buscar por # ticket, cliente, medio o vendedor…"
-              value={filtroQ}
-              onChange={(e) => setFiltroQ(e.target.value)}
-              style={{ flex: 1, minWidth: 0 }}
-            />
-          }
+      <KpiStrip items={kpisVentas} etiqueta="Resumen de ventas y devoluciones" />
+
+      <Tabs<TabVentas>
+        baseId={baseIdTabs}
+        conPanel
+        ariaLabel="Secciones de ventas y devoluciones"
+        activa={tab}
+        onChange={setTab}
+        tabs={[
+          {
+            id: "ventas",
+            etiqueta: `Ventas (${ventasFiltradas.length})`,
+            icono: <ReceiptText size={14} aria-hidden="true" />,
+          },
+          {
+            id: "devoluciones",
+            etiqueta: `Devoluciones (${devoluciones.length})`,
+            icono: <RotateCcw size={14} aria-hidden="true" />,
+          },
+        ]}
+      />
+
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "ventas")}
+        labelledBy={obtenerIdTab(baseIdTabs, "ventas")}
+        oculto={tab !== "ventas"}
+      >
+        <SeccionCard titulo="Historial de ventas" subtitulo="Filtrá por estado, medio de pago o rango de fechas.">
+          {cargando ? (
+            <Skeleton filas={6} />
+          ) : (
+            <>
+              <FiltrosColapsables
+                ariaLabel="Filtros de ventas"
+                claveStorage="mostrador_ventas_filtros"
+                filtrosActivos={filtrosActivosVentas}
+                onLimpiarTodo={() => {
+                  setFiltroEstado("todas");
+                  setFiltroMedio("");
+                  setFiltroDesde("");
+                  setFiltroHasta("");
+                }}
+                buscador={
+                  <input
+                    id="vta-buscar"
+                    type="search"
+                    className="campo-grow"
+                    aria-label="Buscar ventas"
+                    placeholder="Buscar por # ticket, cliente, medio o vendedor…"
+                    value={filtroQ}
+                    onChange={(e) => setFiltroQ(e.target.value)}
+                  />
+                }
+                controlesAnchos={
+                  <>
+                    <div className="campo">
+                      <span>Estado</span>
+                      <SegmentedControl
+                        ariaLabel="Estado de ventas"
+                        valor={filtroEstado}
+                        onChange={(v) => setFiltroEstado(v)}
+                        opciones={[
+                          { valor: "todas", etiqueta: "Todas" },
+                          { valor: "validas", etiqueta: "Válidas" },
+                          { valor: "anuladas", etiqueta: "Anuladas" },
+                        ]}
+                      />
+                    </div>
+                    <DateRangePicker
+                      desde={filtroDesde}
+                      hasta={filtroHasta}
+                      onChange={(d, h) => {
+                        setFiltroDesde(d);
+                        setFiltroHasta(h);
+                      }}
+                    />
+                  </>
+                }
+              >
+                <Select
+                  id="vta-medio"
+                  etiqueta="Medio de pago"
+                  value={filtroMedio}
+                  onChange={(e) => setFiltroMedio(e.target.value)}
+                  opciones={[
+                    { valor: "", etiqueta: "Todos" },
+                    ...medios.map((m) => ({ valor: m.nombre, etiqueta: m.nombre })),
+                  ]}
+                />
+              </FiltrosColapsables>
+
+              <TablaDatos
+                ariaLabel="Listado de ventas"
+                filas={ventasFiltradas}
+                obtenerClave={(v) => v.id}
+                vacio="Todavía no hay ventas registradas para este filtro."
+                columnas={[
+                  {
+                    clave: "id",
+                    titulo: "#",
+                    tipo: "codigo",
+                    nowrap: true,
+                    render: (v) => `#${v.id}`,
+                  },
+                  {
+                    clave: "fecha",
+                    titulo: "Fecha",
+                    tipo: "codigo",
+                    nowrap: true,
+                    render: (v) => v.fecha,
+                  },
+                  {
+                    clave: "cliente",
+                    titulo: "Cliente",
+                    minAncho: "140px",
+                    render: (v) => <span dir="auto">{v.cliente_nombre}</span>,
+                  },
+                  {
+                    clave: "medios",
+                    titulo: "Medios",
+                    ocultarEnMovil: true,
+                    render: (v) => v.medios_resumen,
+                  },
+                  {
+                    clave: "total",
+                    titulo: "Total",
+                    tipo: "numero",
+                    render: (v) => formatearCentavosEs(v.total_centavos),
+                  },
+                  {
+                    clave: "devuelto",
+                    titulo: "Devuelto",
+                    tipo: "numero",
+                    ocultarEnMovil: true,
+                    render: (v) => formatearCentavosEs(v.devuelto_centavos),
+                  },
+                  {
+                    clave: "estado",
+                    titulo: "Estado",
+                    tipo: "estado",
+                    render: (v) => (
+                      <BadgeEstado tono={v.anulada ? "err" : "ok"}>
+                        {v.anulada ? "Anulada" : "Válida"}
+                      </BadgeEstado>
+                    ),
+                  },
+                  {
+                    clave: "accion",
+                    titulo: "Acción",
+                    tipo: "acciones",
+                    render: (v) => (
+                      <div className="acciones-fila">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void abrirDetalle(v.id)}
+                        >
+                          Ver
+                        </button>
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            </>
+          )}
+        </SeccionCard>
+      </TabPanel>
+
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "devoluciones")}
+        labelledBy={obtenerIdTab(baseIdTabs, "devoluciones")}
+        oculto={tab !== "devoluciones"}
+      >
+        <SeccionCard
+          titulo={`Devoluciones recientes (${devoluciones.length})`}
+          subtitulo="Reintegros registrados con impacto en stock y caja."
         >
-          <div className="campo">
-            <span>Estado</span>
-            <SegmentedControl
-              ariaLabel="Estado de ventas"
-              valor={filtroEstado}
-              onChange={(v) => setFiltroEstado(v)}
-              opciones={[
-                { valor: "todas", etiqueta: "Todas" },
-                { valor: "validas", etiqueta: "Válidas" },
-                { valor: "anuladas", etiqueta: "Anuladas" },
+          {cargando ? (
+            <Skeleton filas={5} />
+          ) : (
+            <TablaDatos
+              ariaLabel="Tabla de devoluciones"
+              filas={devoluciones}
+              obtenerClave={(d) => d.id}
+              vacio="Sin devoluciones registradas."
+              columnas={[
+                { clave: "id", titulo: "#", tipo: "codigo", nowrap: true, render: (d) => `#${d.id}` },
+                {
+                  clave: "venta",
+                  titulo: "Venta",
+                  tipo: "codigo",
+                  nowrap: true,
+                  render: (d) => `#${d.venta_id}`,
+                },
+                {
+                  clave: "fecha",
+                  titulo: "Fecha",
+                  tipo: "codigo",
+                  nowrap: true,
+                  render: (d) => d.fecha,
+                },
+                { clave: "medio", titulo: "Medio", ocultarEnMovil: true, render: (d) => d.medio_pago_nombre },
+                {
+                  clave: "cant",
+                  titulo: "Cant.",
+                  tipo: "numero",
+                  render: (d) => formatearMilesimasEs(d.total_milli),
+                },
+                {
+                  clave: "reembolso",
+                  titulo: "Reembolso",
+                  tipo: "numero",
+                  render: (d) => formatearCentavosEs(d.reembolso_centavos),
+                },
+                { clave: "motivo", titulo: "Motivo", render: (d) => d.motivo || "—" },
               ]}
             />
-          </div>
-          <Select
-            id="vta-medio"
-            etiqueta="Medio de pago"
-            value={filtroMedio}
-            onChange={(e) => setFiltroMedio(e.target.value)}
-            opciones={[
-              { valor: "", etiqueta: "Todos" },
-              ...medios.map((m) => ({ valor: m.nombre, etiqueta: m.nombre })),
-            ]}
-          />
-          <div style={{ gridColumn: "1 / -1", minWidth: 0 }}>
-            <DateRangePicker
-              desde={filtroDesde}
-              hasta={filtroHasta}
-              onChange={(d, h) => {
-                setFiltroDesde(d);
-                setFiltroHasta(h);
-              }}
-            />
-          </div>
-        </FiltrosColapsables>
-
-        <TablaDatos
-          ariaLabel="Listado de ventas"
-          filas={ventasFiltradas}
-          obtenerClave={(v) => v.id}
-          vacio="Todavía no hay ventas registradas para este filtro."
-          columnas={[
-            { clave: "id", titulo: "#", render: (v) => <span className="mono">#{v.id}</span> },
-            { clave: "fecha", titulo: "Fecha", render: (v) => <span className="mono">{v.fecha}</span> },
-            { clave: "cliente", titulo: "Cliente", render: (v) => <span dir="auto">{v.cliente_nombre}</span> },
-            { clave: "medios", titulo: "Medios", render: (v) => v.medios_resumen },
-            {
-              clave: "total",
-              titulo: "Total",
-              alineacion: "right",
-              render: (v) => <span className="mono">{formatearCentavosEs(v.total_centavos)}</span>,
-            },
-            {
-              clave: "devuelto",
-              titulo: "Devuelto",
-              alineacion: "right",
-              render: (v) => <span className="mono">{formatearCentavosEs(v.devuelto_centavos)}</span>,
-            },
-            {
-              clave: "estado",
-              titulo: "Estado",
-              render: (v) => (
-                <BadgeEstado tono={v.anulada ? "err" : "ok"}>
-                  {v.anulada ? "Anulada" : "Válida"}
-                </BadgeEstado>
-              ),
-            },
-            {
-              clave: "accion",
-              titulo: "Acción",
-              render: (v) => (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void abrirDetalle(v.id)}
-                >
-                  Ver
-                </button>
-              ),
-            },
-          ]}
-        />
-      </section>
-
-      <section className="card form-stack" aria-labelledby="titulo-devoluciones">
-        <div className="card-head">
-          <h2 id="titulo-devoluciones">Devoluciones recientes ({devoluciones.length})</h2>
-        </div>
-        <TablaDatos
-          ariaLabel="Tabla de devoluciones"
-          filas={devoluciones}
-          obtenerClave={(d) => d.id}
-          vacio="Sin devoluciones registradas."
-          columnas={[
-            { clave: "id", titulo: "#", render: (d) => <span className="mono nowrap">#{d.id}</span> },
-            {
-              clave: "venta",
-              titulo: "Venta",
-              render: (d) => <span className="mono nowrap">#{d.venta_id}</span>,
-            },
-            { clave: "fecha", titulo: "Fecha", render: (d) => <span className="mono nowrap">{d.fecha}</span> },
-            { clave: "medio", titulo: "Medio", render: (d) => d.medio_pago_nombre },
-            {
-              clave: "cant",
-              titulo: "Cant.",
-              alineacion: "right",
-              render: (d) => <span className="mono nowrap">{formatearMilesimasEs(d.total_milli)}</span>,
-            },
-            {
-              clave: "reembolso",
-              titulo: "Reembolso",
-              alineacion: "right",
-              render: (d) => (
-                <span className="mono nowrap">{formatearCentavosEs(d.reembolso_centavos)}</span>
-              ),
-            },
-            { clave: "motivo", titulo: "Motivo", render: (d) => d.motivo },
-          ]}
-        />
-      </section>
-      </div>
+          )}
+        </SeccionCard>
+      </TabPanel>
 
       <Drawer
         abierto={detalle !== null}
@@ -494,99 +625,101 @@ export function PanelVentas() {
                 {aviso.texto}
               </AvisoEnLinea>
             )}
-            <div className="acciones-fila">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void abrirComprobante(detalle, "venta")}
-              >
-                <Printer size={14} aria-hidden="true" />
-                <span>Reimprimir</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void abrirComprobante(detalle, "cambio")}
-              >
-                <Ticket size={14} aria-hidden="true" />
-                <span>Ticket de cambio</span>
-              </button>
-              {!detalle.anulada && puedeAnular && (
+            <div className="drawer-acciones-split">
+              <div className="acciones-fila">
                 <button
                   type="button"
                   className="btn btn-sm"
+                  onClick={() => void abrirComprobante(detalle, "venta")}
+                >
+                  <Printer size={14} aria-hidden="true" />
+                  <span>Reimprimir</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void abrirComprobante(detalle, "cambio")}
+                >
+                  <Ticket size={14} aria-hidden="true" />
+                  <span>Ticket de cambio</span>
+                </button>
+                {arcaActiva &&
+                  (() => {
+                    const itemFiscal = colaArca.find((it) => it.venta_id === detalle.id);
+                    if (!itemFiscal) return null;
+                    return (
+                      <>
+                        <BadgeEstado
+                          tono={
+                            itemFiscal.estado === "emitido"
+                              ? "ok"
+                              : itemFiscal.estado === "error"
+                                ? "err"
+                                : "warn"
+                          }
+                        >
+                          Fiscal: {itemFiscal.estado}
+                        </BadgeEstado>
+                        {itemFiscal.estado !== "emitido" && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={reintentandoId === itemFiscal.id}
+                            onClick={() => {
+                              if (reintentandoId !== null) return;
+                              setReintentandoId(itemFiscal.id);
+                              void reintentarItemArca(itemFiscal.id)
+                                .then(() => {
+                                  emitirDatosActualizados();
+                                  setAviso({ tipo: "ok", texto: "Comprobante fiscal reenviado." });
+                                  return cargar();
+                                })
+                                .catch((err) =>
+                                  setAviso({
+                                    tipo: "err",
+                                    texto: extraerMensajeError(err, "No se pudo reintentar la emisión."),
+                                  }),
+                                )
+                                .finally(() => setReintentandoId(null));
+                            }}
+                          >
+                            {reintentandoId === itemFiscal.id ? "Reenviando…" : "Reintentar"}
+                          </button>
+                        )}
+                        {itemFiscal.qr_geometria && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() =>
+                              setQrVenta({
+                                payload: itemFiscal.qr_payload,
+                                geo: itemFiscal.qr_geometria as GeometriaQr,
+                              })
+                            }
+                          >
+                            Ver QR
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
+              </div>
+              {!detalle.anulada && puedeAnular && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-peligro"
                   onClick={() => setVentaAAnular(detalle)}
                 >
                   <XCircle size={14} aria-hidden="true" />
                   <span>Anular venta</span>
                 </button>
               )}
-              {arcaActiva &&
-                (() => {
-                  const itemFiscal = colaArca.find((it) => it.venta_id === detalle.id);
-                  if (!itemFiscal) return null;
-                  return (
-                    <>
-                      <BadgeEstado
-                        tono={
-                          itemFiscal.estado === "emitido"
-                            ? "ok"
-                            : itemFiscal.estado === "error"
-                              ? "err"
-                              : "warn"
-                        }
-                      >
-                        Fiscal: {itemFiscal.estado}
-                      </BadgeEstado>
-                      {itemFiscal.estado !== "emitido" && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={reintentandoId === itemFiscal.id}
-                          onClick={() => {
-                            if (reintentandoId !== null) return;
-                            setReintentandoId(itemFiscal.id);
-                            void reintentarItemArca(itemFiscal.id)
-                              .then(() => {
-                                emitirDatosActualizados();
-                                setAviso({ tipo: "ok", texto: "Comprobante fiscal reenviado." });
-                                return cargar();
-                              })
-                              .catch((err) =>
-                                setAviso({
-                                  tipo: "err",
-                                  texto: extraerMensajeError(err, "No se pudo reintentar la emisión."),
-                                }),
-                              )
-                              .finally(() => setReintentandoId(null));
-                          }}
-                        >
-                          {reintentandoId === itemFiscal.id ? "Reenviando…" : "Reintentar"}
-                        </button>
-                      )}
-                      {itemFiscal.qr_geometria && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            setQrVenta({
-                              payload: itemFiscal.qr_payload,
-                              geo: itemFiscal.qr_geometria as GeometriaQr,
-                            })
-                          }
-                        >
-                          Ver QR
-                        </button>
-                      )}
-                    </>
-                  );
-                })()}
             </div>
 
             <div className="metric-grid" aria-label="Resumen económico del comprobante">
               <div className="metric-cell">
                 <div className="metric-lbl">Subtotal / Descuento</div>
-                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                <div className="metric-val metric-val-compacta">
                   {formatearCentavosEs(detalle.subtotal_centavos)}
                 </div>
                 <div className="metric-sub">
@@ -597,7 +730,7 @@ export function PanelVentas() {
               </div>
               <div className="metric-cell">
                 <div className="metric-lbl">Ajuste medio / IVA incl.</div>
-                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                <div className="metric-val metric-val-compacta">
                   {detalle.ajuste_pago_centavos !== 0
                     ? formatearCentavosEs(detalle.ajuste_pago_centavos)
                     : "Sin ajuste"}
@@ -609,7 +742,7 @@ export function PanelVentas() {
               </div>
               <div className="metric-cell">
                 <div className="metric-lbl">Total / Abonado / Vuelto</div>
-                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+                <div className="metric-val metric-val-compacta">
                   {formatearCentavosEs(detalle.total_centavos)}
                 </div>
                 <div className="metric-sub">
@@ -638,6 +771,7 @@ export function PanelVentas() {
                 {
                   clave: "dev",
                   titulo: "Dev.",
+                  ancho: "48px",
                   render: (it) => {
                     const disp = it.cantidad_milli - it.devuelto_milli;
                     return (
@@ -661,40 +795,31 @@ export function PanelVentas() {
                 {
                   clave: "vendido",
                   titulo: "Vendido",
-                  alineacion: "right",
-                  render: (it) => (
-                    <span className="mono nowrap">{formatearMilesimasEs(it.cantidad_milli)}</span>
-                  ),
+                  tipo: "numero",
+                  render: (it) => formatearMilesimasEs(it.cantidad_milli),
                 },
                 {
                   clave: "devuelto",
                   titulo: "Devuelto",
-                  alineacion: "right",
-                  render: (it) => (
-                    <span className="mono nowrap">{formatearMilesimasEs(it.devuelto_milli)}</span>
-                  ),
+                  tipo: "numero",
+                  render: (it) => formatearMilesimasEs(it.devuelto_milli),
                 },
                 {
                   clave: "precio",
                   titulo: "Precio unit.",
-                  alineacion: "right",
-                  render: (it) => (
-                    <span className="mono nowrap">{formatearCentavosEs(it.precio_unit_centavos)}</span>
-                  ),
+                  tipo: "numero",
+                  render: (it) => formatearCentavosEs(it.precio_unit_centavos),
                 },
                 ...(puedeVerCosto
                   ? [
                       {
                         clave: "costo",
                         titulo: "Costo unit.",
-                        alineacion: "right" as const,
-                        render: (it: (typeof detalle.items)[number]) => (
-                          <span className="mono nowrap">
-                            {it.costo_unit_centavos === null
-                              ? "—"
-                              : formatearCentavosEs(it.costo_unit_centavos)}
-                          </span>
-                        ),
+                        tipo: "numero" as const,
+                        render: (it: (typeof detalle.items)[number]) =>
+                          it.costo_unit_centavos === null
+                            ? "—"
+                            : formatearCentavosEs(it.costo_unit_centavos),
                       },
                     ]
                   : []),
@@ -702,44 +827,63 @@ export function PanelVentas() {
             />
 
             {!detalle.anulada && puedeDevolver && (
-              <div className="acciones-fila">
-                <select
-                  aria-label="Medio de reembolso"
-                  value={medioDev}
-                  onChange={(e) => setMedioDev(e.target.value)}
-                >
-                  {medios.map((m) => (
-                    <option key={m.codigo} value={m.codigo}>
-                      {m.nombre}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  placeholder="Motivo de devolución"
-                  aria-label="Motivo de devolución"
-                  value={motivoDev}
-                  onChange={(e) => setMotivoDev(e.target.value)}
-                />
-                <label className="check-inline">
-                  <input
-                    type="checkbox"
-                    checked={reponeStock}
-                    onChange={(e) => setReponeStock(e.target.checked)}
-                  />
-                  <span>Reponer stock</span>
-                </label>
+              <div className="drawer-seccion">
+                <h3 className="drawer-seccion-titulo">Devolución de productos seleccionados</h3>
+                <div className="form-grid-3">
+                  <div className="campo">
+                    <label htmlFor="vta-dev-medio">Medio de reembolso</label>
+                    <select
+                      id="vta-dev-medio"
+                      aria-label="Medio de reembolso"
+                      value={medioDev}
+                      onChange={(e) => setMedioDev(e.target.value)}
+                    >
+                      {medios.map((m) => (
+                        <option key={m.codigo} value={m.codigo}>
+                          {m.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="campo">
+                    <label htmlFor="vta-dev-motivo">Motivo de devolución</label>
+                    <input
+                      id="vta-dev-motivo"
+                      type="text"
+                      placeholder="Motivo de devolución"
+                      aria-label="Motivo de devolución"
+                      value={motivoDev}
+                      onChange={(e) => setMotivoDev(e.target.value)}
+                    />
+                  </div>
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={reponeStock}
+                      onChange={(e) => setReponeStock(e.target.checked)}
+                    />
+                    <span>Reponer stock</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            <div className="drawer-footer">
+              <button type="button" className="btn" onClick={() => setDetalle(null)}>
+                Cerrar
+              </button>
+              {!detalle.anulada && puedeDevolver && (
                 <button
                   type="button"
-                  className="btn btn-primario btn-sm"
+                  className="btn btn-primario"
                   disabled={devolviendo}
                   onClick={() => void manejarDevolucion()}
                 >
                   <RotateCcw size={14} aria-hidden="true" />
                   <span>{devolviendo ? "Registrando…" : "Registrar devolución"}</span>
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
       </Drawer>
@@ -783,7 +927,7 @@ export function PanelVentas() {
                 <X size={16} aria-hidden="true" />
               </button>
             </div>
-            <div className="modal-body" style={{ display: "flex", justifyContent: "center" }}>
+            <div className="modal-body qr-modal-centro">
               <CodigoQr
                 geometria={qrVenta.geo}
                 payload={qrVenta.payload}
@@ -798,6 +942,7 @@ export function PanelVentas() {
 
       <DialogoConfirmacion
         abierto={ventaAAnular !== null}
+        peligroso
         titulo={ventaAAnular ? `Anular venta #${ventaAAnular.id}` : "Anular venta"}
         descripcion={
           ventaAAnular

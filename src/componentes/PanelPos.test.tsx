@@ -200,7 +200,7 @@ describe("Core transaccional (Fase 2)", () => {
     const catalogo = screen.getByRole("region", { name: /Catálogo de productos/i });
     const comboCat = screen.getByRole("combobox", { name: /Categoría/i });
     fireEvent.change(comboCat, { target: { value: "Bebidas" } });
-    fireEvent.mouseDown(await screen.findByRole("option", { name: /Bebidas/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /Bebidas/i }));
 
     await waitFor(() => {
       expect(within(catalogo).getByRole("button", { name: /Gaseosa Cola 2,25L/i })).toBeInTheDocument();
@@ -709,6 +709,6 @@ describe("Core transaccional (Fase 2)", () => {
     expect(
       await screen.findByRole("heading", { name: /Clientes y Cuenta Corriente/i }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /Presupuestos/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: /Presupuestos/i })).toBeInTheDocument();
   });
 });

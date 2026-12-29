@@ -1,7 +1,8 @@
 /**
  * Barra compacta, agrupada y colapsable de filtros sobre listas, POS y reportes.
  * Evita paredes de pills que desbordan: agrupa controles en un panel desplegable
- * opcional (recordable en `localStorage`) y resume solo los filtros activos en una línea.
+ * opcional (recordable en `localStorage` o preferencias del perfil) y resume solo
+ * los filtros activos en una línea.
  */
 
 import { useId, useState, type ReactNode } from "react";
@@ -29,6 +30,11 @@ export function FiltrosBar({
   );
 }
 
+/** Envuelve un filtro ancho (p. ej. `DateRangePicker` o `SegmentedControl` de 4 opciones) a fila completa. */
+export function FiltrosGrupoAncho({ children }: { children: ReactNode }) {
+  return <div className="filtros-campo-ancho">{children}</div>;
+}
+
 export interface FiltrosColapsablesProps {
   /** Etiqueta accesible de la región de filtros. */
   ariaLabel?: string | undefined;
@@ -36,6 +42,8 @@ export interface FiltrosColapsablesProps {
   buscador: ReactNode;
   /** Acciones rápidas a la derecha (p. ej. Refrescar, Exportar CSV). */
   accionesDerecha?: ReactNode | undefined;
+  /** Controles anchos (p. ej. `SegmentedControl` de 4 opciones o `DateRangePicker`). */
+  controlesAnchos?: ReactNode | undefined;
   /** Controles agrupados dentro del panel colapsable. */
   children: ReactNode;
   /** Resumen compacto de filtros activos actualmente aplicados. */
@@ -66,6 +74,7 @@ export function FiltrosColapsables({
   ariaLabel = "Filtros",
   buscador,
   accionesDerecha,
+  controlesAnchos,
   children,
   filtrosActivos = [],
   onLimpiarTodo,
@@ -126,6 +135,7 @@ export function FiltrosColapsables({
 
       {abierto && (
         <div id={panelId} className="filtros-panel-desplegable">
+          {controlesAnchos && <div className="filtros-panel-fila-ancha">{controlesAnchos}</div>}
           <div className="filtros-panel-grid">{children}</div>
           {onLimpiarTodo && filtrosActivos.length > 0 && (
             <div className="filtros-panel-pie">
@@ -168,9 +178,8 @@ export function FiltrosColapsables({
           {onLimpiarTodo && (
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm btn-limpiar-filtros"
               onClick={onLimpiarTodo}
-              style={{ minHeight: 24, padding: "0 6px", fontSize: "0.75rem" }}
             >
               Limpiar
             </button>

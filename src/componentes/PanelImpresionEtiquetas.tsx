@@ -1,8 +1,12 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { Barcode, Plus, Printer, Trash2 } from "lucide-react";
 import { FormularioImpresora } from "./compartidos/FormularioImpresora";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
+import { TablaDatos } from "./ui/TablaDatos";
+import { obtenerIdPanelTab, obtenerIdTab, TabPanel, Tabs } from "./ui/Tabs";
 import { useSesion } from "../lib/ContextoSesion";
 import {
   listarProductosCatalogo,
@@ -22,6 +26,8 @@ import {
   type GeometriaEtiqueta,
 } from "../lib/reportes_impresion";
 
+type TabEtiquetas = "etiquetas" | "impresora";
+
 interface EtiquetaEnLote {
   id: string;
   titulo: string;
@@ -33,10 +39,13 @@ interface EtiquetaEnLote {
 }
 
 export function PanelImpresionEtiquetas() {
+  const tabsId = useId();
   const { puede } = useSesion();
   const puedeConfig = puede("config.manage");
   const puedeImprimir = puede("prints.manage") || puedeConfig;
   const cfgHid = useConfigEscanerHid();
+
+  const [tab, setTab] = useState<TabEtiquetas>("etiquetas");
   const [catalogo, setCatalogo] = useState<ProductoCatalogo[]>([]);
   const [busquedaProd, setBusquedaProd] = useState("");
   const [lote, setLote] = useState<EtiquetaEnLote[]>([]);
@@ -123,7 +132,7 @@ export function PanelImpresionEtiquetas() {
       void manejarEscaneoEtiqueta(cod);
     },
     {
-      activo: true,
+      activo: tab === "etiquetas",
       prefijo: cfgHid.prefijo,
       sufijo: cfgHid.sufijo,
       terminador: cfgHid.terminador,
@@ -209,15 +218,14 @@ export function PanelImpresionEtiquetas() {
     );
   }
 
+  const totalCopias = lote.reduce((a, b) => a + b.copias, 0);
+
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Impresión Térmica y Etiquetas</h1>
-        <p>
-          Impresoras térmicas locales o de red, cajón de dinero y planchas de etiquetas con
-          productos reales del catálogo.
-        </p>
-      </div>
+      <PageHeader
+        titulo="Impresión Térmica y Etiquetas"
+        subtitulo="Planchas de etiquetas con códigos reales del catálogo, impresoras térmicas y cajón de dinero."
+      />
 
       {mensaje && (
         <AvisoEnLinea tono={mensaje.tipo} descartable onDescartar={() => setMensaje(null)}>
@@ -225,268 +233,326 @@ export function PanelImpresionEtiquetas() {
         </AvisoEnLinea>
       )}
 
-      <FormularioImpresora
-        puedeImprimir={puedeImprimir}
-        puedeConfig={puedeConfig}
-        ocultarEnImpresion
+      <Tabs<TabEtiquetas>
+        ariaLabel="Secciones de impresión y etiquetas"
+        baseId={tabsId}
+        conPanel
+        activa={tab}
+        onChange={setTab}
+        tabs={[
+          {
+            id: "etiquetas",
+            etiqueta: totalCopias > 0 ? `Etiquetas (${totalCopias})` : "Etiquetas",
+            icono: <Barcode size={14} aria-hidden="true" />,
+          },
+          {
+            id: "impresora",
+            etiqueta: "Impresora y cajón",
+            icono: <Printer size={14} aria-hidden="true" />,
+          },
+        ]}
       />
 
-      <div className="panel-dos-columnas">
-      <div className="form-stack">
-      <section className="card no-print form-stack">
-        <h2>Seleccionar productos del catálogo</h2>
-        <input
-          type="search"
-          aria-label="Buscar producto para etiquetar"
-          placeholder="Buscar por nombre, SKU o código de barras…"
-          value={busquedaProd}
-          onChange={(e) => setBusquedaProd(e.target.value)}
-        />
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Productos para etiquetar">
-          <table className="data">
-            <thead>
-              <tr>
-                <th>SKU</th>
-                <th>Producto</th>
-                <th>Código</th>
-                <th>Precio vigente</th>
-                <th>Acción</th>
-              </tr>
-            </thead>
-            <tbody>
-              {catalogo.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="texto-suave">
-                    Sin productos coincidentes. Podés cargar una etiqueta manual abajo.
-                  </td>
-                </tr>
-              ) : (
-                catalogo.map((p) => (
-                  <tr key={p.id}>
-                    <td className="mono">{p.sku}</td>
-                    <td dir="auto">{p.nombre}</td>
-                    <td className="mono">{p.codigo_principal || "—"}</td>
-                    <td className="mono">{formatearCentavosEs(p.precio_centavos)}</td>
-                    <td>
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "etiquetas")}
+        labelledBy={obtenerIdTab(tabsId, "etiquetas")}
+        oculto={tab !== "etiquetas"}
+      >
+        <div className="grid-12">
+          <div className="col-span-7 form-stack">
+            <SeccionCard
+              titulo="Seleccionar productos del catálogo"
+              className="no-print"
+            >
+              <input
+                type="search"
+                aria-label="Buscar producto para etiquetar"
+                placeholder="Buscar por nombre, SKU o código de barras…"
+                value={busquedaProd}
+                onChange={(e) => setBusquedaProd(e.target.value)}
+              />
+              <TablaDatos
+                ariaLabel="Productos para etiquetar"
+                filas={catalogo}
+                obtenerClave={(p) => p.id}
+                vacio="Sin productos coincidentes. Podés cargar una etiqueta manual abajo."
+                columnas={[
+                  { clave: "sku", titulo: "SKU", tipo: "codigo", render: (p) => p.sku },
+                  {
+                    clave: "nombre",
+                    titulo: "Producto",
+                    render: (p) => <span dir="auto">{p.nombre}</span>,
+                  },
+                  {
+                    clave: "codigo",
+                    titulo: "Código",
+                    tipo: "codigo",
+                    ocultarEnMovil: true,
+                    render: (p) => p.codigo_principal || "—",
+                  },
+                  {
+                    clave: "precio",
+                    titulo: "Precio vigente",
+                    tipo: "numero",
+                    render: (p) => formatearCentavosEs(p.precio_centavos),
+                  },
+                  {
+                    clave: "accion",
+                    titulo: "Acción",
+                    tipo: "acciones",
+                    render: (p) => (
                       <button
                         type="button"
                         className="btn btn-sm"
                         onClick={() => void agregarProductoAlLote(p)}
                       >
-                        <Plus size={14} aria-hidden="true" /> Agregar
+                        <Plus size={14} aria-hidden="true" />
+                        <span>Agregar</span>
                       </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                    ),
+                  },
+                ]}
+              />
+            </SeccionCard>
 
-      <section className="card form-stack">
-        <div className="card-head no-print">
-          <h2>
-            <Barcode size={18} aria-hidden="true" /> Generador de etiquetas selectivas ({lote.reduce((a, b) => a + b.copias, 0)})
-          </h2>
-          <div className="acciones-fila">
-            {lote.length > 0 && (
-              <button type="button" className="btn btn-sm" onClick={() => setLote([])}>
-                Vaciar lote
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-primario btn-sm"
-              disabled={lote.length === 0}
-              onClick={() => imprimirConModo("etiquetas-a4")}
-            >
-              <Printer size={14} aria-hidden="true" /> Imprimir plancha A4
-            </button>
-          </div>
-        </div>
-
-        <form className="form-grid no-print" onSubmit={(e) => void manejarAgregarManual(e)}>
-          <div className="campo" style={{ minWidth: 0 }}>
-            <select
-              aria-label="Formato de código de barras manual"
-              value={formato}
-              onChange={(e) => setFormato(e.target.value as "ean13" | "code128")}
-            >
-              <option value="ean13">EAN-13</option>
-              <option value="code128">Code 128B</option>
-            </select>
-          </div>
-          <div className="campo" style={{ minWidth: 0 }}>
-            <input
-              type="text"
-              placeholder="Código manual"
-              aria-label="Código a codificar"
-              spellCheck={false}
-              value={codigo}
-              onChange={(e) => setCodigo(e.target.value)}
-              required
-            />
-          </div>
-          <div className="campo" style={{ minWidth: 0 }}>
-            <input
-              type="text"
-              placeholder="Título etiqueta"
-              aria-label="Título de la etiqueta"
-              value={tituloEtiq}
-              onChange={(e) => setTituloEtiq(e.target.value)}
-            />
-          </div>
-          <div className="campo" style={{ minWidth: 0 }}>
-            <input
-              type="text"
-              placeholder="Precio visible (opcional)"
-              aria-label="Precio visible en la etiqueta"
-              value={precioEtiq}
-              onChange={(e) => setPrecioEtiq(e.target.value)}
-            />
-          </div>
-          <div className="campo" style={{ minWidth: 0 }}>
-            <input
-              type="text"
-              inputMode="numeric"
-              aria-label="Cantidad de copias"
-              value={copiasEtiqTexto}
-              onChange={(e) => setCopiasEtiqTexto(e.target.value)}
-              onBlur={() => {
-                const parsed = parsearEnteroNoNegativo(copiasEtiqTexto, 40);
-                setCopiasEtiqTexto(String(parsed !== null && parsed >= 1 ? parsed : 1));
-              }}
-            />
-          </div>
-          <div className="campo" style={{ minWidth: 0, justifyContent: "flex-end" }}>
-            <button type="submit" className="btn btn-sm">
-              Agregar manual
-            </button>
-          </div>
-        </form>
-
-        {lote.length > 0 && (
-          <div className="table-wrap no-print" tabIndex={0} role="region" aria-label="Lote de etiquetas">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Título</th>
-                  <th>Código</th>
-                  <th>Precio</th>
-                  <th>Copias</th>
-                  <th>Quitar</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lote.map((item) => (
-                  <tr key={item.id}>
-                    <td>{item.titulo}</td>
-                    <td className="mono">{item.codigo}</td>
-                    <td className="mono">{item.precioTexto || "—"}</td>
-                    <td>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        aria-label={`Copias para ${item.titulo}`}
-                        value={copiasBorrador[item.id] ?? String(item.copias)}
-                        style={{ width: 72 }}
-                        onChange={(e) => {
-                          const valor = e.target.value;
-                          setCopiasBorrador((prev) => ({ ...prev, [item.id]: valor }));
-                        }}
-                        onBlur={() => confirmarCopiasFila(item.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            confirmarCopiasFila(item.id);
-                          }
-                        }}
-                      />
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-label={`Quitar ${item.titulo}`}
-                        onClick={() => setLote((prev) => prev.filter((x) => x.id !== item.id))}
-                      >
-                        <Trash2 size={14} aria-hidden="true" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-      </section>
-      </div>
-
-      <section className="card form-stack">
-        <div className="card-head">
-          <h2>Vista previa de etiquetas</h2>
-          <span className="chip info mono">
-            {lote.reduce((a, b) => a + b.copias, 0)} copias
-          </span>
-        </div>
-        {lote.length > 0 ? (
-          <div className="etiquetas-preview-scroll">
-            <div className="etiquetas-grid">
-            {lote.flatMap((item) =>
-              Array.from({ length: Math.max(1, Math.min(40, item.copias)) }).map((_, idx) => (
-                <div key={`${item.id}-${idx}`} className="etiqueta-card" style={{ minWidth: 0 }}>
-                  <strong dir="auto">{item.titulo}</strong>
-                  {item.precioTexto && <span>{item.precioTexto}</span>}
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    viewBox={`0 0 ${item.geometria.width} ${item.geometria.height}`}
-                    width={item.geometria.width}
-                    height={item.geometria.height}
-                    style={{ maxWidth: "100%", height: "auto" }}
-                    role="img"
-                    aria-label={item.geometria.aria_label}
+            <SeccionCard
+              titulo={`Generador de etiquetas selectivas (${totalCopias})`}
+              acciones={
+                <div className="acciones-fila no-print">
+                  {lote.length > 0 && (
+                    <button type="button" className="btn btn-sm" onClick={() => setLote([])}>
+                      Vaciar lote
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primario btn-sm"
+                    disabled={lote.length === 0}
+                    onClick={() => imprimirConModo("etiquetas-a4")}
                   >
-                    <rect
-                      width={item.geometria.width}
-                      height={item.geometria.height}
-                      fill="var(--paper-pure-bg)"
-                    />
-                    <g fill="var(--paper-pure-ink)">
-                      {item.geometria.bars.map((barra, bIdx) => (
-                        <rect
-                          key={bIdx}
-                          x={barra.x}
-                          y={barra.y}
-                          width={barra.width}
-                          height={barra.height}
-                        />
-                      ))}
-                    </g>
-                    <text
-                      x={item.geometria.text_x}
-                      y={item.geometria.text_y}
-                      fontFamily="monospace"
-                      fontSize={item.geometria.font_size}
-                      textAnchor="middle"
-                      fill="var(--paper-pure-ink)"
-                    >
-                      {item.geometria.text}
-                    </text>
-                  </svg>
+                    <Printer size={14} aria-hidden="true" />
+                    <span>Imprimir plancha A4</span>
+                  </button>
                 </div>
-              )),
-            )}
-            </div>
+              }
+            >
+              <form
+                className="form-grid-3 no-print"
+                onSubmit={(e) => void manejarAgregarManual(e)}
+              >
+                <div className="campo">
+                  <label htmlFor="etiq-formato">Formato</label>
+                  <select
+                    id="etiq-formato"
+                    value={formato}
+                    onChange={(e) => setFormato(e.target.value as "ean13" | "code128")}
+                  >
+                    <option value="ean13">EAN-13</option>
+                    <option value="code128">Code 128B</option>
+                  </select>
+                </div>
+                <div className="campo">
+                  <label htmlFor="etiq-codigo">Código a codificar</label>
+                  <input
+                    id="etiq-codigo"
+                    type="text"
+                    className="mono"
+                    placeholder="7790001000011"
+                    spellCheck={false}
+                    value={codigo}
+                    onChange={(e) => setCodigo(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="campo">
+                  <label htmlFor="etiq-titulo">Título de la etiqueta</label>
+                  <input
+                    id="etiq-titulo"
+                    type="text"
+                    placeholder="Etiqueta manual"
+                    value={tituloEtiq}
+                    onChange={(e) => setTituloEtiq(e.target.value)}
+                  />
+                </div>
+                <div className="campo">
+                  <label htmlFor="etiq-precio">Precio visible</label>
+                  <input
+                    id="etiq-precio"
+                    type="text"
+                    placeholder="Opcional"
+                    value={precioEtiq}
+                    onChange={(e) => setPrecioEtiq(e.target.value)}
+                  />
+                </div>
+                <div className="campo">
+                  <label htmlFor="etiq-copias">Copias (1–40)</label>
+                  <input
+                    id="etiq-copias"
+                    type="text"
+                    inputMode="numeric"
+                    value={copiasEtiqTexto}
+                    onChange={(e) => setCopiasEtiqTexto(e.target.value)}
+                    onBlur={() => {
+                      const parsed = parsearEnteroNoNegativo(copiasEtiqTexto, 40);
+                      setCopiasEtiqTexto(String(parsed !== null && parsed >= 1 ? parsed : 1));
+                    }}
+                  />
+                </div>
+                <div className="campo">
+                  <button id="etiq-agregar-btn" type="submit" className="btn">
+                    <Plus size={15} aria-hidden="true" />
+                    <span>Agregar manual</span>
+                  </button>
+                </div>
+              </form>
+
+              {lote.length > 0 && (
+                <div className="no-print">
+                  <TablaDatos
+                    ariaLabel="Lote de etiquetas"
+                    filas={lote}
+                    obtenerClave={(item) => item.id}
+                    vacio="El lote está vacío."
+                    columnas={[
+                      {
+                        clave: "titulo",
+                        titulo: "Título",
+                        render: (item) => <span dir="auto">{item.titulo}</span>,
+                      },
+                      {
+                        clave: "codigo",
+                        titulo: "Código",
+                        tipo: "codigo",
+                        render: (item) => item.codigo,
+                      },
+                      {
+                        clave: "precio",
+                        titulo: "Precio",
+                        tipo: "numero",
+                        render: (item) => item.precioTexto || "—",
+                      },
+                      {
+                        clave: "copias",
+                        titulo: "Copias",
+                        tipo: "numero",
+                        render: (item) => (
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            className="input-copias-sm"
+                            aria-label={`Copias para ${item.titulo}`}
+                            value={copiasBorrador[item.id] ?? String(item.copias)}
+                            onChange={(e) => {
+                              const valor = e.target.value;
+                              setCopiasBorrador((prev) => ({ ...prev, [item.id]: valor }));
+                            }}
+                            onBlur={() => confirmarCopiasFila(item.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                confirmarCopiasFila(item.id);
+                              }
+                            }}
+                          />
+                        ),
+                      },
+                      {
+                        clave: "quitar",
+                        titulo: "Quitar",
+                        tipo: "acciones",
+                        render: (item) => (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            title={`Quitar ${item.titulo}`}
+                            aria-label={`Quitar ${item.titulo}`}
+                            onClick={() => setLote((prev) => prev.filter((x) => x.id !== item.id))}
+                          >
+                            <Trash2 size={14} aria-hidden="true" />
+                          </button>
+                        ),
+                      },
+                    ]}
+                  />
+                </div>
+              )}
+            </SeccionCard>
           </div>
-        ) : (
-          <p className="texto-suave">
-            Agregá productos del catálogo o etiquetas manuales para ver la plancha acá.
-          </p>
-        )}
-      </section>
-      </div>
+
+          <SeccionCard
+            titulo="Vista previa de etiquetas"
+            className="col-span-5 sticky-aside"
+            acciones={<span className="chip info mono">{totalCopias} copias</span>}
+          >
+            {lote.length > 0 ? (
+              <div className="etiquetas-preview-scroll">
+                <div className="etiquetas-grid">
+                  {lote.flatMap((item) =>
+                    Array.from({ length: Math.max(1, Math.min(40, item.copias)) }).map((_, idx) => (
+                      <div key={`${item.id}-${idx}`} className="etiqueta-card">
+                        <strong dir="auto">{item.titulo}</strong>
+                        {item.precioTexto && <span>{item.precioTexto}</span>}
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox={`0 0 ${item.geometria.width} ${item.geometria.height}`}
+                          width={item.geometria.width}
+                          height={item.geometria.height}
+                          className="etiqueta-svg"
+                          role="img"
+                          aria-label={item.geometria.aria_label}
+                        >
+                          <rect
+                            width={item.geometria.width}
+                            height={item.geometria.height}
+                            fill="var(--paper-pure-bg)"
+                          />
+                          <g fill="var(--paper-pure-ink)">
+                            {item.geometria.bars.map((barra, bIdx) => (
+                              <rect
+                                key={bIdx}
+                                x={barra.x}
+                                y={barra.y}
+                                width={barra.width}
+                                height={barra.height}
+                              />
+                            ))}
+                          </g>
+                          <text
+                            x={item.geometria.text_x}
+                            y={item.geometria.text_y}
+                            fontFamily="monospace"
+                            fontSize={item.geometria.font_size}
+                            textAnchor="middle"
+                            fill="var(--paper-pure-ink)"
+                          >
+                            {item.geometria.text}
+                          </text>
+                        </svg>
+                      </div>
+                    )),
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p className="texto-suave">
+                Agregá productos del catálogo o etiquetas manuales para ver la plancha acá.
+              </p>
+            )}
+          </SeccionCard>
+        </div>
+      </TabPanel>
+
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "impresora")}
+        labelledBy={obtenerIdTab(tabsId, "impresora")}
+        oculto={tab !== "impresora"}
+      >
+        <FormularioImpresora
+          puedeImprimir={puedeImprimir}
+          puedeConfig={puedeConfig}
+          ocultarEnImpresion
+        />
+      </TabPanel>
     </div>
   );
 }

@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FileSpreadsheet, Scale, Tag, TrendingUp } from "lucide-react";
+import { FileSpreadsheet, History, Scale, Tag, TrendingUp } from "lucide-react";
 import { DrawerProducto } from "./catalogo/DrawerProducto";
 import { TabAuxiliares } from "./catalogo/TabAuxiliares";
 import { TabAumentos } from "./catalogo/TabAumentos";
@@ -12,7 +12,10 @@ import { TabBalanzasPromos } from "./catalogo/TabBalanzasPromos";
 import { TabImportacionCsv } from "./catalogo/TabImportacionCsv";
 import { LIMITE_PAGINA_CATALOGO, TabProductos } from "./catalogo/TabProductos";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
-import { Tabs } from "./ui/Tabs";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
+import { TablaDatos } from "./ui/TablaDatos";
+import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "./ui/Tabs";
 import {
   generarSkusFaltantes,
   guardarProducto,
@@ -45,7 +48,7 @@ import {
 } from "../lib/catalogo";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
-import { formatearEnteroEs, parsearEnteroNoNegativo } from "../lib/dinero";
+import { formatearEnteroEs, formatearMilesimasEs, parsearEnteroNoNegativo } from "../lib/dinero";
 import {
   parsearCodigoEscaner,
   reproducirBeepEscaner,
@@ -63,7 +66,7 @@ import {
   type SeleccionEntidadPendiente,
 } from "../lib/navegacion";
 
-type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas" | "csv";
+type PestanaCatalogo = "productos" | "auxiliares" | "aumentos" | "balanzas" | "kardex" | "csv";
 
 export function PanelCatalogo() {
   const { moduloActivo } = usePerfil();
@@ -465,15 +468,14 @@ export function PanelCatalogo() {
       );
   }
 
+  const baseIdTabs = "catalogo-seccion";
+
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Catálogo, Precios y Balanzas</h1>
-        <p>
-          Productos, códigos de barras, listas de precios, aumentos masivos con historial de
-          cambios, promociones y lectura de balanzas.
-        </p>
-      </div>
+      <PageHeader
+        titulo="Catálogo, Precios y Balanzas"
+        subtitulo="Productos, códigos de barras, listas de precios, aumentos masivos con historial, promociones y balanzas."
+      />
 
       {mensaje && (
         <AvisoEnLinea tono={mensaje.tipo} descartable onDescartar={() => setMensaje(null)}>
@@ -482,6 +484,8 @@ export function PanelCatalogo() {
       )}
 
       <Tabs<PestanaCatalogo>
+        baseId={baseIdTabs}
+        conPanel
         ariaLabel="Secciones de catálogo"
         activa={pestana}
         onChange={setPestana}
@@ -503,97 +507,156 @@ export function PanelCatalogo() {
             icono: <Scale size={14} aria-hidden="true" />,
           },
           {
+            id: "kardex",
+            etiqueta: `Kardex (${kardex.length})`,
+            icono: <History size={14} aria-hidden="true" />,
+          },
+          {
             id: "csv",
             etiqueta: "Importar CSV",
             icono: <FileSpreadsheet size={14} aria-hidden="true" />,
           },
         ]}
+      />
+
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "productos")}
+        labelledBy={obtenerIdTab(baseIdTabs, "productos")}
+        oculto={pestana !== "productos"}
       >
-        {pestana === "productos" && (
-          <TabProductos
-            productos={productos}
-            totalProductos={totalProductos}
-            categorias={categorias}
-            kardex={kardex}
-            thumbs={thumbs}
-            puedeEditar={puedeEditar}
-            editId={editId}
-            busqueda={busqueda}
-            catFiltroId={catFiltroId}
-            estadoFiltro={estadoFiltro}
-            tipoFiltro={tipoFiltro}
-            soloBajoStock={soloBajoStock}
-            soloSinStock={soloSinStock}
-            offset={offset}
-            onChangeBusqueda={setBusqueda}
-            onChangeCatFiltro={setCatFiltroId}
-            onChangeEstadoFiltro={setEstadoFiltro}
-            onChangeTipoFiltro={setTipoFiltro}
-            onChangeSoloBajoStock={setSoloBajoStock}
-            onChangeSoloSinStock={setSoloSinStock}
-            onLimpiarFiltros={() => {
-              setCatFiltroId("");
-              setEstadoFiltro("activos");
-              setTipoFiltro("todos");
-              setSoloBajoStock(false);
-              setSoloSinStock(false);
-              setOffset(0);
-            }}
-            onChangeOffset={setOffset}
-            onRefrescar={() => void cargarTodo()}
-            onCompletarSkus={manejarCompletarSkus}
-            onNuevoProducto={abrirNuevoProducto}
-            onEditarProducto={(id) => void manejarEditarProducto(id)}
-            onToggleActivo={(p) => void manejarToggleActivo(p)}
-          />
-        )}
+        <TabProductos
+          productos={productos}
+          totalProductos={totalProductos}
+          categorias={categorias}
+          thumbs={thumbs}
+          puedeEditar={puedeEditar}
+          busqueda={busqueda}
+          catFiltroId={catFiltroId}
+          estadoFiltro={estadoFiltro}
+          tipoFiltro={tipoFiltro}
+          soloBajoStock={soloBajoStock}
+          soloSinStock={soloSinStock}
+          offset={offset}
+          onChangeBusqueda={setBusqueda}
+          onChangeCatFiltro={setCatFiltroId}
+          onChangeEstadoFiltro={setEstadoFiltro}
+          onChangeTipoFiltro={setTipoFiltro}
+          onChangeSoloBajoStock={setSoloBajoStock}
+          onChangeSoloSinStock={setSoloSinStock}
+          onLimpiarFiltros={() => {
+            setCatFiltroId("");
+            setEstadoFiltro("activos");
+            setTipoFiltro("todos");
+            setSoloBajoStock(false);
+            setSoloSinStock(false);
+            setOffset(0);
+          }}
+          onChangeOffset={setOffset}
+          onRefrescar={() => void cargarTodo()}
+          onCompletarSkus={manejarCompletarSkus}
+          onNuevoProducto={abrirNuevoProducto}
+          onEditarProducto={(id) => void manejarEditarProducto(id)}
+          onToggleActivo={(p) => void manejarToggleActivo(p)}
+        />
+      </TabPanel>
 
-        {pestana === "auxiliares" && (
-          <TabAuxiliares
-            categorias={categorias}
-            listas={listas}
-            alicuotas={alicuotas}
-            listasActivas={listasActivas}
-            puedeEditar={puedeEditar}
-            onRecargar={cargarEstaticos}
-            onMensaje={setMensaje}
-          />
-        )}
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "auxiliares")}
+        labelledBy={obtenerIdTab(baseIdTabs, "auxiliares")}
+        oculto={pestana !== "auxiliares"}
+      >
+        <TabAuxiliares
+          categorias={categorias}
+          listas={listas}
+          alicuotas={alicuotas}
+          listasActivas={listasActivas}
+          puedeEditar={puedeEditar}
+          onRecargar={cargarEstaticos}
+          onMensaje={setMensaje}
+        />
+      </TabPanel>
 
-        {pestana === "aumentos" && (
-          <TabAumentos
-            categorias={categorias}
-            proveedores={proveedores}
-            historial={historial}
-            puedeEditar={puedeEditar}
-            puedeVerCosto={puedeVerCosto}
-            onRecargarTodo={cargarTodo}
-            onMensaje={setMensaje}
-          />
-        )}
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "aumentos")}
+        labelledBy={obtenerIdTab(baseIdTabs, "aumentos")}
+        oculto={pestana !== "aumentos"}
+      >
+        <TabAumentos
+          categorias={categorias}
+          proveedores={proveedores}
+          historial={historial}
+          puedeEditar={puedeEditar}
+          puedeVerCosto={puedeVerCosto}
+          onRecargarTodo={cargarTodo}
+          onMensaje={setMensaje}
+        />
+      </TabPanel>
 
-        {pestana === "balanzas" && (
-          <TabBalanzasPromos
-            balanza={balanza}
-            onChangeBalanza={setBalanza}
-            promos={promos}
-            balanzasActivas={balanzasActivas}
-            combosActivos={combosActivos}
-            puedeConfig={puedeConfig}
-            puedeEditar={puedeEditar}
-            onRecargarEstaticos={cargarEstaticos}
-            onMensaje={setMensaje}
-          />
-        )}
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "balanzas")}
+        labelledBy={obtenerIdTab(baseIdTabs, "balanzas")}
+        oculto={pestana !== "balanzas"}
+      >
+        <TabBalanzasPromos
+          balanza={balanza}
+          onChangeBalanza={setBalanza}
+          promos={promos}
+          balanzasActivas={balanzasActivas}
+          combosActivos={combosActivos}
+          puedeConfig={puedeConfig}
+          puedeEditar={puedeEditar}
+          onRecargarEstaticos={cargarEstaticos}
+          onMensaje={setMensaje}
+        />
+      </TabPanel>
 
-        {pestana === "csv" && (
-          <TabImportacionCsv
-            puedeEditar={puedeEditar}
-            onRecargarTodo={cargarTodo}
-            onMensaje={setMensaje}
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "kardex")}
+        labelledBy={obtenerIdTab(baseIdTabs, "kardex")}
+        oculto={pestana !== "kardex"}
+      >
+        <SeccionCard
+          titulo={`Kardex reciente ${editId ? `(Producto #${editId})` : "(Global)"}`}
+          subtitulo="Movimientos de inventario más recientes con saldo resultante."
+        >
+          <TablaDatos
+            ariaLabel="Kardex reciente"
+            filas={kardex}
+            obtenerClave={(k) => k.id}
+            vacio="Sin movimientos de stock registrados."
+            columnas={[
+              { clave: "fecha", titulo: "Fecha", tipo: "codigo", nowrap: true, render: (k) => k.fecha },
+              { clave: "sku", titulo: "SKU", tipo: "codigo", nowrap: true, render: (k) => k.sku },
+              { clave: "tipo", titulo: "Tipo", tipo: "estado", render: (k) => k.tipo },
+              {
+                clave: "delta",
+                titulo: "Delta",
+                tipo: "numero",
+                render: (k) => formatearMilesimasEs(k.delta_milli),
+              },
+              {
+                clave: "resultante",
+                titulo: "Resultante",
+                tipo: "numero",
+                render: (k) => formatearMilesimasEs(k.stock_resultante_milli),
+              },
+              { clave: "motivo", titulo: "Motivo", render: (k) => k.motivo },
+            ]}
           />
-        )}
-      </Tabs>
+        </SeccionCard>
+      </TabPanel>
+
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "csv")}
+        labelledBy={obtenerIdTab(baseIdTabs, "csv")}
+        oculto={pestana !== "csv"}
+      >
+        <TabImportacionCsv
+          puedeEditar={puedeEditar}
+          onRecargarTodo={cargarTodo}
+          onMensaje={setMensaje}
+        />
+      </TabPanel>
 
       <DrawerProducto
         abierto={drawerAbierto}

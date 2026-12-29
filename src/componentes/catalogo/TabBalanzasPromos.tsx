@@ -2,9 +2,11 @@
  * Pestaña de balanzas EAN-13 (20–29) y promociones guiadas (sin exponer JSON crudo).
  */
 
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Edit3, Pause, Play } from "lucide-react";
+import { BadgeEstado } from "../ui/BadgeEstado";
 import { Campo } from "../ui/Campo";
+import { SeccionCard } from "../ui/SeccionCard";
 import { Switch } from "../ui/Switch";
 import {
   guardarConfigBalanza,
@@ -254,24 +256,24 @@ export function TabBalanzasPromos({
   }
 
   return (
-    <div className="modulos-grid">
-      <section className="card form-stack">
-        <h2>
-          Configuración de Balanzas EAN-13 (20–29){" "}
-          {!balanzasActivas && <span className="chip warn">Desactivado</span>}
-        </h2>
+    <div className="form-stack">
+      <SeccionCard
+        titulo="Configuración de Balanzas EAN-13 (20–29)"
+        subtitulo="Prefijos y longitudes para interpretar etiquetas emitidas por balanza."
+        acciones={!balanzasActivas ? <BadgeEstado tono="warn">Desactivado</BadgeEstado> : undefined}
+      >
         <form onSubmit={(e) => void manejarGuardarBalanza(e)} className="form-stack">
-          <div className="form-grid">
+          <div className="form-grid-4">
             <Campo etiqueta="Prefijo peso" id="balanza-prefijo-peso">
               {(props) => (
                 <input
                   {...props}
                   type="text"
                   maxLength={2}
+                  className="mono"
                   disabled={!puedeConfig}
                   value={balanza.prefijo_peso}
                   onChange={(e) => onChangeBalanza({ ...balanza, prefijo_peso: e.target.value })}
-                  style={{ maxWidth: 96 }}
                 />
               )}
             </Campo>
@@ -281,10 +283,10 @@ export function TabBalanzasPromos({
                   {...props}
                   type="text"
                   maxLength={2}
+                  className="mono"
                   disabled={!puedeConfig}
                   value={balanza.prefijo_precio}
                   onChange={(e) => onChangeBalanza({ ...balanza, prefijo_precio: e.target.value })}
-                  style={{ maxWidth: 96 }}
                 />
               )}
             </Campo>
@@ -294,6 +296,7 @@ export function TabBalanzasPromos({
                   {...props}
                   type="text"
                   inputMode="numeric"
+                  className="mono"
                   disabled={!puedeConfig}
                   value={largoCodigoTexto}
                   onChange={(e) => setLargoCodigoTexto(e.target.value)}
@@ -303,7 +306,6 @@ export function TabBalanzasPromos({
                     setLargoCodigoTexto(String(finalVal));
                     onChangeBalanza({ ...balanza, largo_codigo: finalVal });
                   }}
-                  style={{ maxWidth: 96 }}
                 />
               )}
             </Campo>
@@ -313,6 +315,7 @@ export function TabBalanzasPromos({
                   {...props}
                   type="text"
                   inputMode="numeric"
+                  className="mono"
                   disabled={!puedeConfig}
                   value={largoValorTexto}
                   onChange={(e) => setLargoValorTexto(e.target.value)}
@@ -322,12 +325,11 @@ export function TabBalanzasPromos({
                     setLargoValorTexto(String(finalVal));
                     onChangeBalanza({ ...balanza, largo_valor: finalVal });
                   }}
-                  style={{ maxWidth: 96 }}
                 />
               )}
             </Campo>
           </div>
-          <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+          <div className="drawer-acciones-split">
             <Switch
               activo={balanza.habilitada}
               etiqueta="Balanza habilitada"
@@ -339,16 +341,16 @@ export function TabBalanzasPromos({
             </button>
           </div>
         </form>
-      </section>
+      </SeccionCard>
 
-      <section className="card form-stack">
-        <h2>
-          Promociones ({promos.length}){" "}
-          {!combosActivos && <span className="chip warn">Desactivado</span>}
-        </h2>
+      <SeccionCard
+        titulo={`Promociones (${promos.length})`}
+        subtitulo="Reglas automáticas N×M, descuentos porcentuales o precios fijos."
+        acciones={!combosActivos ? <BadgeEstado tono="warn">Desactivado</BadgeEstado> : undefined}
+      >
         {puedeEditar && (
           <form onSubmit={(e) => void manejarGuardarPromo(e)} className="form-stack">
-            <div className="form-grid">
+            <div className="form-grid-3">
               <div className="campo">
                 <label htmlFor="promo-nombre">Nombre de promoción</label>
                 <input
@@ -380,6 +382,7 @@ export function TabBalanzasPromos({
                       id="promo-lleva"
                       type="text"
                       inputMode="numeric"
+                      className="mono"
                       value={lleva}
                       onChange={(e) => setLleva(e.target.value)}
                     />
@@ -390,6 +393,7 @@ export function TabBalanzasPromos({
                       id="promo-paga"
                       type="text"
                       inputMode="numeric"
+                      className="mono"
                       value={paga}
                       onChange={(e) => setPaga(e.target.value)}
                     />
@@ -455,7 +459,7 @@ export function TabBalanzasPromos({
                 />
               </div>
             </div>
-            <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+            <div className="drawer-acciones-split">
               <Switch
                 activo={editPromoActiva}
                 etiqueta="Promoción activa"
@@ -474,51 +478,54 @@ export function TabBalanzasPromos({
             </div>
           </form>
         )}
-        <ul
-          className="lista-scroll"
-          style={{ "--lista-max-h": "var(--tabla-max-h-sec)" } as CSSProperties}
-        >
-          {promos.map((p) => (
-            <li key={p.id} className="lista-editable-item">
-              <span className="lista-editable-etiqueta">
-                <strong>{p.nombre}</strong> · {describirReglaPromo(p)}
-                {!p.activa && (
-                  <>
-                    {" "}
-                    <span className="chip warn">Pausada</span>
-                  </>
+        <ul className="lista-editable">
+          {promos.length === 0 ? (
+            <li className="texto-suave">Sin promociones registradas aún.</li>
+          ) : (
+            promos.map((p) => (
+              <li key={p.id} className="lista-editable-item">
+                <span className="lista-editable-etiqueta">
+                  <strong>{p.nombre}</strong> · {describirReglaPromo(p)}
+                  {!p.activa && (
+                    <>
+                      {" "}
+                      <BadgeEstado tono="warn">Pausada</BadgeEstado>
+                    </>
+                  )}
+                  {(p.desde || p.hasta) && (
+                    <small className="texto-suave">
+                      {" "}
+                      ({p.desde || "…"} → {p.hasta || "…"})
+                    </small>
+                  )}
+                </span>
+                {puedeEditar && (
+                  <div className="acciones-fila">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void manejarAlternarActivaPromo(p)}
+                      aria-label={`${p.activa ? "Pausar" : "Activar"} ${p.nombre}`}
+                    >
+                      {p.activa ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+                      <span>{p.activa ? "Pausar" : "Activar"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-icon"
+                      aria-label={`Editar ${p.nombre}`}
+                      title={`Editar ${p.nombre}`}
+                      onClick={() => cargarPromoEdicion(p)}
+                    >
+                      <Edit3 size={13} aria-hidden="true" />
+                    </button>
+                  </div>
                 )}
-                {(p.desde || p.hasta) && (
-                  <small className="texto-suave">
-                    {" "}
-                    ({p.desde || "…"} → {p.hasta || "…"})
-                  </small>
-                )}
-              </span>
-              {puedeEditar && (
-                <div className="acciones-fila" style={{ gap: 4 }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void manejarAlternarActivaPromo(p)}
-                    aria-label={`${p.activa ? "Pausar" : "Activar"} ${p.nombre}`}
-                  >
-                    {p.activa ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
-                    <span>{p.activa ? "Pausar" : "Activar"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => cargarPromoEdicion(p)}
-                  >
-                    <Edit3 size={12} aria-hidden="true" /> Editar
-                  </button>
-                </div>
-              )}
-            </li>
-          ))}
+              </li>
+            ))
+          )}
         </ul>
-      </section>
+      </SeccionCard>
     </div>
   );
 }

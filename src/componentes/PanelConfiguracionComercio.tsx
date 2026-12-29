@@ -1,17 +1,29 @@
 /**
- * Panel unificado de Configuración del Comercio:
- * - Comercio y Ticket (vista previa editorial en vivo `58mm` / `80mm` / `A4`).
+ * Panel unificado de Configuración del Comercio con navegación en rail vertical:
+ * - Comercio y Ticket (3 secciones + vista previa editorial sticky `58mm` / `80mm` / `A4`).
  * - Rubro y Módulos (8 flags reales `mod_*`).
  * - Productos y SKU (5 modos configurables y generación de faltantes).
  * - Impresora y Cajón (`FormularioImpresora` SSOT preservando `impresion_automatica`).
- * - Cobros y Facturación (`PanelArcaCobros` integrado sin encabezado duplicado).
+ * - Cobros y Facturación (acceso directo a vista de 1.º nivel `Facturación`, sin tabs anidados).
  * - Respaldos (`SeccionRespaldos` SSOT unificado).
- * - Usuarios y Permisos (`PanelSeguridad` integrado sin encabezado duplicado).
+ * - Usuarios y Permisos (`PanelSeguridad` embebido aquí porque aún no tiene ruta propia en `App.tsx`).
+ * - *(F4: sumar sección `actualizaciones` — Actualizaciones y Novedades — en `SECCIONES_CONFIG`.)*
  * - Avanzado y diagnóstico local.
  */
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { QrCode } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  Barcode,
+  ExternalLink,
+  HardDriveDownload,
+  Landmark,
+  Layers,
+  Printer,
+  QrCode,
+  Shield,
+  Store,
+  Wrench,
+} from "lucide-react";
 import { FormularioImpresora } from "./compartidos/FormularioImpresora";
 import { ModalEscanerMovil } from "./compartidos/ModalEscanerMovil";
 import { SeccionRespaldos } from "./compartidos/SeccionRespaldos";
@@ -23,10 +35,12 @@ import {
   TabFormatoSku,
   TabModulosRubro,
 } from "./configuracion/TabModulosSku";
-import { PanelArcaCobros } from "./PanelArcaCobros";
 import { PanelSeguridad } from "./PanelSeguridad";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
-import { Tabs } from "./ui/Tabs";
+import { BadgeEstado } from "./ui/BadgeEstado";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
+import { obtenerIdPanelTab, obtenerIdTab, TabPanel } from "./ui/Tabs";
 import { usePerfil, type ClaveModuloRubro } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
@@ -36,7 +50,7 @@ import {
 } from "../lib/catalogo";
 import { formatearBpsEs, parsearBpsEs } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
-import { emitirDatosActualizados } from "../lib/navegacion";
+import { emitirDatosActualizados, escribirVistaEnHash } from "../lib/navegacion";
 import { guardarPerfilComercio, type PerfilComercio } from "../lib/perfil";
 import {
   actualizarModulosRubro,
@@ -47,7 +61,7 @@ import {
 } from "../lib/tauri";
 import { validarCuitArgentino, validarEmail } from "../lib/validacion";
 
-type TabConfig =
+export type TabConfig =
   | "comercio"
   | "modulos"
   | "sku"
@@ -57,6 +71,12 @@ type TabConfig =
   | "usuarios"
   | "avanzado";
 
+interface SeccionConfigItem {
+  id: TabConfig;
+  etiqueta: string;
+  icono: typeof Store;
+}
+
 function formatearBpsParaInput(bps: number): string {
   const sinPorcentaje = formatearBpsEs(bps, 2).replace(/%$/, "");
   return sinPorcentaje.includes(",")
@@ -65,9 +85,11 @@ function formatearBpsParaInput(bps: number): string {
 }
 
 export function PanelConfiguracionComercio() {
+  const railId = useId();
   const {
     perfil: perfilCtx,
     modulos: modulosCtx,
+    moduloActivo,
     paletaPreferida,
     preferenciasUi,
     actualizarPerfilLocal,
@@ -80,6 +102,7 @@ export function PanelConfiguracionComercio() {
   const puedeConfig = puede("config.manage");
   const puedeImprimir = puede("prints.manage") || puedeConfig;
   const puedeBackup = puede("backup.manage") || puedeConfig;
+  const arcaActiva = moduloActivo("mod_arca_fiscal");
 
   const [tab, setTab] = useState<TabConfig>("comercio");
   const [form, setForm] = useState<PerfilComercio>(perfilCtx);
@@ -93,6 +116,39 @@ export function PanelConfiguracionComercio() {
   const [escanerAbierto, setEscanerAbierto] = useState(false);
   const [aviso, setAviso] = useState<{ tipo: "ok" | "err" | "info"; texto: string } | null>(null);
   const perfilBaseRef = useRef(perfilCtx);
+
+  const secciones = useMemo<SeccionConfigItem[]>(
+    () => [
+      { id: "comercio", etiqueta: "Comercio y Ticket", icono: Store },
+      { id: "modulos", etiqueta: "Rubro y Módulos", icono: Layers },
+      { id: "sku", etiqueta: "Productos y SKU", icono: Barcode },
+      { id: "impresora", etiqueta: "Impresora y Cajón", icono: Printer },
+      { id: "cobros", etiqueta: "Cobros y Facturación", icono: Landmark },
+      { id: "respaldos", etiqueta: "Respaldos", icono: HardDriveDownload },
+      { id: "usuarios", etiqueta: "Usuarios y Permisos", icono: Shield },
+      // F4: incorporar aquí `{ id: "actualizaciones", etiqueta: "Actualizaciones y Novedades", icono: RefreshCw }`.
+      ...(puedeConfig ? [{ id: "avanzado" as const, etiqueta: "Avanzado", icono: Wrench }] : []),
+    ],
+    [puedeConfig],
+  );
+
+  function manejarTeclaRail(ev: KeyboardEvent<HTMLButtonElement>, idx: number) {
+    if (secciones.length === 0) return;
+    let nextIdx = -1;
+    if (ev.key === "ArrowDown" || ev.key === "ArrowRight") nextIdx = (idx + 1) % secciones.length;
+    else if (ev.key === "ArrowUp" || ev.key === "ArrowLeft")
+      nextIdx = (idx - 1 + secciones.length) % secciones.length;
+    else if (ev.key === "Home") nextIdx = 0;
+    else if (ev.key === "End") nextIdx = secciones.length - 1;
+    if (nextIdx >= 0) {
+      ev.preventDefault();
+      const target = secciones[nextIdx];
+      if (target) {
+        setTab(target.id);
+        document.getElementById(obtenerIdTab(railId, target.id))?.focus();
+      }
+    }
+  }
 
   useEffect(() => {
     const prevBase = perfilBaseRef.current;
@@ -206,7 +262,6 @@ export function PanelConfiguracionComercio() {
         alerta_suba_costo_bps: bpsAlerta,
         preferencias_json: preferenciasActualizadas,
       });
-      // `guardarPerfilComercio` y `actualizarPerfilLocal` ya sincronizan tema/paleta/caché sin doble escritura IPC.
       actualizarPerfilLocal(guardado);
       emitirDatosActualizados();
       setAviso({ tipo: "ok", texto: "Configuración del comercio guardada." });
@@ -300,13 +355,10 @@ export function PanelConfiguracionComercio() {
 
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Configuración del comercio</h1>
-        <p>
-          Datos del emisor para tickets y facturas, módulos multirubro, SKU automático, impresoras
-          de Windows y respaldos con restauración segura.
-        </p>
-      </div>
+      <PageHeader
+        titulo="Configuración del comercio"
+        subtitulo="Datos del emisor para tickets y facturas, módulos multirubro, SKU automático, impresoras y respaldos."
+      />
 
       {aviso && (
         <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
@@ -314,113 +366,220 @@ export function PanelConfiguracionComercio() {
         </AvisoEnLinea>
       )}
 
-      <Tabs<TabConfig>
-        ariaLabel="Secciones de configuración"
-        activa={tab}
-        onChange={setTab}
-        tabs={[
-          { id: "comercio", etiqueta: "Comercio y Ticket" },
-          { id: "modulos", etiqueta: "Rubro y Módulos" },
-          { id: "sku", etiqueta: "Productos y SKU" },
-          { id: "impresora", etiqueta: "Impresora y Cajón" },
-          { id: "cobros", etiqueta: "Cobros y Facturación" },
-          { id: "respaldos", etiqueta: "Respaldos" },
-          { id: "usuarios", etiqueta: "Usuarios y Permisos" },
-          ...(puedeConfig ? [{ id: "avanzado" as const, etiqueta: "Avanzado" }] : []),
-        ]}
-      >
-        {tab === "comercio" && (
-          <TabComercioTicket
-            form={form}
-            setForm={setForm}
-            alertaSubaTexto={alertaSubaTexto}
-            onChangeAlertaSuba={setAlertaSubaTexto}
-            previewAncho={previewAncho}
-            onChangePreviewAncho={setPreviewAncho}
-            skuPreview={skuPreview}
-            puedeConfig={puedeConfig}
-            procesando={procesando}
-            paleta={paletaPreferida}
-            densidad={preferenciasUi.densidad}
-            toastPosicion={preferenciasUi.toast_posicion}
-            onCambiarTema={(t) => void cambiarTema(t)}
-            onCambiarPaleta={(p) => void cambiarPaleta(p)}
-            onCambiarDensidad={(d) => void guardarPreferenciasUi({ densidad: d })}
-            onCambiarToastPosicion={(pos) => void guardarPreferenciasUi({ toast_posicion: pos })}
-            onGuardar={(e) => void manejarGuardarPerfil(e)}
-          />
-        )}
-
-        {tab === "modulos" && (
-          <TabModulosRubro
-            modulosCtx={modulosCtx}
-            puedeConfig={puedeConfig}
-            onPresetRubro={(id) => void manejarPresetRubro(id)}
-            onToggleModulo={(clave) => void manejarToggleModulo(clave)}
-          />
-        )}
-
-        {tab === "sku" && (
-          <TabFormatoSku
-            form={form}
-            setForm={setForm}
-            skuPreview={skuPreview}
-            puedeConfig={puedeConfig}
-            puedeEditarCatalogo={puede("catalog.edit")}
-            procesando={procesando}
-            onGuardar={(e) => void manejarGuardarPerfil(e)}
-            onGenerarSkus={() => void manejarGenerarSkus()}
-            onLimpiarHuerfanas={() => void manejarLimpiarHuerfanas()}
-          />
-        )}
-
-        {tab === "impresora" && (
-          <div className="form-stack">
-            <div className="card acciones-fila" style={{ justifyContent: "space-between" }}>
-              <div>
-                <strong>Escáner móvil y pistola USB</strong>
-                <p className="texto-suave">
-                  Emparejá tu teléfono por QR o calibrá la pistola de código de barras.
-                </p>
-              </div>
+      <div className="config-rail-layout">
+        <div
+          className="config-rail-nav"
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Secciones de configuración"
+        >
+          {secciones.map((sec, idx) => {
+            const Icono = sec.icono;
+            const activa = tab === sec.id;
+            return (
               <button
+                key={sec.id}
+                id={obtenerIdTab(railId, sec.id)}
                 type="button"
-                className="btn btn-sm"
-                onClick={() => setEscanerAbierto(true)}
+                role="tab"
+                aria-selected={activa}
+                aria-controls={obtenerIdPanelTab(railId, sec.id)}
+                tabIndex={activa ? 0 : -1}
+                className={`config-rail-item ${activa ? "activo" : ""}`}
+                onClick={() => setTab(sec.id)}
+                onKeyDown={(e) => manejarTeclaRail(e, idx)}
               >
-                <QrCode size={14} aria-hidden="true" />
-                <span>Abrir escáner y calibrador</span>
+                <Icono size={15} aria-hidden="true" />
+                <span>{sec.etiqueta}</span>
               </button>
-            </div>
-            <FormularioImpresora
-              puedeImprimir={puedeImprimir}
+            );
+          })}
+        </div>
+
+        <div className="config-rail-contenido">
+          <TabPanel
+            id={obtenerIdPanelTab(railId, "comercio")}
+            labelledBy={obtenerIdTab(railId, "comercio")}
+            oculto={tab !== "comercio"}
+          >
+            <TabComercioTicket
+              form={form}
+              setForm={setForm}
+              alertaSubaTexto={alertaSubaTexto}
+              onChangeAlertaSuba={setAlertaSubaTexto}
+              previewAncho={previewAncho}
+              onChangePreviewAncho={setPreviewAncho}
+              skuPreview={skuPreview}
               puedeConfig={puedeConfig}
-              impresionAutomatica={form.impresion_automatica}
-              onChangeImpresionAutomatica={(v) => setForm((p) => ({ ...p, impresion_automatica: v }))}
-              onGuardarExtra={persistirImpresionAutomatica}
+              procesando={procesando}
+              paleta={paletaPreferida}
+              densidad={preferenciasUi.densidad}
+              toastPosicion={preferenciasUi.toast_posicion}
+              onCambiarTema={(t) => void cambiarTema(t)}
+              onCambiarPaleta={(p) => void cambiarPaleta(p)}
+              onCambiarDensidad={(d) => void guardarPreferenciasUi({ densidad: d })}
+              onCambiarToastPosicion={(pos) => void guardarPreferenciasUi({ toast_posicion: pos })}
+              onGuardar={(e) => void manejarGuardarPerfil(e)}
             />
-          </div>
-        )}
+          </TabPanel>
 
-        {tab === "respaldos" && (
-          <SeccionRespaldos
-            puedeBackup={puedeBackup}
-            subtitulo="Programación automática, copias comprimidas y restauración verificada."
-          />
-        )}
+          <TabPanel
+            id={obtenerIdPanelTab(railId, "modulos")}
+            labelledBy={obtenerIdTab(railId, "modulos")}
+            oculto={tab !== "modulos"}
+          >
+            <TabModulosRubro
+              modulosCtx={modulosCtx}
+              puedeConfig={puedeConfig}
+              onPresetRubro={(id) => void manejarPresetRubro(id)}
+              onToggleModulo={(clave) => void manejarToggleModulo(clave)}
+            />
+          </TabPanel>
 
-        {tab === "cobros" && <PanelArcaCobros ocultarEncabezado />}
+          <TabPanel
+            id={obtenerIdPanelTab(railId, "sku")}
+            labelledBy={obtenerIdTab(railId, "sku")}
+            oculto={tab !== "sku"}
+          >
+            <TabFormatoSku
+              form={form}
+              setForm={setForm}
+              skuPreview={skuPreview}
+              puedeConfig={puedeConfig}
+              puedeEditarCatalogo={puede("catalog.edit")}
+              procesando={procesando}
+              onGuardar={(e) => void manejarGuardarPerfil(e)}
+              onGenerarSkus={() => void manejarGenerarSkus()}
+            />
+          </TabPanel>
 
-        {tab === "usuarios" && <PanelSeguridad ocultarEncabezado />}
+          <TabPanel
+            id={obtenerIdPanelTab(railId, "impresora")}
+            labelledBy={obtenerIdTab(railId, "impresora")}
+            oculto={tab !== "impresora"}
+          >
+            <div className="form-stack">
+              <SeccionCard
+                titulo="Escáner móvil y pistola USB"
+                subtitulo="Emparejá tu teléfono por QR o calibrá la pistola de código de barras."
+                acciones={
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setEscanerAbierto(true)}
+                  >
+                    <QrCode size={14} aria-hidden="true" />
+                    <span>Abrir escáner y calibrador</span>
+                  </button>
+                }
+              >
+                <p className="texto-suave">
+                  La configuración del lector USB se aplica globalmente en el POS y en Etiquetas.
+                </p>
+              </SeccionCard>
+              <FormularioImpresora
+                puedeImprimir={puedeImprimir}
+                puedeConfig={puedeConfig}
+                impresionAutomatica={form.impresion_automatica}
+                onChangeImpresionAutomatica={(v) =>
+                  setForm((p) => ({ ...p, impresion_automatica: v }))
+                }
+                onGuardarExtra={persistirImpresionAutomatica}
+              />
+            </div>
+          </TabPanel>
 
-        {tab === "avanzado" && puedeConfig && (
-          <TabAvanzado
-            estadoSistema={estadoSistema}
-            onLimpiarHuerfanas={() => void manejarLimpiarHuerfanas()}
-            onRecargarEstado={cargarEstadoSistema}
-          />
-        )}
-      </Tabs>
+          <TabPanel
+            id={obtenerIdPanelTab(railId, "cobros")}
+            labelledBy={obtenerIdTab(railId, "cobros")}
+            oculto={tab !== "cobros"}
+          >
+            <SeccionCard
+              titulo="Cobros digitales y facturación electrónica (ARCA)"
+              subtitulo="Esta sección tiene su propia vista de primer nivel en el menú lateral para evitar pestañas anidadas."
+              acciones={
+                <BadgeEstado tono={arcaActiva ? "ok" : "info"}>
+                  {arcaActiva ? "Módulo ARCA activo" : "Módulo ARCA desactivado"}
+                </BadgeEstado>
+              }
+            >
+              {arcaActiva && puedeConfig ? (
+                <>
+                  <p className="texto-suave">
+                    Desde <strong>Facturación</strong> gestionás la cola de comprobantes, los datos
+                    fiscales, los certificados digitales, el QR de Transferencias 3.0 y Mercado Pago.
+                  </p>
+                  <div className="acciones-fila">
+                    <button
+                      type="button"
+                      className="btn btn-primario"
+                      onClick={() => escribirVistaEnHash("facturacion")}
+                    >
+                      <ExternalLink size={15} aria-hidden="true" />
+                      <span>Ir a Facturación y Cobros</span>
+                    </button>
+                  </div>
+                </>
+              ) : !puedeConfig ? (
+                <p className="texto-suave">
+                  Necesitás permiso de administrador para configurar facturación y cobros digitales.
+                </p>
+              ) : (
+                <>
+                  <p className="texto-suave">
+                    Activá el módulo <strong>Facturación electrónica (ARCA)</strong> en{" "}
+                    <strong>Rubro y Módulos</strong> para habilitar el acceso directo a Facturación,
+                    certificados, Transferencias 3.0 (QR) y Mercado Pago desde la barra lateral.
+                  </p>
+                  <div className="acciones-fila">
+                    <button
+                      type="button"
+                      className="btn btn-primario"
+                      onClick={() => setTab("modulos")}
+                    >
+                      <span>Ir a Rubro y Módulos</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </SeccionCard>
+          </TabPanel>
+
+          <TabPanel
+            id={obtenerIdPanelTab(railId, "respaldos")}
+            labelledBy={obtenerIdTab(railId, "respaldos")}
+            oculto={tab !== "respaldos"}
+          >
+            <SeccionRespaldos
+              puedeBackup={puedeBackup}
+              subtitulo="Programación automática, copias comprimidas y restauración verificada."
+            />
+          </TabPanel>
+
+          <TabPanel
+            id={obtenerIdPanelTab(railId, "usuarios")}
+            labelledBy={obtenerIdTab(railId, "usuarios")}
+            oculto={tab !== "usuarios"}
+          >
+            {/* PanelSeguridad no tiene ruta de 1.º nivel en App.tsx; se conserva accesible aquí. */}
+            <PanelSeguridad embebido />
+          </TabPanel>
+
+          {puedeConfig && (
+            <TabPanel
+              id={obtenerIdPanelTab(railId, "avanzado")}
+              labelledBy={obtenerIdTab(railId, "avanzado")}
+              oculto={tab !== "avanzado"}
+            >
+              <TabAvanzado
+                estadoSistema={estadoSistema}
+                onLimpiarHuerfanas={() => void manejarLimpiarHuerfanas()}
+                onRecargarEstado={cargarEstadoSistema}
+              />
+            </TabPanel>
+          )}
+        </div>
+      </div>
 
       <ModalEscanerMovil
         abierto={escanerAbierto}

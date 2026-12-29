@@ -2,13 +2,48 @@
  * Tabla operativa estandarizada con cabecera fija y modo tarjeta en contenedores `< 600px`.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { EmptyState } from "./EmptyState";
+
+export type TipoColumnaTabla = "texto" | "numero" | "codigo" | "estado" | "acciones";
 
 export interface ColumnaTabla<T> {
   clave: string;
   titulo: string;
-  alineacion?: "left" | "right" | undefined;
+  alineacion?: "left" | "right" | "center" | undefined;
+  ancho?: string | undefined;
+  minAncho?: string | undefined;
+  nowrap?: boolean | undefined;
+  tipo?: TipoColumnaTabla | undefined;
+  ocultarEnMovil?: boolean | undefined;
   render: (fila: T) => ReactNode;
+}
+
+function resolverAlineacion<T>(col: ColumnaTabla<T>): "left" | "right" | "center" | undefined {
+  if (col.alineacion) return col.alineacion;
+  if (col.tipo === "numero") return "right";
+  return undefined;
+}
+
+function clasesColumna<T>(col: ColumnaTabla<T>): string | undefined {
+  const clases: string[] = [];
+  const alineacion = resolverAlineacion(col);
+  if (alineacion === "right") clases.push("col-num");
+  if (col.tipo === "codigo") clases.push("col-codigo");
+  if (col.tipo === "estado") clases.push("col-estado");
+  if (col.tipo === "acciones") clases.push("col-acciones");
+  if (col.nowrap) clases.push("col-nowrap");
+  if (col.ocultarEnMovil) clases.push("col-ocultar-movil");
+  return clases.length > 0 ? clases.join(" ") : undefined;
+}
+
+function estiloColumna<T>(col: ColumnaTabla<T>): CSSProperties | undefined {
+  const alineacion = resolverAlineacion(col);
+  const estilo: CSSProperties = {};
+  if (col.ancho) estilo.width = col.ancho;
+  if (col.minAncho) estilo.minWidth = col.minAncho;
+  if (alineacion) estilo.textAlign = alineacion;
+  return Object.keys(estilo).length > 0 ? estilo : undefined;
 }
 
 export function TablaDatos<T>({
@@ -57,7 +92,9 @@ export function TablaDatos<T>({
             {columnas.map((col) => (
               <th
                 key={col.clave}
-                style={col.alineacion === "right" ? { textAlign: "right" } : undefined}
+                scope="col"
+                className={clasesColumna(col)}
+                style={estiloColumna(col)}
               >
                 {col.titulo}
               </th>
@@ -67,8 +104,10 @@ export function TablaDatos<T>({
         <tbody>
           {filas.length === 0 ? (
             <tr>
-              <td colSpan={columnas.length} className="texto-suave">
-                {vacio}
+              <td colSpan={columnas.length} className="tabla-empty-cell">
+                <div className="tabla-empty-compact">
+                  {typeof vacio === "string" ? <EmptyState titulo={vacio} /> : vacio}
+                </div>
               </td>
             </tr>
           ) : (
@@ -78,7 +117,8 @@ export function TablaDatos<T>({
                   <td
                     key={col.clave}
                     data-label={col.titulo}
-                    style={col.alineacion === "right" ? { textAlign: "right" } : undefined}
+                    className={clasesColumna(col)}
+                    style={estiloColumna(col)}
                   >
                     {col.render(fila)}
                   </td>

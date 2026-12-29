@@ -2,9 +2,10 @@
  * Alta de compra multi-ítem con buscador server-side (sin tope fijo de 200 productos — `CHW-013`).
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Combobox, type OpcionCombobox } from "../ui/Combobox";
+import { SeccionCard } from "../ui/SeccionCard";
 import { TablaDatos } from "../ui/TablaDatos";
 import {
   listarProductosCatalogo,
@@ -132,17 +133,28 @@ export function FormNuevaCompra({
     return () => window.clearTimeout(timer);
   }, [busqProd, onAviso]);
 
-  const opcionesProd = useMemo<OpcionCombobox[]>(
-    () =>
-      resultados.map((p) => ({
+  const opcionesProd = useMemo<OpcionCombobox[]>(() => {
+    const mapa = new Map<string, OpcionCombobox>();
+    if (prodSel) {
+      mapa.set(String(prodSel.id), {
+        valor: String(prodSel.id),
+        etiqueta: prodSel.nombre,
+        subtexto: prodSel.sku,
+        etiquetaExtra:
+          prodSel.costo_centavos !== null ? formatearCentavosEs(prodSel.costo_centavos) : undefined,
+      });
+    }
+    for (const p of resultados) {
+      mapa.set(String(p.id), {
         valor: String(p.id),
         etiqueta: p.nombre,
         subtexto: p.sku,
         etiquetaExtra:
           p.costo_centavos !== null ? formatearCentavosEs(p.costo_centavos) : undefined,
-      })),
-    [resultados],
-  );
+      });
+    }
+    return Array.from(mapa.values());
+  }, [resultados, prodSel]);
 
   const totalCompraCentavos = useMemo(
     () =>
@@ -157,6 +169,7 @@ export function FormNuevaCompra({
     if (!idStr) {
       prodSelRef.current = null;
       setProdSel(null);
+      setBusqProd("");
       return;
     }
     const prod = resultados.find((p) => String(p.id) === idStr) ?? null;
@@ -210,6 +223,7 @@ export function FormNuevaCompra({
     ]);
     prodSelRef.current = null;
     setProdSel(null);
+    setBusqProd("");
     setCompCant("1");
     setCompCosto("0");
     setCompLote("");
@@ -263,10 +277,12 @@ export function FormNuevaCompra({
   }
 
   return (
-    <section className="card form-stack">
-      <h2>Registrar compra</h2>
+    <SeccionCard
+      titulo="Registrar compra"
+      subtitulo="Buscá productos en el catálogo completo o escaneá con pistola HID para sumar renglones."
+    >
       <form className="form-stack" onSubmit={(e) => void manejarSubmit(e)}>
-        <div className="form-grid">
+        <div className="form-grid-2">
           <div className="campo">
             <label htmlFor="comp-prov">Proveedor</label>
             <select
@@ -313,31 +329,35 @@ export function FormNuevaCompra({
           </label>
         </div>
 
-        <div className="form-grid">
-          <div className="campo">
-            <label htmlFor="comp-buscar-prod">Buscar producto (catálogo completo)</label>
-            <input
-              id="comp-buscar-prod"
-              type="search"
-              placeholder="Filtrar por nombre o SKU…"
-              value={busqProd}
-              onChange={(e) => setBusqProd(e.target.value)}
+        <div className="compra-renglon-grid">
+          <div
+            className="flex-1-min-0"
+            onChangeCapture={(e) => {
+              const target = e.target;
+              if (
+                target instanceof HTMLInputElement &&
+                target.getAttribute("role") === "combobox"
+              ) {
+                setBusqProd(target.value);
+              }
+            }}
+          >
+            <Combobox
+              id="comp-prod-combo"
+              etiqueta="Producto"
+              opciones={opcionesProd}
+              valor={prodSel ? String(prodSel.id) : ""}
+              placeholder="Buscar por nombre o SKU en el catálogo…"
+              onChange={(val) => void seleccionarProducto(val)}
             />
           </div>
-          <Combobox
-            id="comp-prod-combo"
-            etiqueta="Producto"
-            opciones={opcionesProd}
-            valor={prodSel ? String(prodSel.id) : ""}
-            placeholder="Elegir producto…"
-            onChange={(val) => void seleccionarProducto(val)}
-          />
           <div className="campo">
             <label htmlFor="comp-cant">Cantidad</label>
             <input
               id="comp-cant"
               type="text"
               inputMode="decimal"
+              className="mono"
               value={compCant}
               onChange={(e) => setCompCant(e.target.value)}
             />
@@ -348,92 +368,90 @@ export function FormNuevaCompra({
               id="comp-costo"
               type="text"
               inputMode="decimal"
+              className="mono"
               value={compCosto}
               onChange={(e) => setCompCosto(e.target.value)}
             />
           </div>
-          {lotesActivos && (
-            <>
-              <div className="campo">
-                <label htmlFor="comp-lote">Lote</label>
-                <input
-                  id="comp-lote"
-                  type="text"
-                  value={compLote}
-                  onChange={(e) => setCompLote(e.target.value)}
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="comp-vence">Vencimiento</label>
-                <input
-                  id="comp-vence"
-                  type="date"
-                  value={compVence}
-                  onChange={(e) => setCompVence(e.target.value)}
-                />
-              </div>
-            </>
-          )}
-        </div>
-
-        <div>
           <button type="button" className="btn btn-sm" onClick={agregarRenglon}>
-            <Plus size={14} aria-hidden="true" /> Agregar renglón
+            <Plus size={14} aria-hidden="true" />
+            <span>Agregar</span>
           </button>
         </div>
 
+        {lotesActivos && (
+          <div className="form-grid-2">
+            <div className="campo">
+              <label htmlFor="comp-lote">Lote (opcional)</label>
+              <input
+                id="comp-lote"
+                type="text"
+                value={compLote}
+                onChange={(e) => setCompLote(e.target.value)}
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="comp-vence">Vencimiento (opcional)</label>
+              <input
+                id="comp-vence"
+                type="date"
+                value={compVence}
+                onChange={(e) => setCompVence(e.target.value)}
+              />
+            </div>
+          </div>
+        )}
+
         {itemsCompra.length > 0 && (
-          <div style={{ "--tabla-max-h": "var(--tabla-max-h-drawer)" } as CSSProperties}>
           <TablaDatos
             ariaLabel="Renglones de compra"
+            alturaMaxima="var(--tabla-max-h-drawer)"
             filas={itemsCompra}
             obtenerClave={(it, idx) => `${it.sku}-${idx}`}
             columnas={[
-              { clave: "sku", titulo: "SKU", render: (it) => <span className="mono nowrap">{it.sku}</span> },
+              { clave: "sku", titulo: "SKU", tipo: "codigo", nowrap: true, render: (it) => it.sku },
               { clave: "nombre", titulo: "Producto", render: (it) => <span dir="auto">{it.nombre}</span> },
               ...(lotesActivos
                 ? [
                     {
                       clave: "lote",
                       titulo: "Lote / Vto.",
-                      render: (it: CompraItemEntrada) => (
-                        <span className="mono nowrap">
-                          {it.lote || "—"} {it.vence_el ? `(${it.vence_el})` : ""}
-                        </span>
-                      ),
+                      tipo: "codigo" as const,
+                      nowrap: true,
+                      render: (it: CompraItemEntrada) =>
+                        `${it.lote || "—"} ${it.vence_el ? `(${it.vence_el})` : ""}`.trim(),
                     },
                   ]
                 : []),
               {
                 clave: "cant",
                 titulo: "Cantidad",
-                alineacion: "right",
-                render: (it) => <span className="mono nowrap">{formatearMilesimasEs(it.cantidad_milli)}</span>,
+                tipo: "numero",
+                render: (it) => formatearMilesimasEs(it.cantidad_milli),
               },
               {
                 clave: "costo",
                 titulo: "Costo unit.",
-                alineacion: "right",
-                render: (it) => <span className="mono nowrap">{formatearCentavosEs(it.costo_unit_centavos)}</span>,
+                tipo: "numero",
+                render: (it) => formatearCentavosEs(it.costo_unit_centavos),
               },
               {
                 clave: "sub",
                 titulo: "Subtotal",
-                alineacion: "right",
-                render: (it) => (
-                  <span className="mono nowrap">
-                    {formatearCentavosEs(calcularTotalLinea(it.costo_unit_centavos, it.cantidad_milli))}
-                  </span>
-                ),
+                tipo: "numero",
+                render: (it) =>
+                  formatearCentavosEs(calcularTotalLinea(it.costo_unit_centavos, it.cantidad_milli)),
               },
               {
                 clave: "quitar",
                 titulo: "Quitar",
+                tipo: "acciones",
                 render: (it) => (
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-sm btn-icon"
                     aria-label={`Quitar ${it.nombre}`}
+                    title={`Quitar ${it.nombre}`}
                     onClick={() => setItemsCompra((prev) => prev.filter((x) => x !== it))}
                   >
                     <Trash2 size={13} aria-hidden="true" />
@@ -442,10 +460,9 @@ export function FormNuevaCompra({
               },
             ]}
           />
-          </div>
         )}
 
-        <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+        <div className="drawer-acciones-split">
           <strong className="mono">Total: {formatearCentavosEs(totalCompraCentavos)}</strong>
           <button
             type="submit"
@@ -456,6 +473,6 @@ export function FormNuevaCompra({
           </button>
         </div>
       </form>
-    </section>
+    </SeccionCard>
   );
 }

@@ -26,7 +26,7 @@ export function DialogoConfirmacion({
   descripcion,
   etiquetaConfirmar = "Confirmar",
   etiquetaCancelar = "Cancelar",
-  peligroso = true,
+  peligroso = false,
   mostrarMotivo = false,
   motivoObligatorio = false,
   motivoPlaceholder = "Ej.: error de carga",
@@ -67,7 +67,7 @@ export function DialogoConfirmacion({
   useModalAccesible({
     abierto,
     contenedor: refDialog,
-    focoInicial: ".modal-foot button:first-child",
+    focoInicial: mostrarMotivo ? "[data-motivo-input]" : ".modal-foot button:first-child",
     alEscape: cerrarConEscape,
   });
 
@@ -119,11 +119,15 @@ export function DialogoConfirmacion({
               </label>
               <input
                 id={idMotivo}
+                data-motivo-input="true"
                 type="text"
                 maxLength={160}
                 autoComplete="off"
                 value={motivo}
-                onChange={(e) => setMotivo(e.target.value)}
+                onChange={(e) => {
+                  setMotivo(e.target.value);
+                  if (errorMotivo) setErrorMotivo(null);
+                }}
                 placeholder={motivoPlaceholder}
               />
               {errorMotivo && (

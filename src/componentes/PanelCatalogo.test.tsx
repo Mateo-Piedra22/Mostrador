@@ -259,7 +259,7 @@ describe("PanelCatalogo y PanelCompras", () => {
 
     const comboComp = await q.findByRole("combobox", { name: /^Componente$/i });
     fireEvent.focus(comboComp);
-    fireEvent.mouseDown(await q.findByRole("option", { name: /Yerba Mate 1kg/i }));
+    fireEvent.click(await q.findByRole("option", { name: /Yerba Mate 1kg/i }));
     fireEvent.change(q.getByLabelText(/^Cantidad$/i), { target: { value: "2" } });
     fireEvent.click(q.getByRole("button", { name: /Agregar componente/i }));
 

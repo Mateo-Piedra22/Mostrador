@@ -5,7 +5,9 @@
 
 import { useState, type ChangeEvent } from "react";
 import { AvisoEnLinea } from "../ui/AvisoEnLinea";
+import { BadgeEstado } from "../ui/BadgeEstado";
 import { DialogoConfirmacion } from "../ui/DialogoConfirmacion";
+import { SeccionCard } from "../ui/SeccionCard";
 import { TablaDatos } from "../ui/TablaDatos";
 import {
   importarProductosCsv,
@@ -82,10 +84,11 @@ export function TabImportacionCsv({
   }
 
   return (
-    <section className="card form-stack">
-      <div className="card-head">
-        <h2>Importación masiva de productos (CSV / Excel)</h2>
-        <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+    <SeccionCard
+      titulo="Importación masiva de productos (CSV / Excel)"
+      subtitulo="Acepta UTF-8 (con o sin BOM) y delimitador ; o ,. Columnas: sku;nombre;precio;costo;stock;categoria;codigo_barras."
+      acciones={
+        <label className="btn btn-sm input-archivo-label">
           Cargar archivo .csv
           <input
             type="file"
@@ -94,11 +97,8 @@ export function TabImportacionCsv({
             onChange={(e) => void manejarCsvArchivo(e)}
           />
         </label>
-      </div>
-      <p className="texto-suave">
-        Acepta UTF-8 (con o sin BOM) y delimitador <code>;</code> o <code>,</code>. Columnas
-        admitidas: <code>sku;nombre;precio;costo;stock;categoria;codigo_barras</code>.
-      </p>
+      }
+    >
       <textarea
         rows={5}
         aria-label="Contenido CSV de productos"
@@ -110,7 +110,7 @@ export function TabImportacionCsv({
           setCsvPreview(null);
         }}
       />
-      <div className="acciones-fila">
+      <div className="toolbar-inline">
         <label className="check-inline">
           <input
             type="checkbox"
@@ -162,11 +162,11 @@ export function TabImportacionCsv({
       {csvPreview && (
         <div className="form-stack">
           <div className="acciones-fila">
-            <span className="chip ok">Válidas: {csvPreview.validas}</span>
-            <span className="chip info">Duplicadas: {csvPreview.duplicadas}</span>
-            <span className={`chip ${csvPreview.errores.length > 0 ? "err" : "ok"}`}>
+            <BadgeEstado tono="ok">Válidas: {csvPreview.validas}</BadgeEstado>
+            <BadgeEstado tono="info">Duplicadas: {csvPreview.duplicadas}</BadgeEstado>
+            <BadgeEstado tono={csvPreview.errores.length > 0 ? "err" : "ok"}>
               Errores: {csvPreview.errores.length}
-            </span>
+            </BadgeEstado>
           </div>
           {csvPreview.errores.length > 0 && (
             <AvisoEnLinea tono="err">
@@ -183,20 +183,17 @@ export function TabImportacionCsv({
               obtenerClave={(f) => `${f.linea}-${f.sku}`}
               vacio="Sin filas de muestra."
               columnas={[
-                { clave: "linea", titulo: "Línea", render: (f) => <span className="mono">{f.linea}</span> },
-                { clave: "sku", titulo: "SKU", render: (f) => <span className="mono">{f.sku || "(auto)"}</span> },
+                { clave: "linea", titulo: "Línea", tipo: "codigo", nowrap: true, render: (f) => f.linea },
+                { clave: "sku", titulo: "SKU", tipo: "codigo", nowrap: true, render: (f) => f.sku || "(auto)" },
                 { clave: "nombre", titulo: "Nombre", render: (f) => f.nombre },
                 {
                   clave: "precio",
                   titulo: "Precio",
-                  alineacion: "right",
-                  render: (f) => (
-                    <span className="mono">
-                      {f.precio_centavos === null ? "—" : formatearCentavosEs(f.precio_centavos)}
-                    </span>
-                  ),
+                  tipo: "numero",
+                  render: (f) =>
+                    f.precio_centavos === null ? "—" : formatearCentavosEs(f.precio_centavos),
                 },
-                { clave: "estado", titulo: "Estado", render: (f) => f.estado },
+                { clave: "estado", titulo: "Estado", tipo: "estado", render: (f) => f.estado },
               ]}
             />
           )}
@@ -205,6 +202,7 @@ export function TabImportacionCsv({
 
       <DialogoConfirmacion
         abierto={confirmarCsvAbierto}
+        peligroso
         titulo="Sobrescribir productos existentes"
         descripcion={`Esta importación actualizará ${formatearEnteroEs(csvPreview?.duplicadas ?? 0)} producto(s) existente(s) cuyo SKU coincide con el CSV. ¿Querés continuar?`}
         etiquetaConfirmar="Sobrescribir e importar"
@@ -212,6 +210,6 @@ export function TabImportacionCsv({
         onConfirmar={() => void ejecutarImportacionCsv()}
         onCancelar={() => setConfirmarCsvAbierto(false)}
       />
-    </section>
+    </SeccionCard>
   );
 }

@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Printer } from "lucide-react";
+import { History, Printer, Wallet } from "lucide-react";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
+import { KpiStrip, type KpiItem } from "./ui/KpiStrip";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
+import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
+import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "./ui/Tabs";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearCentavosEs, parsearCentavosEs, parsearEnteroNoNegativo } from "../lib/dinero";
 import { etiquetaMovimientoCaja } from "../lib/etiquetas";
@@ -30,9 +35,13 @@ function mostrarImporteOculto(monto: number | null): string {
   return monto === null ? "Oculto (arqueo ciego)" : formatearCentavosEs(monto);
 }
 
+type TabCaja = "actual" | "historial";
+
 /** Panel de Caja y Arqueo por denominaciones de billetes ARS con soporte real de arqueo ciego y Reporte Z. */
 export function PanelCaja() {
   const { perfil } = usePerfil();
+  const [tab, setTab] = useState<TabCaja>("actual");
+  const [cargando, setCargando] = useState(true);
   const [turno, setTurno] = useState<TurnoCaja | null>(null);
   const [historial, setHistorial] = useState<TurnoCaja[]>([]);
   const [denominaciones, setDenominaciones] = useState<DenominacionEfectivo[]>([]);
@@ -65,6 +74,8 @@ export function PanelCaja() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cargar la información de caja."),
       });
+    } finally {
+      setCargando(false);
     }
   }, []);
 
@@ -233,12 +244,50 @@ export function PanelCaja() {
     }
   }
 
+  const kpisCaja = useMemo<KpiItem[]>(() => {
+    if (!turno) return [];
+    return [
+      {
+        clave: "fondo",
+        etiqueta: "Fondo inicial",
+        valor: formatearCentavosEs(turno.fondo_inicial_centavos),
+      },
+      {
+        clave: "efectivo",
+        etiqueta: "Ventas efectivo",
+        valor: mostrarImporteOculto(turno.totales.ventas_efectivo_centavos),
+        tono: "ok",
+      },
+      {
+        clave: "egresos",
+        etiqueta: "Egresos / Devoluciones",
+        valor: mostrarImporteOculto(turno.totales.egresos_centavos),
+        tono: "warn",
+      },
+      {
+        clave: "esperado",
+        etiqueta: "Esperado en cajón",
+        valor: mostrarImporteOculto(turno.esperado_centavos),
+        tono: "info",
+      },
+    ];
+  }, [turno]);
+
+  const baseIdTabs = "caja-seccion";
+
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Caja y Arqueo</h1>
-        <p>Control de turno, movimientos auditados y arqueo por billetes ARS (sin doble descuento).</p>
-      </div>
+      <PageHeader
+        titulo="Caja y Arqueo"
+        subtitulo="Control de turno, movimientos auditados y arqueo por billetes ARS (sin doble descuento)."
+        badges={
+          cargando ? undefined : (
+            <BadgeEstado tono={turno ? "ok" : "neutro"}>
+              {turno ? `Turno #${turno.id} abierto` : "Caja cerrada"}
+            </BadgeEstado>
+          )
+        }
+      />
 
       {aviso && (
         <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
@@ -246,297 +295,365 @@ export function PanelCaja() {
         </AvisoEnLinea>
       )}
 
-      {!turno ? (
-        <section className="card">
-          <form onSubmit={(e) => void manejarAbrir(e)} className="acciones-fila">
-            <div className="campo">
-              <label htmlFor="caja-fondo">Fondo inicial ($)</label>
-              <input
-                id="caja-fondo"
-                type="text"
-                inputMode="decimal"
-                value={fondoTexto}
-                onChange={(e) => setFondoTexto(e.target.value)}
-              />
-            </div>
-            <button type="submit" className="btn btn-primario" disabled={procesando}>
-              {procesando ? "Abriendo…" : "Abrir turno de caja"}
-            </button>
-          </form>
-        </section>
-      ) : (
-        <div className="panel-dos-columnas solo-wide">
-          <div className="form-stack">
-          {turno.es_turno_dia_anterior && (
-            <AvisoEnLinea tono="info">
-              Este turno quedó abierto desde una jornada anterior ({turno.abierto_en}). Podés
-              cerrarlo para iniciar el arqueo del día de hoy.
-            </AvisoEnLinea>
-          )}
+      {!cargando && turno && (
+        <KpiStrip items={kpisCaja} etiqueta="Resumen del turno activo" />
+      )}
 
-          <section className="metric-grid" aria-label="Resumen del turno activo">
-            <div className="metric-cell">
-              <div className="metric-lbl">Fondo inicial</div>
-              <div className="metric-val">{formatearCentavosEs(turno.fondo_inicial_centavos)}</div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Ventas efectivo</div>
-              <div className="metric-val">
-                {mostrarImporteOculto(turno.totales.ventas_efectivo_centavos)}
-              </div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Egresos / Devoluciones</div>
-              <div className="metric-val">
-                {mostrarImporteOculto(turno.totales.egresos_centavos)}
-              </div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Esperado en cajón</div>
-              <div className="metric-val">{mostrarImporteOculto(turno.esperado_centavos)}</div>
-            </div>
-          </section>
+      <Tabs<TabCaja>
+        baseId={baseIdTabs}
+        conPanel
+        ariaLabel="Secciones de caja y arqueo"
+        activa={tab}
+        onChange={setTab}
+        tabs={[
+          {
+            id: "actual",
+            etiqueta: "Turno actual",
+            icono: <Wallet size={14} aria-hidden="true" />,
+          },
+          {
+            id: "historial",
+            etiqueta: `Historial de turnos (${historial.length})`,
+            icono: <History size={14} aria-hidden="true" />,
+          },
+        ]}
+      />
 
-          <section className="card form-stack" aria-label="Movimientos manuales de caja">
-            <h2>Registrar movimiento manual</h2>
-            <form onSubmit={(e) => void manejarMovimiento(e)} className="acciones-fila">
-              <select
-                aria-label="Tipo de movimiento"
-                value={movTipo}
-                onChange={(e) => setMovTipo(e.target.value as "ingreso" | "egreso" | "retiro")}
-              >
-                <option value="ingreso">Ingreso</option>
-                <option value="egreso">Egreso / Gasto</option>
-                <option value="retiro">Retiro</option>
-              </select>
-              <input
-                type="text"
-                placeholder="Concepto"
-                aria-label="Concepto del movimiento"
-                value={movConcepto}
-                onChange={(e) => setMovConcepto(e.target.value)}
-                required
-              />
-              <input
-                type="text"
-                inputMode="decimal"
-                placeholder="Monto $"
-                aria-label="Monto del movimiento"
-                value={movMonto}
-                onChange={(e) => setMovMonto(e.target.value)}
-                required
-              />
-              <button type="submit" className="btn btn-sm btn-primario" disabled={procesando}>
-                Registrar
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "actual")}
+        labelledBy={obtenerIdTab(baseIdTabs, "actual")}
+        oculto={tab !== "actual"}
+      >
+        {cargando ? (
+          <SeccionCard titulo="Cargando turno de caja">
+            <Skeleton filas={6} />
+          </SeccionCard>
+        ) : !turno ? (
+          <SeccionCard
+            titulo="Abrir turno de caja"
+            subtitulo="Ingresá el fondo inicial en efectivo disponible en el cajón."
+          >
+            <form onSubmit={(e) => void manejarAbrir(e)} className="toolbar-inline">
+              <div className="campo">
+                <label htmlFor="caja-fondo">Fondo inicial ($)</label>
+                <input
+                  id="caja-fondo"
+                  type="text"
+                  inputMode="decimal"
+                  className="mono"
+                  value={fondoTexto}
+                  onChange={(e) => setFondoTexto(e.target.value)}
+                />
+              </div>
+              <button type="submit" className="btn btn-primario" disabled={procesando}>
+                {procesando ? "Abriendo…" : "Abrir turno de caja"}
               </button>
             </form>
+          </SeccionCard>
+        ) : (
+          <div className="form-stack">
+            {turno.es_turno_dia_anterior && (
+              <AvisoEnLinea tono="info">
+                Este turno quedó abierto desde una jornada anterior ({turno.abierto_en}). Podés
+                cerrarlo para iniciar el arqueo del día de hoy.
+              </AvisoEnLinea>
+            )}
 
-            <TablaDatos
-              ariaLabel="Movimientos del turno"
-              filas={turno.movimientos}
-              obtenerClave={(m) => m.id}
-              vacio="Sin movimientos en este turno."
-              columnas={[
-                { clave: "fecha", titulo: "Fecha", render: (m) => <span className="mono nowrap">{m.fecha}</span> },
-                {
-                  clave: "tipo",
-                  titulo: "Tipo",
-                  render: (m) => (
-                    <BadgeEstado
-                      tono={
-                        m.tipo === "ingreso" || m.tipo === "cobro_fiado"
-                          ? "ok"
-                          : m.tipo === "egreso" || m.tipo === "retiro" || m.tipo === "devolucion"
-                            ? "err"
-                            : "info"
-                      }
+            <div className="grid-12">
+              <div className="col-span-7">
+                <SeccionCard
+                  titulo="Movimientos del turno"
+                  subtitulo="Registrá ingresos, egresos o retiros manuales con trazabilidad."
+                >
+                  <form onSubmit={(e) => void manejarMovimiento(e)} className="toolbar-inline">
+                    <select
+                      aria-label="Tipo de movimiento"
+                      value={movTipo}
+                      onChange={(e) => setMovTipo(e.target.value as "ingreso" | "egreso" | "retiro")}
                     >
-                      {etiquetaMovimientoCaja(m.tipo)}
+                      <option value="ingreso">Ingreso</option>
+                      <option value="egreso">Egreso / Gasto</option>
+                      <option value="retiro">Retiro</option>
+                    </select>
+                    <input
+                      type="text"
+                      className="campo-grow"
+                      placeholder="Concepto"
+                      aria-label="Concepto del movimiento"
+                      value={movConcepto}
+                      onChange={(e) => setMovConcepto(e.target.value)}
+                      required
+                    />
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      className="mono"
+                      placeholder="Monto $"
+                      aria-label="Monto del movimiento"
+                      value={movMonto}
+                      onChange={(e) => setMovMonto(e.target.value)}
+                      required
+                    />
+                    <button type="submit" className="btn btn-sm btn-primario" disabled={procesando}>
+                      Registrar
+                    </button>
+                  </form>
+
+                  <TablaDatos
+                    ariaLabel="Movimientos del turno"
+                    filas={turno.movimientos}
+                    obtenerClave={(m) => m.id}
+                    vacio="Sin movimientos en este turno."
+                    columnas={[
+                      {
+                        clave: "fecha",
+                        titulo: "Fecha",
+                        tipo: "codigo",
+                        nowrap: true,
+                        render: (m) => m.fecha,
+                      },
+                      {
+                        clave: "tipo",
+                        titulo: "Tipo",
+                        tipo: "estado",
+                        render: (m) => (
+                          <BadgeEstado
+                            tono={
+                              m.tipo === "ingreso" || m.tipo === "cobro_fiado"
+                                ? "ok"
+                                : m.tipo === "egreso" || m.tipo === "retiro" || m.tipo === "devolucion"
+                                  ? "err"
+                                  : "info"
+                            }
+                          >
+                            {etiquetaMovimientoCaja(m.tipo)}
+                          </BadgeEstado>
+                        ),
+                      },
+                      { clave: "concepto", titulo: "Concepto", render: (m) => m.concepto },
+                      {
+                        clave: "monto",
+                        titulo: "Monto",
+                        tipo: "numero",
+                        render: (m) =>
+                          m.monto_centavos === null ? "—" : formatearCentavosEs(m.monto_centavos),
+                      },
+                      {
+                        clave: "accion",
+                        titulo: "Acción",
+                        tipo: "acciones",
+                        render: (m) =>
+                          !m.anulado && ["ingreso", "egreso", "retiro"].includes(m.tipo) ? (
+                            <div className="acciones-fila">
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => setMovAAnularId(m.id)}
+                              >
+                                Anular
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="texto-suave">{m.anulado ? "Anulado" : "—"}</span>
+                          ),
+                      },
+                    ]}
+                  />
+                </SeccionCard>
+              </div>
+
+              <div className="col-span-5 sticky-aside">
+                <SeccionCard
+                  titulo="Arqueo por billetes ARS"
+                  acciones={
+                    <BadgeEstado tono="info">
+                      <span className="mono">{formatearCentavosEs(totalBilletes)}</span>
+                    </BadgeEstado>
+                  }
+                >
+                  <div className="arqueo-grid-2 arqueo-scroll">
+                    {denominaciones.map((d) => (
+                      <label key={d.valor_centavos} className="campo">
+                        <span>{d.etiqueta}</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          className="mono"
+                          value={
+                            conteosBorrador[d.valor_centavos] ??
+                            String(conteos[d.valor_centavos] ?? 0)
+                          }
+                          onChange={(e) => {
+                            const valor = e.target.value;
+                            setConteosBorrador((prev) => ({ ...prev, [d.valor_centavos]: valor }));
+                            const parsed = parsearEnteroNoNegativo(valor.trim() || "0", 100_000);
+                            if (parsed !== null) {
+                              setConteos((prev) => ({ ...prev, [d.valor_centavos]: parsed }));
+                            }
+                          }}
+                          onBlur={() => confirmarConteoBillete(d.valor_centavos)}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <div className="form-grid-2">
+                    <div className="campo">
+                      <label htmlFor="caja-manual">Contado manual (opcional)</label>
+                      <input
+                        id="caja-manual"
+                        type="text"
+                        inputMode="decimal"
+                        className="mono"
+                        placeholder="Si no contás billetes"
+                        value={contadoManual}
+                        onChange={(e) => setContadoManual(e.target.value)}
+                      />
+                    </div>
+                    <div className="campo">
+                      <label htmlFor="caja-nota">Nota de cierre</label>
+                      <input
+                        id="caja-nota"
+                        type="text"
+                        placeholder="Observaciones del arqueo"
+                        value={notaCierre}
+                        onChange={(e) => setNotaCierre(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="arqueo-total-sticky">
+                    <div className="resumen-totales-fila">
+                      <span className="texto-suave">Total contado</span>
+                      <strong className="mono">{formatearCentavosEs(totalBilletes)}</strong>
+                    </div>
+                    <div className="drawer-acciones-split">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setReporteZ(turnoAReporteZ(turno, perfil))}
+                      >
+                        <Printer size={15} aria-hidden="true" />
+                        <span>Ver Reporte Z</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primario btn-sm"
+                        disabled={procesando}
+                        onClick={solicitarCierreTurno}
+                      >
+                        Cerrar turno y generar Reporte Z
+                      </button>
+                    </div>
+                  </div>
+                </SeccionCard>
+              </div>
+            </div>
+          </div>
+        )}
+      </TabPanel>
+
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "historial")}
+        labelledBy={obtenerIdTab(baseIdTabs, "historial")}
+        oculto={tab !== "historial"}
+      >
+        <SeccionCard
+          titulo={`Últimos turnos (${historial.length})`}
+          subtitulo="Consultá cierres anteriores, diferencias de arqueo y Reportes Z."
+        >
+          {cargando ? (
+            <Skeleton filas={5} />
+          ) : (
+            <TablaDatos
+              ariaLabel="Historial de turnos"
+              filas={historial}
+              obtenerClave={(h) => h.id}
+              vacio="Sin turnos anteriores."
+              columnas={[
+                { clave: "id", titulo: "#", tipo: "codigo", nowrap: true, render: (h) => `#${h.id}` },
+                {
+                  clave: "estado",
+                  titulo: "Estado",
+                  tipo: "estado",
+                  render: (h) => (
+                    <BadgeEstado tono={h.abierto ? "info" : "ok"}>
+                      {h.abierto ? "Abierto" : "Cerrado"}
                     </BadgeEstado>
                   ),
                 },
-                { clave: "concepto", titulo: "Concepto", render: (m) => m.concepto },
                 {
-                  clave: "monto",
-                  titulo: "Monto",
-                  alineacion: "right",
-                  render: (m) => (
-                    <span className="mono nowrap">
-                      {m.monto_centavos === null ? "—" : formatearCentavosEs(m.monto_centavos)}
+                  clave: "apertura",
+                  titulo: "Apertura",
+                  tipo: "codigo",
+                  nowrap: true,
+                  render: (h) => h.abierto_en,
+                },
+                {
+                  clave: "cierre",
+                  titulo: "Cierre",
+                  tipo: "codigo",
+                  nowrap: true,
+                  ocultarEnMovil: true,
+                  render: (h) => h.cerrado_en ?? "—",
+                },
+                {
+                  clave: "esperado",
+                  titulo: "Esperado",
+                  tipo: "numero",
+                  ocultarEnMovil: true,
+                  render: (h) =>
+                    h.esperado_centavos === null ? "—" : formatearCentavosEs(h.esperado_centavos),
+                },
+                {
+                  clave: "contado",
+                  titulo: "Contado",
+                  tipo: "numero",
+                  render: (h) => formatearCentavosEs(h.contado_centavos),
+                },
+                {
+                  clave: "dif",
+                  titulo: "Diferencia",
+                  tipo: "numero",
+                  render: (h) => (
+                    <span
+                      className={
+                        h.diferencia_centavos === null
+                          ? undefined
+                          : h.diferencia_centavos < 0
+                            ? "texto-peligro"
+                            : h.diferencia_centavos > 0
+                              ? "texto-aviso"
+                              : "texto-ok"
+                      }
+                    >
+                      {h.diferencia_centavos === null
+                        ? "—"
+                        : formatearCentavosEs(h.diferencia_centavos)}
                     </span>
                   ),
                 },
                 {
-                  clave: "accion",
+                  clave: "reporte",
                   titulo: "Acción",
-                  render: (m) =>
-                    !m.anulado && ["ingreso", "egreso", "retiro"].includes(m.tipo) ? (
+                  tipo: "acciones",
+                  render: (h) => (
+                    <div className="acciones-fila">
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => setMovAAnularId(m.id)}
+                        aria-label={`Ver Reporte Z del turno #${h.id}`}
+                        onClick={() => setReporteZ(turnoAReporteZ(h, perfil))}
                       >
-                        Anular
+                        <Printer size={14} aria-hidden="true" />
+                        <span>Reporte Z</span>
                       </button>
-                    ) : (
-                      <span className="texto-suave">{m.anulado ? "Anulado" : "—"}</span>
-                    ),
+                    </div>
+                  ),
                 },
               ]}
             />
-          </section>
-          </div>
-
-          <section className="card form-stack" aria-label="Arqueo por billetes ARS">
-            <div className="card-head">
-              <h2>Arqueo por billetes ARS</h2>
-              <span className="chip info mono">
-                Total contado: {formatearCentavosEs(totalBilletes)}
-              </span>
-            </div>
-            <div className="modulos-grid arqueo-scroll">
-              {denominaciones.map((d) => (
-                <label key={d.valor_centavos} className="campo">
-                  <span>{d.etiqueta}</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={conteosBorrador[d.valor_centavos] ?? String(conteos[d.valor_centavos] ?? 0)}
-                    onChange={(e) => {
-                      const valor = e.target.value;
-                      setConteosBorrador((prev) => ({ ...prev, [d.valor_centavos]: valor }));
-                      const parsed = parsearEnteroNoNegativo(valor.trim() || "0", 100_000);
-                      if (parsed !== null) {
-                        setConteos((prev) => ({ ...prev, [d.valor_centavos]: parsed }));
-                      }
-                    }}
-                    onBlur={() => confirmarConteoBillete(d.valor_centavos)}
-                  />
-                </label>
-              ))}
-            </div>
-            <div className="form-grid">
-              <div className="campo">
-                <label htmlFor="caja-manual">Contado manual (opcional)</label>
-                <input
-                  id="caja-manual"
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="Si no contás billetes"
-                  value={contadoManual}
-                  onChange={(e) => setContadoManual(e.target.value)}
-                />
-              </div>
-              <div className="campo">
-                <label htmlFor="caja-nota">Nota de cierre</label>
-                <input
-                  id="caja-nota"
-                  type="text"
-                  placeholder="Observaciones del arqueo"
-                  value={notaCierre}
-                  onChange={(e) => setNotaCierre(e.target.value)}
-                  style={{ minWidth: 0 }}
-                />
-              </div>
-            </div>
-            <div className="acciones-fila">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setReporteZ(turnoAReporteZ(turno, perfil))}
-              >
-                <Printer size={15} aria-hidden="true" />
-                <span>Ver Reporte Z</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-primario"
-                disabled={procesando}
-                onClick={solicitarCierreTurno}
-              >
-                Cerrar turno y generar Reporte Z
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-
-      <section className="card" aria-label="Historial de turnos">
-        <h2>Últimos turnos ({historial.length})</h2>
-        <TablaDatos
-          ariaLabel="Historial de turnos"
-          filas={historial}
-          obtenerClave={(h) => h.id}
-          vacio="Sin turnos anteriores."
-          columnas={[
-            { clave: "id", titulo: "#", render: (h) => <span className="mono nowrap">#{h.id}</span> },
-            {
-              clave: "apertura",
-              titulo: "Apertura",
-              render: (h) => <span className="mono nowrap">{h.abierto_en}</span>,
-            },
-            {
-              clave: "cierre",
-              titulo: "Cierre",
-              render: (h) => <span className="mono nowrap">{h.cerrado_en ?? "Abierto"}</span>,
-            },
-            {
-              clave: "esperado",
-              titulo: "Esperado",
-              alineacion: "right",
-              render: (h) => (
-                <span className="mono nowrap">
-                  {h.esperado_centavos === null ? "—" : formatearCentavosEs(h.esperado_centavos)}
-                </span>
-              ),
-            },
-            {
-              clave: "contado",
-              titulo: "Contado",
-              alineacion: "right",
-              render: (h) => <span className="mono nowrap">{formatearCentavosEs(h.contado_centavos)}</span>,
-            },
-            {
-              clave: "dif",
-              titulo: "Diferencia",
-              alineacion: "right",
-              render: (h) => (
-                <span
-                  className="mono nowrap"
-                  style={
-                    h.diferencia_centavos === null
-                      ? undefined
-                      : h.diferencia_centavos < 0
-                        ? { color: "var(--err-text)", fontWeight: 600 }
-                        : h.diferencia_centavos > 0
-                          ? { color: "var(--warn-text)", fontWeight: 600 }
-                          : { color: "var(--ok-text)", fontWeight: 600 }
-                  }
-                >
-                  {h.diferencia_centavos === null
-                    ? "—"
-                    : formatearCentavosEs(h.diferencia_centavos)}
-                </span>
-              ),
-            },
-            {
-              clave: "reporte",
-              titulo: "Reporte Z",
-              render: (h) => (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label={`Ver Reporte Z del turno #${h.id}`}
-                  onClick={() => setReporteZ(turnoAReporteZ(h, perfil))}
-                >
-                  <Printer size={14} aria-hidden="true" />
-                  <span>Reporte Z</span>
-                </button>
-              ),
-            },
-          ]}
-        />
-      </section>
+          )}
+        </SeccionCard>
+      </TabPanel>
 
       <ModalComprobante
         abierto={reporteZ !== null}
@@ -567,6 +684,7 @@ export function PanelCaja() {
 
       <DialogoConfirmacion
         abierto={movAAnularId !== null}
+        peligroso
         titulo="Anular movimiento de caja"
         descripcion="Se registrará un contra-asiento que revertirá el impacto en el efectivo esperado del turno."
         etiquetaConfirmar="Anular movimiento"

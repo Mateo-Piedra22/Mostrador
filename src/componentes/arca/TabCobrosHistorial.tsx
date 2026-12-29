@@ -2,9 +2,10 @@
  * Pestaña de historial de cobros digitales (Transferencias 3.0 y Mercado Pago).
  */
 
-import { RefreshCw } from "lucide-react";
+import { Ban, QrCode, RefreshCw } from "lucide-react";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import type { GeometriaQr } from "../ui/CodigoQr";
+import { SeccionCard } from "../ui/SeccionCard";
 import { TablaDatos } from "../ui/TablaDatos";
 import {
   cancelarCobroDigital,
@@ -28,14 +29,15 @@ export function TabCobrosHistorial({
   onVerQr: (qr: QrModalData) => void;
 }) {
   return (
-    <section className="card form-stack">
-      <div className="card-head">
-        <h2>Historial de cobros digitales</h2>
+    <SeccionCard
+      titulo="Historial de cobros digitales"
+      acciones={
         <button type="button" className="btn btn-sm" onClick={() => void onRecargar()}>
           <RefreshCw size={14} aria-hidden="true" />
           <span>Actualizar</span>
         </button>
-      </div>
+      }
+    >
       <TablaDatos
         ariaLabel="Historial de cobros digitales"
         filas={historialCobros}
@@ -45,30 +47,40 @@ export function TabCobrosHistorial({
           {
             clave: "fecha",
             titulo: "Fecha",
-            render: (c) => <span className="mono">{c.creado_en}</span>,
+            tipo: "codigo",
+            render: (c) => c.creado_en,
           },
-          { clave: "prov", titulo: "Medio", render: (c) => etiquetaProveedor(c.proveedor) },
+          {
+            clave: "prov",
+            titulo: "Medio",
+            nowrap: true,
+            render: (c) => etiquetaProveedor(c.proveedor),
+          },
           {
             clave: "ref",
             titulo: "Referencia",
-            render: (c) => <span className="mono">{c.external_reference}</span>,
+            tipo: "codigo",
+            ocultarEnMovil: true,
+            render: (c) => c.external_reference,
           },
           {
             clave: "monto",
             titulo: "Monto",
-            alineacion: "right",
-            render: (c) => <span className="mono">{formatearCentavosEs(c.monto_centavos)}</span>,
+            tipo: "numero",
+            render: (c) => formatearCentavosEs(c.monto_centavos),
           },
           {
             clave: "estado",
             titulo: "Estado",
+            tipo: "estado",
             render: (c) => <BadgeEstado tono={tonoCola(c.estado)}>{c.estado}</BadgeEstado>,
           },
           {
             clave: "acciones",
             titulo: "Acciones",
+            tipo: "acciones",
             render: (c) => (
-              <div className="acciones-fila" style={{ gap: 4 }}>
+              <div className="acciones-fila">
                 {c.estado === "pendiente" && (
                   <>
                     <button
@@ -93,7 +105,9 @@ export function TabCobrosHistorial({
                     </button>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn btn-ghost btn-icon btn-sm"
+                      title={`Cancelar cobro ${c.external_reference}`}
+                      aria-label={`Cancelar cobro ${c.external_reference}`}
                       onClick={() =>
                         void cancelarCobroDigital(c.id)
                           .then(() => {
@@ -109,14 +123,16 @@ export function TabCobrosHistorial({
                           )
                       }
                     >
-                      Cancelar
+                      <Ban size={15} aria-hidden="true" />
                     </button>
                   </>
                 )}
                 {c.qr_geometria && (
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-ghost btn-icon btn-sm"
+                    title={`Ver QR ${c.external_reference}`}
+                    aria-label={`Ver QR ${c.external_reference}`}
                     onClick={() =>
                       onVerQr({
                         titulo: `QR ${c.external_reference}`,
@@ -125,7 +141,7 @@ export function TabCobrosHistorial({
                       })
                     }
                   >
-                    Ver QR
+                    <QrCode size={15} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -133,6 +149,6 @@ export function TabCobrosHistorial({
           },
         ]}
       />
-    </section>
+    </SeccionCard>
   );
 }

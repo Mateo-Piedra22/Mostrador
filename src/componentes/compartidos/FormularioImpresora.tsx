@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Printer, RefreshCw, Save } from "lucide-react";
+import { SeccionCard } from "../ui/SeccionCard";
 import { notificar } from "../../lib/avisos";
 import { parsearEnteroNoNegativo } from "../../lib/dinero";
 import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
@@ -84,21 +85,23 @@ export function FormularioImpresora({
   }
 
   return (
-    <section
-      className={`card form-stack ${ocultarEnImpresion ? "no-print" : ""}`}
+    <form
+      className={`form-stack ${ocultarEnImpresion ? "no-print" : ""}`}
       aria-label="Impresoras y cajón de dinero"
+      onSubmit={(e) => void manejarGuardar(e)}
     >
-      <div className="card-head">
-        <h2>Impresora térmica y cajón de dinero</h2>
-        <button type="button" className="btn btn-sm" onClick={() => void cargar()}>
-          <RefreshCw size={14} aria-hidden="true" />
-          <span>Detectar impresoras</span>
-        </button>
-      </div>
-
-      {cfgImp && (
-        <form className="form-stack" onSubmit={(e) => void manejarGuardar(e)}>
-          <div className="form-grid">
+      <SeccionCard
+        titulo="Conexión"
+        subtitulo="Elegí cómo se envía cada comprobante al hardware térmico o al diálogo del sistema."
+        acciones={
+          <button type="button" className="btn btn-sm" onClick={() => void cargar()}>
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>Detectar impresoras</span>
+          </button>
+        }
+      >
+        {cfgImp && (
+          <div className="form-grid-2">
             <div className="campo">
               <label htmlFor="ssot-imp-tipo">Modo de impresión</label>
               <select
@@ -115,23 +118,6 @@ export function FormularioImpresora({
                 <option value="navegador">Diálogo del sistema / PDF (A4 o ticket)</option>
                 <option value="spooler">Impresora Windows RAW (USB / local)</option>
                 <option value="tcp">Impresora térmica de red (TCP/IP 9100)</option>
-              </select>
-            </div>
-            <div className="campo">
-              <label htmlFor="ssot-imp-ancho">Ancho de rollo</label>
-              <select
-                id="ssot-imp-ancho"
-                value={cfgImp.ancho_mm}
-                disabled={!puedeImprimir}
-                onChange={(e) =>
-                  setCfgImp({
-                    ...cfgImp,
-                    ancho_mm: parsearEnteroNoNegativo(e.target.value, 210) ?? 80,
-                  })
-                }
-              >
-                <option value={58}>58 mm (32 columnas)</option>
-                <option value={80}>80 mm (48 columnas)</option>
               </select>
             </div>
             <div className="campo">
@@ -157,28 +143,12 @@ export function FormularioImpresora({
                   type="text"
                   value={cfgImp.nombre_spooler}
                   disabled={!puedeImprimir}
-                  placeholder={enEntornoTauri() ? "Nombre exacto de cola" : "Disponible en app de escritorio"}
+                  placeholder={
+                    enEntornoTauri() ? "Nombre exacto de cola" : "Disponible en app de escritorio"
+                  }
                   onChange={(e) => setCfgImp({ ...cfgImp, nombre_spooler: e.target.value })}
                 />
               )}
-            </div>
-            <div className="campo">
-              <label htmlFor="ssot-imp-codepage">Tabla de caracteres ESC/POS</label>
-              <input
-                id="ssot-imp-codepage"
-                type="number"
-                min={0}
-                max={255}
-                value={cfgImp.codepage_escpos ?? 19}
-                disabled={!puedeImprimir}
-                onChange={(e) =>
-                  setCfgImp({
-                    ...cfgImp,
-                    codepage_escpos: parsearEnteroNoNegativo(e.target.value, 255) ?? 19,
-                  })
-                }
-              />
-              <small className="texto-suave">19 = CP858 (recomendada para español y ñ/€).</small>
             </div>
             {cfgImp.tipo_conexion === "tcp" && (
               <>
@@ -213,98 +183,156 @@ export function FormularioImpresora({
               </>
             )}
           </div>
+        )}
+      </SeccionCard>
 
-          <div className="acciones-fila">
-            <label className="check-inline">
-              <input
-                type="checkbox"
-                checked={cfgImp.abrir_cajon_efectivo}
-                disabled={!puedeImprimir}
-                onChange={(e) =>
-                  setCfgImp({ ...cfgImp, abrir_cajon_efectivo: e.target.checked })
-                }
-              />
-              <span>Abrir cajón al cobrar en efectivo</span>
-            </label>
-            <label className="check-inline">
-              <input
-                type="checkbox"
-                checked={cfgImp.cortar_papel}
-                disabled={!puedeImprimir}
-                onChange={(e) => setCfgImp({ ...cfgImp, cortar_papel: e.target.checked })}
-              />
-              <span>Cortar papel automáticamente</span>
-            </label>
-            {impresionAutomatica !== undefined && onChangeImpresionAutomatica && (
+      {cfgImp && (
+        <>
+          <SeccionCard
+            titulo="Hardware"
+            subtitulo="Formato de rollo, codificación ESC/POS y automatismos de caja."
+          >
+            <div className="form-grid-2">
+              <div className="campo">
+                <label htmlFor="ssot-imp-ancho">Ancho de rollo</label>
+                <select
+                  id="ssot-imp-ancho"
+                  value={cfgImp.ancho_mm}
+                  disabled={!puedeImprimir}
+                  onChange={(e) =>
+                    setCfgImp({
+                      ...cfgImp,
+                      ancho_mm: parsearEnteroNoNegativo(e.target.value, 210) ?? 80,
+                    })
+                  }
+                >
+                  <option value={58}>58 mm (32 columnas)</option>
+                  <option value={80}>80 mm (48 columnas)</option>
+                </select>
+              </div>
+              <div className="campo">
+                <label htmlFor="ssot-imp-codepage">Tabla de caracteres ESC/POS</label>
+                <input
+                  id="ssot-imp-codepage"
+                  type="number"
+                  min={0}
+                  max={255}
+                  value={cfgImp.codepage_escpos ?? 19}
+                  disabled={!puedeImprimir}
+                  onChange={(e) =>
+                    setCfgImp({
+                      ...cfgImp,
+                      codepage_escpos: parsearEnteroNoNegativo(e.target.value, 255) ?? 19,
+                    })
+                  }
+                />
+                <small className="texto-suave">19 = CP858 (recomendada para español y ñ/€).</small>
+              </div>
+            </div>
+
+            <div className="form-grid-2">
               <label className="check-inline">
                 <input
                   type="checkbox"
-                  checked={impresionAutomatica}
-                  disabled={!puedeConfig}
-                  onChange={(e) => onChangeImpresionAutomatica(e.target.checked)}
+                  checked={cfgImp.abrir_cajon_efectivo}
+                  disabled={!puedeImprimir}
+                  onChange={(e) =>
+                    setCfgImp({ ...cfgImp, abrir_cajon_efectivo: e.target.checked })
+                  }
                 />
-                <span>Imprimir ticket automáticamente al confirmar venta</span>
+                <span>Abrir cajón al cobrar en efectivo</span>
               </label>
-            )}
-          </div>
+              <label className="check-inline">
+                <input
+                  type="checkbox"
+                  checked={cfgImp.cortar_papel}
+                  disabled={!puedeImprimir}
+                  onChange={(e) => setCfgImp({ ...cfgImp, cortar_papel: e.target.checked })}
+                />
+                <span>Cortar papel automáticamente</span>
+              </label>
+              {impresionAutomatica !== undefined && onChangeImpresionAutomatica && (
+                <label className="check-inline">
+                  <input
+                    type="checkbox"
+                    checked={impresionAutomatica}
+                    disabled={!puedeConfig}
+                    onChange={(e) => onChangeImpresionAutomatica(e.target.checked)}
+                  />
+                  <span>Imprimir ticket automáticamente al confirmar venta</span>
+                </label>
+              )}
+            </div>
+          </SeccionCard>
 
-          <div className="acciones-fila">
-            <button type="submit" className="btn btn-primario" disabled={!puedeImprimir || procesando}>
-              <Save size={15} aria-hidden="true" />
-              <span>Guardar impresora</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={!puedeImprimir || !enEntornoTauri()}
-              onClick={() =>
-                void imprimirTicketPrueba()
-                  .then((msg) =>
-                    notificar({
-                      id: "impresora-prueba-ok",
-                      tono: "exito",
-                      texto: msg,
-                    }),
-                  )
-                  .catch((err) =>
-                    notificar({
-                      id: "impresora-prueba-err",
-                      tono: "error",
-                      texto: extraerMensajeError(err, "No se pudo imprimir el ticket de prueba."),
-                    }),
-                  )
-              }
-            >
-              <Printer size={15} aria-hidden="true" />
-              <span>Ticket de prueba</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={!puedeImprimir || !enEntornoTauri()}
-              onClick={() =>
-                void abrirCajonDinero()
-                  .then((msg) =>
-                    notificar({
-                      id: "impresora-cajon-ok",
-                      tono: "exito",
-                      texto: msg,
-                    }),
-                  )
-                  .catch((err) =>
-                    notificar({
-                      id: "impresora-cajon-err",
-                      tono: "error",
-                      texto: extraerMensajeError(err, "No se pudo abrir el cajón."),
-                    }),
-                  )
-              }
-            >
-              Abrir cajón
-            </button>
-          </div>
-        </form>
+          <SeccionCard
+            titulo="Pruebas"
+            subtitulo="Guardá los cambios y verificá la salida térmica o el pulso del cajón."
+          >
+            <div className="acciones-fila justify-between">
+              <button
+                type="submit"
+                className="btn btn-primario"
+                disabled={!puedeImprimir || procesando}
+              >
+                <Save size={15} aria-hidden="true" />
+                <span>Guardar impresora</span>
+              </button>
+              <div className="toolbar-inline">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!puedeImprimir || !enEntornoTauri()}
+                  onClick={() =>
+                    void imprimirTicketPrueba()
+                      .then((msg) =>
+                        notificar({
+                          id: "impresora-prueba-ok",
+                          tono: "exito",
+                          texto: msg,
+                        }),
+                      )
+                      .catch((err) =>
+                        notificar({
+                          id: "impresora-prueba-err",
+                          tono: "error",
+                          texto: extraerMensajeError(err, "No se pudo imprimir el ticket de prueba."),
+                        }),
+                      )
+                  }
+                >
+                  <Printer size={15} aria-hidden="true" />
+                  <span>Ticket de prueba</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!puedeImprimir || !enEntornoTauri()}
+                  onClick={() =>
+                    void abrirCajonDinero()
+                      .then((msg) =>
+                        notificar({
+                          id: "impresora-cajon-ok",
+                          tono: "exito",
+                          texto: msg,
+                        }),
+                      )
+                      .catch((err) =>
+                        notificar({
+                          id: "impresora-cajon-err",
+                          tono: "error",
+                          texto: extraerMensajeError(err, "No se pudo abrir el cajón."),
+                        }),
+                      )
+                  }
+                >
+                  Abrir cajón
+                </button>
+              </div>
+            </div>
+          </SeccionCard>
+        </>
       )}
-    </section>
+    </form>
   );
 }

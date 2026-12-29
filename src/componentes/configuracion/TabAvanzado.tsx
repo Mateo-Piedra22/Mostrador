@@ -4,6 +4,8 @@
 
 import type { ChangeEvent } from "react";
 import { Download, Trash2, Upload } from "lucide-react";
+import { KpiStrip, type KpiItem } from "../ui/KpiStrip";
+import { SeccionCard } from "../ui/SeccionCard";
 import { notificar } from "../../lib/avisos";
 import { formatearEnteroEs } from "../../lib/dinero";
 import { enEntornoTauri, extraerMensajeError } from "../../lib/ipc";
@@ -22,45 +24,51 @@ export function TabAvanzado({
   onLimpiarHuerfanas: () => void;
   onRecargarEstado: () => Promise<void>;
 }) {
+  const indicadores: KpiItem[] = [
+    {
+      clave: "version",
+      etiqueta: "Versión",
+      valor: estadoSistema?.version_app ?? VERSION_APP,
+    },
+    {
+      clave: "esquema",
+      etiqueta: "Esquema / Journal",
+      valor: `v${estadoSistema?.version_esquema ?? 0} · ${(estadoSistema?.modo_journal ?? "preview").toUpperCase()}`,
+      compacta: true,
+    },
+    {
+      clave: "integridad",
+      etiqueta: "Integridad",
+      valor:
+        estadoSistema?.integridad_ok === null || estadoSistema?.integridad_ok === undefined
+          ? "—"
+          : estadoSistema.integridad_ok
+            ? "OK"
+            : "Revisar",
+      tono:
+        estadoSistema?.integridad_ok === true
+          ? "ok"
+          : estadoSistema?.integridad_ok === false
+            ? "err"
+            : undefined,
+    },
+    {
+      clave: "registros",
+      etiqueta: "Registros",
+      valor:
+        estadoSistema?.total_productos !== null && estadoSistema?.total_productos !== undefined
+          ? formatearEnteroEs(estadoSistema.total_productos)
+          : "—",
+      detalle: "productos",
+    },
+  ];
+
   return (
-    <section className="card form-stack" aria-label="Avanzado y diagnóstico">
-      <h2>Avanzado / Diagnóstico</h2>
-      <p className="texto-suave">
-        Información técnica de soporte local, migración de respaldos anteriores y limpieza de
-        archivos.
-      </p>
-      <div className="metric-grid">
-        <div className="metric-cell">
-          <div className="metric-lbl">Versión</div>
-          <div className="metric-val">{estadoSistema?.version_app ?? VERSION_APP}</div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-lbl">Esquema / Journal</div>
-          <div className="metric-val">
-            v{estadoSistema?.version_esquema ?? 0} ·{" "}
-            {(estadoSistema?.modo_journal ?? "preview").toUpperCase()}
-          </div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-lbl">Integridad</div>
-          <div className="metric-val">
-            {estadoSistema?.integridad_ok === null || estadoSistema?.integridad_ok === undefined
-              ? "—"
-              : estadoSistema.integridad_ok
-                ? "OK"
-                : "Revisar"}
-          </div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-lbl">Registros</div>
-          <div className="metric-val">
-            {estadoSistema?.total_productos !== null && estadoSistema?.total_productos !== undefined
-              ? formatearEnteroEs(estadoSistema.total_productos)
-              : "—"}
-          </div>
-          <div className="metric-sub">productos</div>
-        </div>
-      </div>
+    <SeccionCard
+      titulo="Avanzado / Diagnóstico"
+      subtitulo="Información técnica de soporte local, migración de respaldos anteriores y limpieza de archivos."
+    >
+      <KpiStrip items={indicadores} etiqueta="Diagnóstico del sistema" />
 
       <p className="texto-suave mono-wrap">
         Carpeta de datos:{" "}
@@ -109,7 +117,7 @@ export function TabAvanzado({
           <span>Limpiar imágenes huérfanas</span>
         </button>
 
-        <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+        <label className="btn btn-sm cursor-pointer">
           <Upload size={14} aria-hidden="true" />
           <span>Importar respaldo mostrador.json</span>
           <input
@@ -143,6 +151,6 @@ export function TabAvanzado({
           />
         </label>
       </div>
-    </section>
+    </SeccionCard>
   );
 }

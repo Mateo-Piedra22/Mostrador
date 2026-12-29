@@ -88,70 +88,85 @@ export function DrawerProveedor({
       onCerrar={onCerrar}
     >
       <form className="form-stack" onSubmit={(e) => void manejarSubmit(e)}>
-        {error && (
-          <AvisoEnLinea tono="err">{error}</AvisoEnLinea>
-        )}
-        <div className="campo">
-          <label htmlFor="prov-nombre">Razón social / nombre</label>
-          <input
-            id="prov-nombre"
-            type="text"
-            value={nombre}
-            onChange={(e) => setNombre(e.target.value)}
-            required
-          />
+        {error && <AvisoEnLinea tono="err">{error}</AvisoEnLinea>}
+
+        <div className="drawer-seccion">
+          <h3 className="drawer-seccion-titulo">Identidad</h3>
+          <div className="form-grid-2">
+            <div className="campo">
+              <label htmlFor="prov-nombre">Razón social / nombre</label>
+              <input
+                id="prov-nombre"
+                type="text"
+                value={nombre}
+                onChange={(e) => setNombre(e.target.value)}
+                required
+              />
+            </div>
+            <div className="campo">
+              <label htmlFor="prov-cuit">CUIT (opcional)</label>
+              <input
+                id="prov-cuit"
+                type="text"
+                className="mono"
+                spellCheck={false}
+                value={cuit}
+                onChange={(e) => setCuit(formatearCuitEnVivo(e.target.value))}
+              />
+            </div>
+          </div>
         </div>
-        <div className="campo">
-          <label htmlFor="prov-cuit">CUIT (opcional)</label>
-          <input
-            id="prov-cuit"
-            type="text"
-            className="mono"
-            spellCheck={false}
-            value={cuit}
-            onChange={(e) => setCuit(formatearCuitEnVivo(e.target.value))}
-          />
+
+        <div className="drawer-seccion">
+          <h3 className="drawer-seccion-titulo">Contacto</h3>
+          <div className="form-grid-2">
+            <div className="campo">
+              <label htmlFor="prov-tel">Teléfono</label>
+              <input id="prov-tel" type="text" value={tel} onChange={(e) => setTel(e.target.value)} />
+            </div>
+            <div className="campo">
+              <label htmlFor="prov-email">Email</label>
+              <input
+                id="prov-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="campo">
+            <label htmlFor="prov-dir">Dirección</label>
+            <input id="prov-dir" type="text" value={dir} onChange={(e) => setDir(e.target.value)} />
+          </div>
         </div>
-        <div className="campo">
-          <label htmlFor="prov-tel">Teléfono</label>
-          <input id="prov-tel" type="text" value={tel} onChange={(e) => setTel(e.target.value)} />
+
+        <div className="drawer-seccion">
+          <h3 className="drawer-seccion-titulo">Estado y notas</h3>
+          <div className="campo">
+            <label htmlFor="prov-nota">Nota interna</label>
+            <textarea
+              id="prov-nota"
+              rows={2}
+              value={nota}
+              onChange={(e) => setNota(e.target.value)}
+            />
+          </div>
+          <label className="check-inline">
+            <input
+              type="checkbox"
+              checked={activo}
+              onChange={(e) => setActivo(e.target.checked)}
+            />
+            <span>Proveedor activo</span>
+          </label>
         </div>
-        <div className="campo">
-          <label htmlFor="prov-email">Email</label>
-          <input
-            id="prov-email"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
-        </div>
-        <div className="campo">
-          <label htmlFor="prov-dir">Dirección</label>
-          <input id="prov-dir" type="text" value={dir} onChange={(e) => setDir(e.target.value)} />
-        </div>
-        <div className="campo">
-          <label htmlFor="prov-nota">Nota interna</label>
-          <textarea
-            id="prov-nota"
-            rows={2}
-            value={nota}
-            onChange={(e) => setNota(e.target.value)}
-          />
-        </div>
-        <label className="check-inline">
-          <input
-            type="checkbox"
-            checked={activo}
-            onChange={(e) => setActivo(e.target.checked)}
-          />
-          <span>Proveedor activo</span>
-        </label>
-        <div className="acciones-fila">
-          <button type="submit" className="btn btn-primario" disabled={guardando}>
-            {guardando ? "Guardando…" : proveedorInicial ? "Guardar cambios" : "Crear proveedor"}
-          </button>
+
+        <div className="drawer-footer">
           <button type="button" className="btn" onClick={onCerrar}>
             Cancelar
+          </button>
+          <button type="submit" className="btn btn-primario" disabled={guardando}>
+            {guardando ? "Guardando…" : proveedorInicial ? "Guardar cambios" : "Crear proveedor"}
           </button>
         </div>
       </form>

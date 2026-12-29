@@ -2,10 +2,11 @@ import { useState, type FormEvent } from "react";
 import { Plus } from "lucide-react";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { Drawer } from "../ui/Drawer";
+import { SeccionCard } from "../ui/SeccionCard";
 import { TablaDatos } from "../ui/TablaDatos";
 import { parsearEnteroNoNegativo } from "../../lib/dinero";
-import { guardarUsuario, type RolDetalle, type UsuarioResumen } from "../../lib/seguridad";
 import { extraerMensajeError } from "../../lib/ipc";
+import { guardarUsuario, type RolDetalle, type UsuarioResumen } from "../../lib/seguridad";
 import { enEntornoTauri } from "../../lib/tauri";
 
 export function TabUsuarios({
@@ -48,7 +49,10 @@ export function TabUsuarios({
   async function manejarGuardar(ev: FormEvent) {
     ev.preventDefault();
     if (!enEntornoTauri()) {
-      onAviso({ tipo: "info", texto: "El alta y edición de usuarios requiere aplicación de escritorio." });
+      onAviso({
+        tipo: "info",
+        texto: "El alta y edición de usuarios requiere aplicación de escritorio.",
+      });
       return;
     }
     setGuardando(true);
@@ -71,15 +75,15 @@ export function TabUsuarios({
   }
 
   return (
-    <section className="card form-stack" aria-label="Gestión de usuarios">
-      <div className="card-head">
-        <h2>Usuarios ({usuarios.length})</h2>
+    <SeccionCard
+      titulo={`Usuarios (${usuarios.length})`}
+      acciones={
         <button type="button" className="btn btn-primario btn-sm" onClick={abrirNuevo}>
           <Plus size={14} aria-hidden="true" />
           <span>Nuevo usuario</span>
         </button>
-      </div>
-
+      }
+    >
       <TablaDatos
         ariaLabel="Lista de usuarios"
         filas={usuarios}
@@ -91,6 +95,7 @@ export function TabUsuarios({
           {
             clave: "pin",
             titulo: "PIN",
+            tipo: "estado",
             render: (u) => (
               <BadgeEstado tono={u.tiene_pin ? "ok" : "warn"}>
                 {u.tiene_pin ? "PIN activo" : "Sin PIN"}
@@ -100,6 +105,7 @@ export function TabUsuarios({
           {
             clave: "estado",
             titulo: "Estado",
+            tipo: "estado",
             render: (u) => (
               <BadgeEstado tono={u.activo ? "ok" : "neutro"}>
                 {u.activo ? "Activo" : "Inactivo"}
@@ -109,6 +115,7 @@ export function TabUsuarios({
           {
             clave: "accion",
             titulo: "Acción",
+            tipo: "acciones",
             render: (u) => (
               <button type="button" className="btn btn-sm" onClick={() => abrirEditar(u)}>
                 Editar
@@ -175,16 +182,16 @@ export function TabUsuarios({
             />
             <span>Usuario activo</span>
           </label>
-          <div className="acciones-fila">
-            <button type="submit" className="btn btn-primario" disabled={guardando}>
-              {uId ? "Actualizar usuario" : "Agregar usuario"}
-            </button>
+          <div className="drawer-footer">
             <button type="button" className="btn" onClick={() => setAbierto(false)}>
               Cancelar
+            </button>
+            <button type="submit" className="btn btn-primario" disabled={guardando}>
+              {uId ? "Actualizar usuario" : "Agregar usuario"}
             </button>
           </div>
         </form>
       </Drawer>
-    </section>
+    </SeccionCard>
   );
 }

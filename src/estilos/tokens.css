@@ -44,7 +44,7 @@
   --surface: #ffffff;
   --surface-sub: #f8fafc;
   --surface-hover: #eef2f6;
-  --line: #b6c2d2;
+  --line: #7e8ca0; /* ≥ 3,13:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
   --line-strong: #64748b; /* ≥ 4.5:1 para bordes de controles de formulario */
   --ink: #0f172a;
   --ink-muted: #475569;
@@ -107,8 +107,8 @@
   --paper-head-bg: #f1f5f9;
   --paper-ink: #0f172a;
   --paper-muted: #334155;
-  --paper-line: #cbd5e1;
-  --paper-line-strong: #94a3b8;
+  --paper-line: #7e8ca0; /* ≥ 3,12:1 sobre --paper-bg, --paper-sub y --paper-head-bg */
+  --paper-line-strong: #64748b; /* ≥ 4,55:1 sobre --paper-bg y --paper-sub */
   --paper-pure-bg: #ffffff;
   --paper-pure-ink: #000000;
 
@@ -130,7 +130,7 @@
   --surface: #111827;
   --surface-sub: #172033;
   --surface-hover: #1f293d;
-  --line: #384761;
+  --line: #5c6f8b; /* ≥ 3,18:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
   --line-strong: #7c8fa8; /* ≥ 5,0:1 sobre #111827 para bordes y scrollbar */
   --ink: #f8fafc;
   --ink-muted: #cbd5e1;
@@ -182,6 +182,11 @@
   --cat-8: #cbd5e1;
 
   --backdrop: rgba(2, 6, 23, 0.72);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 22px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.62);
+  --cat-default-bg: #1e3a5f;
+  --cat-default-ink: #bfdbfe; /* 8,10:1 sobre --cat-default-bg */
   --focus-ring: #60a5fa; /* ≥ 6.5:1 sobre #111827 */
 }
 
@@ -193,7 +198,7 @@
   --surface: #fffdf8;
   --surface-sub: #f5f0e6;
   --surface-hover: #ece5d8;
-  --line: #c9bfa9;
+  --line: #8c8271; /* ≥ 3,33:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
   --line-strong: #57534e;
   --ink: #1c1917;
   --ink-muted: #57534e;
@@ -204,6 +209,8 @@
   --accent-text: #164e63;
   --focus-ring: #155e75;
   --danger-focus-ring: #020617;
+  --cat-default-bg: #e6f2f5;
+  --cat-default-ink: #164e63; /* 7,98:1 sobre --cat-default-bg */
   --cat-1: #155e75;
   --cat-2: #0f6e49;
   --cat-3: #92400e;
@@ -220,7 +227,7 @@
   --surface: #1d1a17;
   --surface-sub: #26221e;
   --surface-hover: #302b26;
-  --line: #4a433b;
+  --line: #786e61; /* ≥ 3,16:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
   --line-strong: #9c9184;
   --ink: #faf7f2;
   --ink-muted: #d6cfc5;
@@ -234,6 +241,12 @@
   --accent-ink: #ffffff;
   --accent-soft: #10323c;
   --accent-text: #a5f3fc;
+  --backdrop: rgba(10, 8, 6, 0.74);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.38);
+  --shadow-md: 0 8px 22px rgba(0, 0, 0, 0.52);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.66);
+  --cat-default-bg: #163540;
+  --cat-default-ink: #a5f3fc; /* 10,40:1 sobre --cat-default-bg */
   --focus-ring: #67e8f9;
   --danger-focus-ring: #fca5a5;
   --cat-1: #67e8f9;
@@ -252,7 +265,7 @@
   --surface: #ffffff;
   --surface-sub: #e8effa;
   --surface-hover: #dbe5f4;
-  --line: #b8c6dc;
+  --line: #7787a1; /* ≥ 3,15:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
   --line-strong: #54657e;
   --ink: #0b1b33;
   --ink-muted: #44546d;
@@ -263,6 +276,8 @@
   --accent-text: #12326e;
   --focus-ring: #1244a5;
   --danger-focus-ring: #020617;
+  --cat-default-bg: #dbe8ff;
+  --cat-default-ink: #12326e; /* 9,96:1 sobre --cat-default-bg */
   --cat-1: #1244a5;
   --cat-2: #0f6e49;
   --cat-3: #92400e;
@@ -279,7 +294,7 @@
   --surface: #0f1b33;
   --surface-sub: #162544;
   --surface-hover: #1e3157;
-  --line: #344a72;
+  --line: #58729e; /* ≥ 3,12:1 sobre --bg, --surface y --surface-sub (WCAG 1.4.11) */
   --line-strong: #7b93be;
   --ink: #f2f6fc;
   --ink-muted: #c6d4ec;
@@ -293,6 +308,12 @@
   --accent-ink: #ffffff;
   --accent-soft: #142857;
   --accent-text: #bfdbfe;
+  --backdrop: rgba(3, 8, 20, 0.74);
+  --shadow-sm: 0 1px 3px rgba(2, 6, 23, 0.42);
+  --shadow-md: 0 8px 22px rgba(2, 6, 23, 0.56);
+  --shadow-lg: 0 18px 44px rgba(2, 6, 23, 0.7);
+  --cat-default-bg: #1a3366;
+  --cat-default-ink: #bfdbfe; /* 8,65:1 sobre --cat-default-bg */
   --focus-ring: #7dd3fc;
   --danger-focus-ring: #fca5a5;
   --cat-1: #93c5fd;

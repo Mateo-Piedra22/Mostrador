@@ -2,7 +2,7 @@
  * Panel unificado de facturación electrónica ARCA y cobros digitales (QR / Mercado Pago).
  */
 
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { FileCheck2, History, KeyRound, Landmark, QrCode, Wallet, X } from "lucide-react";
 import {
   TabCertificados,
@@ -16,7 +16,8 @@ import type { PestanaArca } from "./arca/utilidadesArca";
 import { BadgeEstado } from "./ui/BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "./ui/CodigoQr";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
-import { Tabs } from "./ui/Tabs";
+import { PageHeader } from "./ui/PageHeader";
+import { obtenerIdPanelTab, obtenerIdTab, TabPanel, Tabs } from "./ui/Tabs";
 import { useModalAccesible } from "./ui/useModalAccesible";
 import {
   cargarCredencialArca,
@@ -45,10 +46,14 @@ import { emitirDatosActualizados } from "../lib/navegacion";
 import { validarCbuCvu, validarCuitArgentino } from "../lib/validacion";
 
 export function PanelArcaCobros({
+  embebido = false,
   ocultarEncabezado = false,
 }: {
+  embebido?: boolean | undefined;
   ocultarEncabezado?: boolean | undefined;
 }) {
+  const sinEncabezado = embebido || ocultarEncabezado;
+  const tabsId = useId();
   const { moduloActivo, perfil } = usePerfil();
   const arcaActiva = moduloActivo("mod_arca_fiscal");
   const { puede } = useSesion();
@@ -376,31 +381,36 @@ export function PanelArcaCobros({
     Boolean((cobrosCfg.cbu_cvu ?? "").trim()) ||
     cobrosCfg.mp_token_configurado;
 
+  const badges =
+    !arcaActiva || !tieneCredenciales ? (
+      <>
+        {!arcaActiva && <BadgeEstado tono="info">Facturación electrónica desactivada</BadgeEstado>}
+        {!tieneCredenciales && (
+          <BadgeEstado tono="warn">Faltan credenciales propias del comercio</BadgeEstado>
+        )}
+      </>
+    ) : undefined;
+
   return (
     <div className="form-stack">
-      {!ocultarEncabezado && (
-        <div className="encabezado-pagina">
-          <h1>Facturación y Cobros Digitales</h1>
-          <p>
-            Facturación electrónica ARCA, certificados digitales, QR de Transferencias 3.0 y Mercado
-            Pago integrados localmente.
-          </p>
-        </div>
+      {!sinEncabezado && (
+        <PageHeader
+          titulo="Facturación y Cobros Digitales"
+          subtitulo="Facturación electrónica ARCA, certificados digitales, QR de Transferencias 3.0 y Mercado Pago integrados localmente."
+          badges={badges}
+        />
       )}
 
-      {(!arcaActiva || !tieneCredenciales) && (
-        <div className="acciones-fila" role="status" style={{ gap: 6 }}>
-          {!arcaActiva && (
-            <BadgeEstado tono="info">Facturación electrónica desactivada</BadgeEstado>
-          )}
-          {!tieneCredenciales && (
-            <BadgeEstado tono="warn">Faltan credenciales propias del comercio</BadgeEstado>
-          )}
+      {sinEncabezado && badges && (
+        <div className="acciones-fila resumen-sep-gap" role="status">
+          {badges}
         </div>
       )}
 
       <Tabs<PestanaArca>
         ariaLabel="Secciones de facturación y cobros"
+        baseId={tabsId}
+        conPanel
         activa={pestana}
         onChange={setPestana}
         tabs={[
@@ -435,73 +445,97 @@ export function PanelArcaCobros({
             icono: <History size={14} aria-hidden="true" />,
           },
         ]}
+      />
+
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "cola")}
+        labelledBy={obtenerIdTab(tabsId, "cola")}
+        oculto={pestana !== "cola"}
       >
-        {pestana === "cola" && (
-          <TabColaPendientes
-            cola={cola}
-            puedeConfig={puedeConfig}
-            procesando={procesando}
-            onProcesarCola={() => void manejarProcesarCola()}
-            onReintentar={(id) => void manejarReintentar(id)}
-            onVerQr={setQrModal}
-          />
-        )}
+        <TabColaPendientes
+          cola={cola}
+          puedeConfig={puedeConfig}
+          procesando={procesando}
+          onProcesarCola={() => void manejarProcesarCola()}
+          onReintentar={(id) => void manejarReintentar(id)}
+          onVerQr={setQrModal}
+        />
+      </TabPanel>
 
-        {pestana === "config" && (
-          <TabConfigFiscal
-            arca={arca}
-            puedeConfig={puedeConfig}
-            procesando={procesando}
-            onChangeArca={setArca}
-            onGuardar={(e) => void manejarGuardarArca(e)}
-          />
-        )}
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "config")}
+        labelledBy={obtenerIdTab(tabsId, "config")}
+        oculto={pestana !== "config"}
+      >
+        <TabConfigFiscal
+          arca={arca}
+          puedeConfig={puedeConfig}
+          procesando={procesando}
+          onChangeArca={setArca}
+          onGuardar={(e) => void manejarGuardarArca(e)}
+        />
+      </TabPanel>
 
-        {pestana === "certificados" && (
-          <TabCertificados
-            arca={arca}
-            puedeConfig={puedeConfig}
-            onSubirPem={(tipo, e) => void manejarSubirPem(tipo, e)}
-          />
-        )}
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "certificados")}
+        labelledBy={obtenerIdTab(tabsId, "certificados")}
+        oculto={pestana !== "certificados"}
+      >
+        <TabCertificados
+          arca={arca}
+          puedeConfig={puedeConfig}
+          onSubirPem={(tipo, e) => void manejarSubirPem(tipo, e)}
+        />
+      </TabPanel>
 
-        {pestana === "transferencias" && (
-          <TabTransferenciasQr
-            cobrosCfg={cobrosCfg}
-            puedeConfig={puedeConfig}
-            procesando={procesando}
-            errorTransferencia={errorTransferencia}
-            montoPrueba={montoPrueba}
-            qrPreview={qrPreview}
-            onChangeCobros={setCobrosCfg}
-            onGuardar={(e) => void manejarGuardarCobros(e)}
-            onChangeMontoPrueba={setMontoPrueba}
-            onGenerarQr={() => void manejarGenerarQr()}
-          />
-        )}
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "transferencias")}
+        labelledBy={obtenerIdTab(tabsId, "transferencias")}
+        oculto={pestana !== "transferencias"}
+      >
+        <TabTransferenciasQr
+          cobrosCfg={cobrosCfg}
+          puedeConfig={puedeConfig}
+          procesando={procesando}
+          errorTransferencia={errorTransferencia}
+          montoPrueba={montoPrueba}
+          qrPreview={qrPreview}
+          onChangeCobros={setCobrosCfg}
+          onGuardar={(e) => void manejarGuardarCobros(e)}
+          onChangeMontoPrueba={setMontoPrueba}
+          onGenerarQr={() => void manejarGenerarQr()}
+        />
+      </TabPanel>
 
-        {pestana === "mercadopago" && (
-          <TabMercadoPago
-            cobrosCfg={cobrosCfg}
-            mpTokenInput={mpTokenInput}
-            puedeConfig={puedeConfig}
-            procesando={procesando}
-            onChangeCobros={setCobrosCfg}
-            onChangeToken={setMpTokenInput}
-            onGuardarToken={(e) => void manejarGuardarTokenMp(e)}
-            onPedirBorrarToken={() => setConfirmarBorrarToken(true)}
-            onGuardarAjustes={(e) => void manejarGuardarCobros(e)}
-          />
-        )}
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "mercadopago")}
+        labelledBy={obtenerIdTab(tabsId, "mercadopago")}
+        oculto={pestana !== "mercadopago"}
+      >
+        <TabMercadoPago
+          cobrosCfg={cobrosCfg}
+          mpTokenInput={mpTokenInput}
+          puedeConfig={puedeConfig}
+          procesando={procesando}
+          onChangeCobros={setCobrosCfg}
+          onChangeToken={setMpTokenInput}
+          onGuardarToken={(e) => void manejarGuardarTokenMp(e)}
+          onPedirBorrarToken={() => setConfirmarBorrarToken(true)}
+          onGuardarAjustes={(e) => void manejarGuardarCobros(e)}
+        />
+      </TabPanel>
 
-        {pestana === "cobros" && (
-          <TabCobrosHistorial
-            historialCobros={historialCobros}
-            onRecargar={cargar}
-            onVerQr={setQrModal}
-          />
-        )}
-      </Tabs>
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "cobros")}
+        labelledBy={obtenerIdTab(tabsId, "cobros")}
+        oculto={pestana !== "cobros"}
+      >
+        <TabCobrosHistorial
+          historialCobros={historialCobros}
+          onRecargar={cargar}
+          onVerQr={setQrModal}
+        />
+      </TabPanel>
 
       <dialog
         ref={qrDlgRef}
@@ -528,7 +562,7 @@ export function PanelArcaCobros({
                 <X size={16} aria-hidden="true" />
               </button>
             </div>
-            <div className="modal-body" style={{ display: "flex", justifyContent: "center" }}>
+            <div className="modal-body qr-preview-centrado">
               <CodigoQr
                 geometria={qrModal.geo}
                 payload={qrModal.payload}
@@ -546,6 +580,7 @@ export function PanelArcaCobros({
         titulo="Eliminar token de Mercado Pago"
         descripcion="Se eliminará el token guardado en este equipo. Hasta cargar uno nuevo no podrás generar órdenes dinámicas ni cobros Point."
         etiquetaConfirmar="Eliminar token"
+        peligroso
         procesando={procesando}
         onConfirmar={() => void confirmarEliminarTokenMp()}
         onCancelar={() => setConfirmarBorrarToken(false)}

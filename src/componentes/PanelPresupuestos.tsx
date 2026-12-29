@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { Eye, Plus, Printer } from "lucide-react";
+import { Eye, Plus, Printer, Trash2 } from "lucide-react";
 import type { DatosComprobante } from "./comprobantes/ComprobanteImprimible";
 import { ModalComprobante } from "./comprobantes/ModalComprobante";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
+import { BadgeEstado } from "./ui/BadgeEstado";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { Drawer } from "./ui/Drawer";
-import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { formatearBpsEs, formatearCentavosEs, formatearMilesimasEs } from "../lib/dinero";
@@ -40,6 +43,7 @@ interface Props {
 /** Listado de presupuestos con vencimiento real, detalle en drawer, impresión X y carga al POS. */
 export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
   const { perfil } = usePerfil();
+  const [cargando, setCargando] = useState(true);
   const [lista, setLista] = useState<PresupuestoResumen[]>([]);
   const [filtro, setFiltro] = useState<"todos" | "abiertos" | "vencidos" | "convertidos">("todos");
   const [busqueda, setBusqueda] = useState("");
@@ -99,6 +103,8 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cargar la lista de presupuestos."),
       });
+    } finally {
+      setCargando(false);
     }
   }, [filtro]);
 
@@ -111,15 +117,6 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
       p.vendedor_nombre.toLowerCase().includes(q)
     );
   });
-
-  const filtrosActivos: FiltroActivoResumen[] = [];
-  if (filtro !== "todos") {
-    filtrosActivos.push({
-      clave: "estado",
-      etiqueta: filtro.charAt(0).toUpperCase() + filtro.slice(1),
-      onQuitar: () => setFiltro("todos"),
-    });
-  }
 
   useEffect(() => {
     void cargar();
@@ -220,24 +217,24 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
 
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina acciones-fila" style={{ justifyContent: "space-between" }}>
-        <div>
-          <h1>Presupuestos</h1>
-          <p>Vencimiento real por fecha local, impresión X no fiscal y carga al POS.</p>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
-          <button
-            type="button"
-            className="btn btn-primario btn-sm"
-            title="Abre Vender para armar los ítems y guardarlos como presupuesto"
-            onClick={() => (onNuevo ? onNuevo() : onCargadoEnPos())}
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>Nuevo presupuesto</span>
-          </button>
-          <small className="texto-suave">Se arma desde el carrito de Vender</small>
-        </div>
-      </div>
+      <PageHeader
+        titulo="Presupuestos"
+        subtitulo="Vencimiento real por fecha local, impresión X no fiscal y carga al POS."
+        acciones={
+          <div className="page-header-accion-stack">
+            <button
+              type="button"
+              className="btn btn-primario btn-sm"
+              title="Abre Vender para armar los ítems y guardarlos como presupuesto"
+              onClick={() => (onNuevo ? onNuevo() : onCargadoEnPos())}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Nuevo presupuesto</span>
+            </button>
+            <small className="texto-suave">Se arma desde el carrito de Vender</small>
+          </div>
+        }
+      />
 
       {aviso && (
         <AvisoEnLinea tono={aviso.tipo} descartable onDescartar={() => setAviso(null)}>
@@ -245,150 +242,154 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
         </AvisoEnLinea>
       )}
 
-      <section className="card form-stack">
-        <FiltrosColapsables
-          ariaLabel="Filtros de presupuestos"
-          claveStorage="mostrador_presup_filtros"
-          filtrosActivos={filtrosActivos}
-          onLimpiarTodo={() => {
-            setFiltro("todos");
-            setBusqueda("");
-          }}
-          buscador={
-            <input
-              type="search"
-              aria-label="Buscar presupuesto"
-              placeholder="Buscar por # presupuesto, cliente o vendedor…"
-              value={busqueda}
-              onChange={(e) => setBusqueda(e.target.value)}
-              style={{ flex: 1, minWidth: 0 }}
-            />
-          }
-        >
-          <div className="campo">
-            <span>Estado</span>
-            <SegmentedControl
-              ariaLabel="Estado de presupuestos"
-              valor={filtro}
-              onChange={(v) => setFiltro(v)}
-              opciones={[
-                { valor: "todos", etiqueta: "Todos" },
-                { valor: "abiertos", etiqueta: "Abiertos" },
-                { valor: "vencidos", etiqueta: "Vencidos" },
-                { valor: "convertidos", etiqueta: "Convertidos" },
-              ]}
-            />
-          </div>
-        </FiltrosColapsables>
+      <SeccionCard
+        titulo={`Listado de presupuestos (${listaFiltrada.length})`}
+        subtitulo="Filtrá por estado o buscá por número, cliente o vendedor."
+      >
+        <div className="toolbar-inline" role="search" aria-label="Filtros de presupuestos">
+          <SegmentedControl
+            ariaLabel="Estado de presupuestos"
+            valor={filtro}
+            onChange={(v) => setFiltro(v)}
+            opciones={[
+              { valor: "todos", etiqueta: "Todos" },
+              { valor: "abiertos", etiqueta: "Abiertos" },
+              { valor: "vencidos", etiqueta: "Vencidos" },
+              { valor: "convertidos", etiqueta: "Convertidos" },
+            ]}
+          />
+          <input
+            type="search"
+            className="campo-grow"
+            aria-label="Buscar presupuesto"
+            placeholder="Buscar por # presupuesto, cliente o vendedor…"
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+          />
+        </div>
 
-        <TablaDatos
-          ariaLabel="Listado de presupuestos"
-          filas={listaFiltrada}
-          obtenerClave={(p) => p.id}
-          vacio="No hay presupuestos para este filtro."
-          columnas={[
-            { clave: "id", titulo: "#", render: (p) => <span className="mono nowrap">#{p.id}</span> },
-            { clave: "fecha", titulo: "Fecha", render: (p) => <span className="mono nowrap">{p.fecha}</span> },
-            { clave: "cliente", titulo: "Cliente", render: (p) => <span dir="auto">{p.cliente_nombre}</span> },
-            {
-              clave: "venc",
-              titulo: "Vencimiento",
-              render: (p) => (
-                <span
-                  className="nowrap"
-                  style={
-                    p.dias_restantes !== null && p.dias_restantes < 0
-                      ? { color: "var(--err-text)", fontWeight: 600 }
-                      : p.dias_restantes === 0
-                        ? { color: "var(--warn-text)", fontWeight: 600 }
-                        : undefined
-                  }
-                >
-                  {p.dias_restantes === null
-                    ? "—"
-                    : p.dias_restantes > 0
-                      ? `En ${p.dias_restantes} días`
-                      : p.dias_restantes === 0
-                        ? "Vence hoy"
-                        : `Vencido hace ${Math.abs(p.dias_restantes)} días`}
-                </span>
-              ),
-            },
-            {
-              clave: "total",
-              titulo: "Total",
-              alineacion: "right",
-              render: (p) => <span className="mono nowrap">{formatearCentavosEs(p.total_centavos)}</span>,
-            },
-            {
-              clave: "estado",
-              titulo: "Estado",
-              render: (p) => (
-                <span
-                  className={`chip ${p.vencido ? "warn" : p.estado === "convertido" ? "ok" : "info"}`}
-                >
-                  {p.vencido
-                    ? "Vencido"
-                    : p.estado.charAt(0).toUpperCase() + p.estado.slice(1)}
-                </span>
-              ),
-            },
-            {
-              clave: "acciones",
-              titulo: "Acciones",
-              render: (p) => (
-                <div className="acciones-fila">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    aria-label={`Ver presupuesto #${p.id}`}
-                    disabled={cargandoVerId === p.id}
-                    onClick={() => void manejarVerPresupuesto(p)}
+        {cargando ? (
+          <Skeleton filas={6} />
+        ) : (
+          <TablaDatos
+            ariaLabel="Listado de presupuestos"
+            filas={listaFiltrada}
+            obtenerClave={(p) => p.id}
+            vacio="No hay presupuestos para este filtro."
+            columnas={[
+              { clave: "id", titulo: "#", tipo: "codigo", nowrap: true, render: (p) => `#${p.id}` },
+              { clave: "fecha", titulo: "Fecha", tipo: "codigo", nowrap: true, render: (p) => p.fecha },
+              {
+                clave: "cliente",
+                titulo: "Cliente",
+                minAncho: "150px",
+                render: (p) => <span dir="auto">{p.cliente_nombre}</span>,
+              },
+              {
+                clave: "venc",
+                titulo: "Vencimiento",
+                nowrap: true,
+                ocultarEnMovil: true,
+                render: (p) => (
+                  <span
+                    className={
+                      p.dias_restantes !== null && p.dias_restantes < 0
+                        ? "texto-peligro"
+                        : p.dias_restantes === 0
+                          ? "texto-aviso"
+                          : undefined
+                    }
                   >
-                    <Eye size={14} aria-hidden="true" />
-                    <span>{cargandoVerId === p.id ? "Cargando…" : "Ver"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    aria-label={`Imprimir presupuesto #${p.id}`}
-                    disabled={cargandoCompId === p.id}
-                    onClick={() => void manejarImprimirPresupuesto(p)}
+                    {p.dias_restantes === null
+                      ? "—"
+                      : p.dias_restantes > 0
+                        ? `En ${p.dias_restantes} días`
+                        : p.dias_restantes === 0
+                          ? "Vence hoy"
+                          : `Vencido hace ${Math.abs(p.dias_restantes)} días`}
+                  </span>
+                ),
+              },
+              {
+                clave: "total",
+                titulo: "Total",
+                tipo: "numero",
+                render: (p) => formatearCentavosEs(p.total_centavos),
+              },
+              {
+                clave: "estado",
+                titulo: "Estado",
+                tipo: "estado",
+                render: (p) => (
+                  <BadgeEstado
+                    tono={p.vencido ? "warn" : p.estado === "convertido" ? "ok" : "info"}
                   >
-                    <Printer size={14} aria-hidden="true" />
-                    <span>{cargandoCompId === p.id ? "Cargando…" : "Imprimir"}</span>
-                  </button>
-                  {p.estado === "abierto" ? (
+                    {p.vencido
+                      ? "Vencido"
+                      : p.estado.charAt(0).toUpperCase() + p.estado.slice(1)}
+                  </BadgeEstado>
+                ),
+              },
+              {
+                clave: "acciones",
+                titulo: "Acciones",
+                tipo: "acciones",
+                render: (p) => (
+                  <div className="acciones-fila">
+                    {p.estado === "abierto" ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primario"
+                        onClick={() => manejarClickConvertir(p)}
+                      >
+                        Cargar en POS
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void manejarReabrir(p.id)}
+                      >
+                        Reabrir
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="btn btn-sm btn-primario"
-                      onClick={() => manejarClickConvertir(p)}
+                      className="btn btn-sm btn-icon"
+                      aria-label={`Ver presupuesto #${p.id}`}
+                      title={`Ver presupuesto #${p.id}`}
+                      disabled={cargandoVerId === p.id}
+                      onClick={() => void manejarVerPresupuesto(p)}
                     >
-                      Cargar en POS
+                      <Eye size={14} aria-hidden="true" />
                     </button>
-                  ) : (
                     <button
                       type="button"
-                      className="btn btn-sm"
-                      onClick={() => void manejarReabrir(p.id)}
+                      className="btn btn-sm btn-icon"
+                      aria-label={`Imprimir presupuesto #${p.id}`}
+                      title={`Imprimir presupuesto #${p.id}`}
+                      disabled={cargandoCompId === p.id}
+                      onClick={() => void manejarImprimirPresupuesto(p)}
                     >
-                      Reabrir
+                      <Printer size={14} aria-hidden="true" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={p.estado === "convertido"}
-                    onClick={() => setABorrar(p)}
-                  >
-                    Borrar
-                  </button>
-                </div>
-              ),
-            },
-          ]}
-        />
-      </section>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-icon"
+                      aria-label={`Borrar presupuesto #${p.id}`}
+                      title={`Borrar presupuesto #${p.id}`}
+                      disabled={p.estado === "convertido"}
+                      onClick={() => setABorrar(p)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        )}
+      </SeccionCard>
 
       <Drawer
         abierto={detalleVer !== null}
@@ -399,37 +400,25 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
       >
         {detalleVer && (
           <div className="form-stack">
-            <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
+            <div className="drawer-acciones-split">
               <span className="texto-suave">
                 {detalleVer.cliente_documento ? `Doc.: ${detalleVer.cliente_documento} · ` : ""}
                 {detalleVer.cliente_condicion_iva ? detalleVer.cliente_condicion_iva.replaceAll("_", " ") : "Consumidor final"}
               </span>
-              <div className="acciones-fila">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setComprobante(presupuestoDetalleAComprobante(detalleVer, perfil));
-                    setDetalleVer(null);
-                  }}
-                >
-                  <Printer size={14} aria-hidden="true" />
-                  <span>Imprimir</span>
-                </button>
-                {detalleVer.resumen.estado === "abierto" && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primario"
-                    onClick={() => {
-                      const res = detalleVer.resumen;
-                      setDetalleVer(null);
-                      manejarClickConvertir(res);
-                    }}
-                  >
-                    Cargar en POS
-                  </button>
-                )}
-              </div>
+              <BadgeEstado
+                tono={
+                  detalleVer.resumen.vencido
+                    ? "warn"
+                    : detalleVer.resumen.estado === "convertido"
+                      ? "ok"
+                      : "info"
+                }
+              >
+                {detalleVer.resumen.vencido
+                  ? "Vencido"
+                  : detalleVer.resumen.estado.charAt(0).toUpperCase() +
+                    detalleVer.resumen.estado.slice(1)}
+              </BadgeEstado>
             </div>
             <TablaDatos
               ariaLabel="Productos del presupuesto"
@@ -437,63 +426,88 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
               obtenerClave={(it, idx) => `${it.sku}-${idx}`}
               vacio="Sin productos en este presupuesto."
               columnas={[
-                { clave: "sku", titulo: "SKU", render: (it) => <span className="mono nowrap">{it.sku}</span> },
+                { clave: "sku", titulo: "SKU", tipo: "codigo", nowrap: true, render: (it) => it.sku },
                 { clave: "nombre", titulo: "Producto", render: (it) => <span dir="auto">{it.nombre}</span> },
                 {
                   clave: "cant",
                   titulo: "Cant.",
-                  alineacion: "right",
-                  render: (it) => (
-                    <span className="mono nowrap">
-                      {formatearMilesimasEs(it.cantidad_milli)} {it.unidad}
-                    </span>
-                  ),
+                  tipo: "numero",
+                  render: (it) => `${formatearMilesimasEs(it.cantidad_milli)} ${it.unidad}`,
                 },
                 {
                   clave: "precio",
                   titulo: "Precio unit.",
-                  alineacion: "right",
-                  render: (it) => <span className="mono nowrap">{formatearCentavosEs(it.precio_unit_centavos)}</span>,
+                  tipo: "numero",
+                  render: (it) => formatearCentavosEs(it.precio_unit_centavos),
                 },
                 {
                   clave: "iva",
                   titulo: "IVA",
-                  alineacion: "right",
-                  render: (it) => <span className="mono nowrap">{formatearBpsEs(it.alicuota_iva_bps)}</span>,
+                  tipo: "numero",
+                  render: (it) => formatearBpsEs(it.alicuota_iva_bps),
                 },
                 {
                   clave: "subtotal",
                   titulo: "Subtotal",
-                  alineacion: "right",
-                  render: (it) => <span className="mono nowrap">{formatearCentavosEs(it.total_linea_centavos)}</span>,
+                  tipo: "numero",
+                  render: (it) => formatearCentavosEs(it.total_linea_centavos),
                 },
               ]}
             />
-            <div className="metric-grid">
-              <div className="metric-cell">
-                <div className="metric-lbl">Subtotal</div>
-                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
-                  {formatearCentavosEs(detalleVer.subtotal_centavos)}
-                </div>
+            <div className="resumen-totales-derecha" aria-label="Totales del presupuesto">
+              <div className="resumen-totales-fila">
+                <span className="texto-suave">Subtotal</span>
+                <span className="mono">{formatearCentavosEs(detalleVer.subtotal_centavos)}</span>
               </div>
-              <div className="metric-cell">
-                <div className="metric-lbl">Descuento</div>
-                <div className="metric-val" style={{ fontSize: "1.05rem" }}>
+              <div className="resumen-totales-fila">
+                <span className="texto-suave">Descuento</span>
+                <span className="mono">
                   {detalleVer.descuento_centavos > 0
                     ? `-${formatearCentavosEs(detalleVer.descuento_centavos)}`
                     : "Sin desc."}
-                </div>
+                </span>
               </div>
-              <div className="metric-cell">
-                <div className="metric-lbl">Total</div>
-                <div className="metric-val" style={{ fontSize: "1.1rem" }}>
-                  {formatearCentavosEs(detalleVer.resumen.total_centavos)}
-                </div>
+              <div className="resumen-totales-fila resumen-totales-total">
+                <span>Total</span>
+                <span className="mono">{formatearCentavosEs(detalleVer.resumen.total_centavos)}</span>
               </div>
             </div>
             {detalleVer.resumen.nota && (
               <p className="texto-suave">Nota: {detalleVer.resumen.nota}</p>
             )}
+            <div className="drawer-footer">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDetalleVer(null)}
+              >
+                Cerrar
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setComprobante(presupuestoDetalleAComprobante(detalleVer, perfil));
+                  setDetalleVer(null);
+                }}
+              >
+                <Printer size={14} aria-hidden="true" />
+                <span>Imprimir</span>
+              </button>
+              {detalleVer.resumen.estado === "abierto" && (
+                <button
+                  type="button"
+                  className="btn btn-primario"
+                  onClick={() => {
+                    const res = detalleVer.resumen;
+                    setDetalleVer(null);
+                    manejarClickConvertir(res);
+                  }}
+                >
+                  Cargar en POS
+                </button>
+              )}
+            </div>
           </div>
         )}
       </Drawer>
@@ -524,6 +538,7 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
 
       <DialogoConfirmacion
         abierto={aBorrar !== null}
+        peligroso
         titulo={aBorrar ? `Borrar presupuesto #${aBorrar.id}` : "Borrar presupuesto"}
         descripcion={
           aBorrar

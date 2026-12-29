@@ -3,11 +3,13 @@
  */
 
 import type { FormEvent } from "react";
-import { Trash2 } from "lucide-react";
+import { QrCode, Trash2 } from "lucide-react";
 import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import { CodigoQr, type GeometriaQr } from "../ui/CodigoQr";
+import { EmptyState } from "../ui/EmptyState";
 import { MoneyInput } from "../ui/MoneyInput";
+import { SeccionCard } from "../ui/SeccionCard";
 import { Switch } from "../ui/Switch";
 import type { ConfigCobroDigital } from "../../lib/arca";
 import { formatearCuitEnVivo, validarCbuCvu } from "../../lib/validacion";
@@ -38,12 +40,9 @@ export function TabTransferenciasQr({
   const cbuValido = cobrosCfg.cbu_cvu ? validarCbuCvu(cobrosCfg.cbu_cvu) : null;
 
   return (
-    <div className="modulos-grid">
-      <section className="card form-stack">
-        <h2>QR de Transferencias 3.0</h2>
-        {errorTransferencia && (
-          <AvisoEnLinea tono="err">{errorTransferencia}</AvisoEnLinea>
-        )}
+    <div className="grid-12">
+      <SeccionCard titulo="QR de Transferencias 3.0" className="col-span-7">
+        {errorTransferencia && <AvisoEnLinea tono="err">{errorTransferencia}</AvisoEnLinea>}
         <form className="form-stack" onSubmit={onGuardar}>
           <Switch
             activo={cobrosCfg.qr_habilitado}
@@ -51,7 +50,7 @@ export function TabTransferenciasQr({
             deshabilitado={!puedeConfig}
             onChange={(v) => onChangeCobros({ ...cobrosCfg, qr_habilitado: v })}
           />
-          <div className="form-grid">
+          <div className="form-grid-2">
             <div className="campo">
               <label htmlFor="t3-cuit">CUIT del comercio</label>
               <input
@@ -133,23 +132,24 @@ export function TabTransferenciasQr({
             </button>
           </div>
         </form>
-      </section>
+      </SeccionCard>
 
-      <section className="card form-stack">
-        <h2>Probar código QR de cobro</h2>
-        <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-          <MoneyInput
-            id="qr-monto-prueba"
-            etiqueta="Monto de prueba"
-            valor={montoPrueba}
-            onChange={onChangeMontoPrueba}
-          />
+      <SeccionCard titulo="Probar código QR de cobro" className="col-span-5 sticky-aside">
+        <div className="toolbar-inline items-end">
+          <div className="campo-grow">
+            <MoneyInput
+              id="qr-monto-prueba"
+              etiqueta="Monto de prueba"
+              valor={montoPrueba}
+              onChange={onChangeMontoPrueba}
+            />
+          </div>
           <button type="button" className="btn btn-primario" onClick={onGenerarQr}>
             Generar QR
           </button>
         </div>
-        {qrPreview && (
-          <div style={{ display: "flex", justifyContent: "center", paddingTop: 8 }}>
+        {qrPreview ? (
+          <div className="qr-preview-centrado">
             <CodigoQr
               geometria={qrPreview.geo}
               payload={qrPreview.payload}
@@ -159,8 +159,14 @@ export function TabTransferenciasQr({
               nombreArchivo="qr-transferencia.svg"
             />
           </div>
+        ) : (
+          <EmptyState
+            icono={<QrCode size={28} aria-hidden="true" />}
+            titulo="Sin vista previa de QR"
+            descripcion="Ingresá un monto de prueba y tocá «Generar QR» para probar el cobro por transferencia."
+          />
         )}
-      </section>
+      </SeccionCard>
     </div>
   );
 }
@@ -187,17 +193,17 @@ export function TabMercadoPago({
   onGuardarAjustes: (ev: FormEvent) => void;
 }) {
   return (
-    <section className="card form-stack">
-      <div className="card-head">
-        <h2>Mercado Pago (QR dinámico y Point)</h2>
+    <SeccionCard
+      titulo="Mercado Pago (QR dinámico y Point)"
+      acciones={
         <BadgeEstado tono={cobrosCfg.mp_token_configurado ? "ok" : "warn"}>
           {cobrosCfg.mp_token_configurado ? "Token guardado" : "Sin token"}
         </BadgeEstado>
-      </div>
-
+      }
+    >
       <form className="form-stack" onSubmit={onGuardarToken}>
-        <div className="acciones-fila" style={{ alignItems: "flex-end" }}>
-          <div className="campo" style={{ flex: "1 1 100%", minWidth: 0 }}>
+        <div className="toolbar-inline items-end">
+          <div className="campo campo-grow">
             <label htmlFor="mp-token">Token de acceso</label>
             <input
               id="mp-token"
@@ -208,9 +214,6 @@ export function TabMercadoPago({
               disabled={!puedeConfig}
               onChange={(e) => onChangeToken(e.target.value)}
             />
-            <small className="texto-suave">
-              Guardado de forma segura en este equipo. Nunca se vuelve a mostrar.
-            </small>
           </div>
           <button
             type="submit"
@@ -222,7 +225,7 @@ export function TabMercadoPago({
           {cobrosCfg.mp_token_configurado && puedeConfig && (
             <button
               type="button"
-              className="btn btn-peligro btn-sm"
+              className="btn btn-peligro"
               onClick={onPedirBorrarToken}
             >
               <Trash2 size={14} aria-hidden="true" />
@@ -230,6 +233,9 @@ export function TabMercadoPago({
             </button>
           )}
         </div>
+        <small className="texto-suave">
+          Guardado de forma segura en este equipo. Nunca se vuelve a mostrar.
+        </small>
       </form>
 
       <form className="form-stack" onSubmit={onGuardarAjustes}>
@@ -248,7 +254,7 @@ export function TabMercadoPago({
           />
         </div>
 
-        <div className="form-grid">
+        <div className="form-grid-3">
           <div className="campo">
             <label htmlFor="mp-user">ID de usuario</label>
             <input
@@ -298,6 +304,6 @@ export function TabMercadoPago({
           </button>
         </div>
       </form>
-    </section>
+    </SeccionCard>
   );
 }

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Edit3, Plus, ShoppingBag, Truck } from "lucide-react";
+import { Banknote, Edit3, Plus, ShoppingBag, Truck } from "lucide-react";
 import { DrawerProveedor } from "./compras/DrawerProveedor";
 import { FormNuevaCompra } from "./compras/FormNuevaCompra";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
+import { BadgeEstado, type TonoEstado } from "./ui/BadgeEstado";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
 import { TablaDatos } from "./ui/TablaDatos";
-import { Tabs } from "./ui/Tabs";
+import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "./ui/Tabs";
 import { usePerfil } from "../lib/ContextoPerfil";
 import {
   listarCompras,
@@ -26,6 +29,14 @@ import { emitirDatosActualizados } from "../lib/navegacion";
 import { normalizarTextoBusqueda } from "../lib/soporte";
 
 type TabCompras = "compras" | "proveedores";
+
+function tonoMovimientoProveedor(tipo: string): TonoEstado {
+  const norm = tipo.toLowerCase();
+  if (norm.includes("pago")) return "ok";
+  if (norm.includes("compra")) return "warn";
+  if (norm.includes("anul")) return "err";
+  return "info";
+}
 
 export function PanelCompras() {
   const { moduloActivo } = usePerfil();
@@ -182,28 +193,48 @@ export function PanelCompras() {
     }
   }
 
+  function enfocarNuevaCompra() {
+    const campo = document.getElementById("comp-prod-combo") ?? document.getElementById("comp-prov");
+    if (campo) {
+      if (typeof campo.scrollIntoView === "function") {
+        campo.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      campo.focus();
+    }
+  }
+
+  const baseIdTabs = "compras-seccion";
+
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina acciones-fila" style={{ justifyContent: "space-between" }}>
-        <div>
-          <h1>Compras y Proveedores</h1>
-          <p>
-            Ingreso multi-ítem con buscador de catálogo completo, lotes/vencimientos y cuenta
-            corriente.
-          </p>
-        </div>
-        <button
-          type="button"
-          className="btn btn-primario btn-sm"
-          onClick={() => {
-            setProvAEditar(null);
-            setDrawerProvAbierto(true);
-          }}
-        >
-          <Plus size={15} aria-hidden="true" />
-          <span>Nuevo proveedor</span>
-        </button>
-      </div>
+      <PageHeader
+        titulo="Compras y Proveedores"
+        subtitulo="Ingreso multi-ítem con buscador de catálogo completo, lotes/vencimientos y cuenta corriente."
+        acciones={
+          tab === "compras" ? (
+            <button
+              type="button"
+              className="btn btn-primario btn-sm"
+              onClick={enfocarNuevaCompra}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Nueva compra</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primario btn-sm"
+              onClick={() => {
+                setProvAEditar(null);
+                setDrawerProvAbierto(true);
+              }}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Nuevo proveedor</span>
+            </button>
+          )
+        }
+      />
 
       {!provDetalle && mensaje && (
         <AvisoEnLinea tono={mensaje.tipo} descartable onDescartar={() => setMensaje(null)}>
@@ -212,6 +243,8 @@ export function PanelCompras() {
       )}
 
       <Tabs<TabCompras>
+        baseId={baseIdTabs}
+        conPanel
         ariaLabel="Secciones de compras y proveedores"
         activa={tab}
         onChange={setTab}
@@ -227,165 +260,179 @@ export function PanelCompras() {
             icono: <Truck size={14} aria-hidden="true" />,
           },
         ]}
+      />
+
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "compras")}
+        labelledBy={obtenerIdTab(baseIdTabs, "compras")}
+        oculto={tab !== "compras"}
       >
-        {tab === "compras" && (
-          <div className="form-stack">
-            <FormNuevaCompra
-              proveedores={proveedores}
-              lotesActivos={lotesActivos}
-              onCompraRegistrada={cargar}
-              onAviso={setMensaje}
-            />
+        <div className="form-stack">
+          <FormNuevaCompra
+            proveedores={proveedores}
+            lotesActivos={lotesActivos}
+            onCompraRegistrada={cargar}
+            onAviso={setMensaje}
+          />
 
-            <section className="card form-stack">
-              <h2>Compras recientes</h2>
-              <FiltrosColapsables
-                ariaLabel="Filtros de compras"
-                claveStorage="mostrador_compras_filtros"
-                filtrosActivos={filtrosActivosCompra}
-                onLimpiarTodo={() => setFiltroOrigenCompra("")}
-                buscador={
-                  <input
-                    type="search"
-                    aria-label="Buscar compras"
-                    placeholder="Buscar por proveedor, comprobante o #…"
-                    value={busqCompra}
-                    onChange={(e) => setBusqCompra(e.target.value)}
-                    style={{ flex: 1, minWidth: 0 }}
-                  />
-                }
-              >
-                <Select
-                  id="comp-filtro-origen"
-                  etiqueta="Origen de pago"
-                  value={filtroOrigenCompra}
-                  onChange={(e) => setFiltroOrigenCompra(e.target.value as "" | "caja" | "cta_cte")}
-                  opciones={[
-                    { valor: "", etiqueta: "Todos" },
-                    { valor: "caja", etiqueta: "Caja física" },
-                    { valor: "cta_cte", etiqueta: "Cuenta corriente" },
-                  ]}
-                />
-              </FiltrosColapsables>
-              <TablaDatos
-                ariaLabel="Compras recientes"
-                filas={comprasFiltradas}
-                obtenerClave={(c) => c.id}
-                vacio="Sin compras para este filtro."
-                columnas={[
-                  { clave: "id", titulo: "#", render: (c) => <span className="mono nowrap">{c.id}</span> },
-                  { clave: "fecha", titulo: "Fecha", render: (c) => <span className="mono nowrap">{c.fecha}</span> },
-                  { clave: "prov", titulo: "Proveedor", render: (c) => <span dir="auto">{c.proveedor_nombre}</span> },
-                  { clave: "comp", titulo: "Comprobante", render: (c) => c.nro_comprobante || "—" },
-                  {
-                    clave: "total",
-                    titulo: "Total",
-                    alineacion: "right",
-                    render: (c) => (
-                      <strong className="mono nowrap">{formatearCentavosEs(c.total_centavos)}</strong>
-                    ),
-                  },
-                  {
-                    clave: "orig",
-                    titulo: "Origen",
-                    render: (c) => (c.pagado_de_caja ? "Caja física" : "Cta. cte."),
-                  },
-                ]}
-              />
-            </section>
-          </div>
-        )}
-
-        {tab === "proveedores" && (
-          <section className="card form-stack">
-            <h2>Proveedores y saldo en cuenta corriente</h2>
+          <SeccionCard titulo="Compras recientes" subtitulo="Historial de ingresos registrados y origen de pago.">
             <FiltrosColapsables
-              ariaLabel="Filtros de proveedores"
-              claveStorage="mostrador_prov_filtros"
-              filtrosActivos={filtrosActivosProv}
-              onLimpiarTodo={() => setSoloProvSaldo(false)}
+              ariaLabel="Filtros de compras"
+              claveStorage="mostrador_compras_filtros"
+              filtrosActivos={filtrosActivosCompra}
+              onLimpiarTodo={() => setFiltroOrigenCompra("")}
               buscador={
                 <input
                   type="search"
-                  aria-label="Buscar proveedores"
-                  placeholder="Buscar por nombre, CUIT o teléfono…"
-                  value={busqProv}
-                  onChange={(e) => setBusqProv(e.target.value)}
-                  style={{ flex: 1, minWidth: 0 }}
+                  className="campo-grow"
+                  aria-label="Buscar compras"
+                  placeholder="Buscar por proveedor, comprobante o #…"
+                  value={busqCompra}
+                  onChange={(e) => setBusqCompra(e.target.value)}
                 />
               }
             >
-              <Switch
-                etiqueta="Solo con saldo pendiente"
-                activo={soloProvSaldo}
-                onChange={setSoloProvSaldo}
+              <Select
+                id="comp-filtro-origen"
+                etiqueta="Origen de pago"
+                value={filtroOrigenCompra}
+                onChange={(e) => setFiltroOrigenCompra(e.target.value as "" | "caja" | "cta_cte")}
+                opciones={[
+                  { valor: "", etiqueta: "Todos" },
+                  { valor: "caja", etiqueta: "Caja física" },
+                  { valor: "cta_cte", etiqueta: "Cuenta corriente" },
+                ]}
               />
             </FiltrosColapsables>
             <TablaDatos
-              ariaLabel="Proveedores"
-              filas={proveedoresFiltrados}
-              obtenerClave={(p) => p.id}
-              vacio="Sin proveedores para este filtro."
+              ariaLabel="Compras recientes"
+              filas={comprasFiltradas}
+              obtenerClave={(c) => c.id}
+              vacio="Sin compras para este filtro."
               columnas={[
+                { clave: "id", titulo: "#", tipo: "codigo", nowrap: true, render: (c) => `#${c.id}` },
+                { clave: "fecha", titulo: "Fecha", tipo: "codigo", nowrap: true, render: (c) => c.fecha },
+                { clave: "prov", titulo: "Proveedor", render: (c) => <span dir="auto">{c.proveedor_nombre}</span> },
+                { clave: "comp", titulo: "Comprobante", ocultarEnMovil: true, render: (c) => c.nro_comprobante || "—" },
                 {
-                  clave: "prov",
-                  titulo: "Proveedor",
-                  render: (p) => <strong dir="auto">{p.nombre}</strong>,
-                },
-                { clave: "cuit", titulo: "CUIT", render: (p) => <span className="mono nowrap">{p.cuit || "—"}</span> },
-                { clave: "tel", titulo: "Teléfono", render: (p) => p.telefono || "—" },
-                {
-                  clave: "saldo",
-                  titulo: "Saldo adeudado",
-                  alineacion: "right",
-                  render: (p) => (
-                    <span
-                      className="mono nowrap"
-                      style={p.saldo_centavos > 0 ? { color: "var(--err-text)", fontWeight: 600 } : undefined}
-                    >
-                      {formatearCentavosEs(p.saldo_centavos)}
-                    </span>
-                  ),
+                  clave: "total",
+                  titulo: "Total",
+                  tipo: "numero",
+                  render: (c) => <strong>{formatearCentavosEs(c.total_centavos)}</strong>,
                 },
                 {
-                  clave: "acciones",
-                  titulo: "Acciones",
-                  render: (p) => (
-                    <div className="acciones-fila">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-label={`Editar ${p.nombre}`}
-                        onClick={() => {
-                          setProvAEditar(p);
-                          setDrawerProvAbierto(true);
-                        }}
-                      >
-                        <Edit3 size={14} aria-hidden="true" /> Editar
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void manejarVerCtaCte(p)}
-                      >
-                        Ver cta. cte.
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={p.saldo_centavos <= 0}
-                        onClick={() => setProvASaldar(p)}
-                      >
-                        Saldar
-                      </button>
-                    </div>
+                  clave: "orig",
+                  titulo: "Origen",
+                  tipo: "estado",
+                  render: (c) => (
+                    <BadgeEstado tono={c.pagado_de_caja ? "ok" : "warn"}>
+                      {c.pagado_de_caja ? "Caja física" : "Cta. cte."}
+                    </BadgeEstado>
                   ),
                 },
               ]}
             />
-          </section>
-        )}
-      </Tabs>
+          </SeccionCard>
+        </div>
+      </TabPanel>
+
+      <TabPanel
+        id={obtenerIdPanelTab(baseIdTabs, "proveedores")}
+        labelledBy={obtenerIdTab(baseIdTabs, "proveedores")}
+        oculto={tab !== "proveedores"}
+      >
+        <SeccionCard
+          titulo="Proveedores y saldo en cuenta corriente"
+          subtitulo="Editá datos fiscales, revisá movimientos o cancelá saldos."
+        >
+          <FiltrosColapsables
+            ariaLabel="Filtros de proveedores"
+            claveStorage="mostrador_prov_filtros"
+            filtrosActivos={filtrosActivosProv}
+            onLimpiarTodo={() => setSoloProvSaldo(false)}
+            buscador={
+              <input
+                type="search"
+                className="campo-grow"
+                aria-label="Buscar proveedores"
+                placeholder="Buscar por nombre, CUIT o teléfono…"
+                value={busqProv}
+                onChange={(e) => setBusqProv(e.target.value)}
+              />
+            }
+          >
+            <Switch
+              etiqueta="Solo con saldo pendiente"
+              activo={soloProvSaldo}
+              onChange={setSoloProvSaldo}
+            />
+          </FiltrosColapsables>
+          <TablaDatos
+            ariaLabel="Proveedores"
+            filas={proveedoresFiltrados}
+            obtenerClave={(p) => p.id}
+            vacio="Sin proveedores para este filtro."
+            columnas={[
+              {
+                clave: "prov",
+                titulo: "Proveedor",
+                minAncho: "150px",
+                render: (p) => <strong dir="auto">{p.nombre}</strong>,
+              },
+              { clave: "cuit", titulo: "CUIT", tipo: "codigo", nowrap: true, render: (p) => p.cuit || "—" },
+              { clave: "tel", titulo: "Teléfono", ocultarEnMovil: true, render: (p) => p.telefono || "—" },
+              {
+                clave: "saldo",
+                titulo: "Saldo adeudado",
+                tipo: "numero",
+                render: (p) => (
+                  <span className={p.saldo_centavos > 0 ? "texto-peligro" : undefined}>
+                    {formatearCentavosEs(p.saldo_centavos)}
+                  </span>
+                ),
+              },
+              {
+                clave: "acciones",
+                titulo: "Acciones",
+                tipo: "acciones",
+                render: (p) => (
+                  <div className="acciones-fila">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void manejarVerCtaCte(p)}
+                    >
+                      Ver cta. cte.
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-icon"
+                      aria-label={`Editar ${p.nombre}`}
+                      title={`Editar ${p.nombre}`}
+                      onClick={() => {
+                        setProvAEditar(p);
+                        setDrawerProvAbierto(true);
+                      }}
+                    >
+                      <Edit3 size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-icon"
+                      aria-label={`Saldar ${p.nombre}`}
+                      title={`Saldar deuda de ${p.nombre}`}
+                      disabled={p.saldo_centavos <= 0}
+                      onClick={() => setProvASaldar(p)}
+                    >
+                      <Banknote size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </SeccionCard>
+      </TabPanel>
 
       <DrawerProveedor
         abierto={drawerProvAbierto}
@@ -411,13 +458,18 @@ export function PanelCompras() {
                 {mensaje.texto}
               </AvisoEnLinea>
             )}
-            <span className={`chip mono ${provDetalle.saldo_centavos > 0 ? "err" : "ok"}`}>
-              Saldo adeudado: {formatearCentavosEs(provDetalle.saldo_centavos)}
-            </span>
-            <form className="acciones-fila" onSubmit={(e) => void manejarPagoParcial(e)}>
+            <div className="drawer-acciones-split">
+              <BadgeEstado tono={provDetalle.saldo_centavos > 0 ? "err" : "ok"}>
+                <span className="mono">
+                  Saldo adeudado: {formatearCentavosEs(provDetalle.saldo_centavos)}
+                </span>
+              </BadgeEstado>
+            </div>
+            <form className="toolbar-inline" onSubmit={(e) => void manejarPagoParcial(e)}>
               <input
                 type="text"
                 inputMode="decimal"
+                className="mono"
                 placeholder="Monto pago parcial $"
                 aria-label="Monto del pago parcial"
                 value={pagoParcialMonto}
@@ -426,6 +478,7 @@ export function PanelCompras() {
               />
               <input
                 type="text"
+                className="campo-grow"
                 placeholder="Referencia / nota"
                 aria-label="Nota del pago parcial"
                 value={pagoParcialNota}
@@ -446,17 +499,29 @@ export function PanelCompras() {
               obtenerClave={(m) => m.id}
               vacio="Sin movimientos registrados."
               columnas={[
-                { clave: "fecha", titulo: "Fecha", render: (m) => <span className="mono nowrap">{m.fecha}</span> },
-                { clave: "tipo", titulo: "Tipo", render: (m) => m.tipo },
+                { clave: "fecha", titulo: "Fecha", tipo: "codigo", nowrap: true, render: (m) => m.fecha },
+                {
+                  clave: "tipo",
+                  titulo: "Tipo",
+                  tipo: "estado",
+                  render: (m) => (
+                    <BadgeEstado tono={tonoMovimientoProveedor(m.tipo)}>{m.tipo}</BadgeEstado>
+                  ),
+                },
                 {
                   clave: "monto",
                   titulo: "Monto",
-                  alineacion: "right",
-                  render: (m) => <span className="mono nowrap">{formatearCentavosEs(m.monto_centavos)}</span>,
+                  tipo: "numero",
+                  render: (m) => formatearCentavosEs(m.monto_centavos),
                 },
                 { clave: "nota", titulo: "Nota", render: (m) => m.nota || "—" },
               ]}
             />
+            <div className="drawer-footer">
+              <button type="button" className="btn" onClick={() => setProvDetalle(null)}>
+                Cerrar
+              </button>
+            </div>
           </div>
         )}
       </Drawer>

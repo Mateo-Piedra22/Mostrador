@@ -97,8 +97,9 @@ describe("PanelCompras (búsqueda server-side y DrawerProveedor)", () => {
       </ProveedorSesion>,
     );
 
-    const buscador = screen.getByLabelText(/Buscar producto \(catálogo completo\)/i);
-    fireEvent.change(buscador, { target: { value: "zapatos" } });
+    const combo = screen.getByRole("combobox", { name: /^Producto$/i });
+    fireEvent.focus(combo);
+    fireEvent.change(combo, { target: { value: "zapatos" } });
 
     await waitFor(() => {
       const llamadas = ctrl.llamadasDe("listar_productos_catalogo");
@@ -107,9 +108,7 @@ describe("PanelCompras (búsqueda server-side y DrawerProveedor)", () => {
       ).toBe(true);
     });
 
-    const combo = screen.getByRole("combobox", { name: /^Producto$/i });
-    fireEvent.focus(combo);
-    fireEvent.mouseDown(await screen.findByRole("option", { name: /Zapatos de cuero 42/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /Zapatos de cuero 42/i }));
 
     await waitFor(() => expect(screen.getByLabelText(/Costo unit\./i)).toHaveValue("26000,00"));
   });

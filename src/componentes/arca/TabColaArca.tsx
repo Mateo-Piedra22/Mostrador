@@ -3,10 +3,11 @@
  */
 
 import type { ChangeEvent, FormEvent } from "react";
-import { RefreshCw } from "lucide-react";
+import { QrCode, RefreshCw } from "lucide-react";
 import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { BadgeEstado } from "../ui/BadgeEstado";
 import type { GeometriaQr } from "../ui/CodigoQr";
+import { SeccionCard } from "../ui/SeccionCard";
 import { Switch } from "../ui/Switch";
 import { TablaDatos } from "../ui/TablaDatos";
 import type { ConfigArca, ItemColaArca } from "../../lib/arca";
@@ -37,10 +38,10 @@ export function TabColaPendientes({
   onVerQr: (qr: QrModalData) => void;
 }) {
   return (
-    <section className="card form-stack">
-      <div className="card-head">
-        <h2>Comprobantes pendientes de envío</h2>
-        {puedeConfig && (
+    <SeccionCard
+      titulo="Comprobantes pendientes de envío"
+      acciones={
+        puedeConfig ? (
           <button
             type="button"
             className="btn btn-primario btn-sm"
@@ -50,8 +51,9 @@ export function TabColaPendientes({
             <RefreshCw size={14} aria-hidden="true" />
             <span>Procesar pendientes</span>
           </button>
-        )}
-      </div>
+        ) : undefined
+      }
+    >
       <TablaDatos
         ariaLabel="Comprobantes pendientes"
         filas={cola}
@@ -61,6 +63,7 @@ export function TabColaPendientes({
           {
             clave: "origen",
             titulo: "Origen",
+            nowrap: true,
             render: (it) =>
               it.venta_id
                 ? `Venta #${it.venta_id}`
@@ -71,27 +74,29 @@ export function TabColaPendientes({
           {
             clave: "tipo",
             titulo: "Tipo",
+            nowrap: true,
             render: (it) => nombreComprobante(it.tipo_comprobante),
           },
           {
             clave: "numero",
             titulo: "N.º",
-            render: (it) => (
-              <span className="mono">
-                {String(it.punto_venta).padStart(5, "0")}-
-                {it.numero_comprobante ? String(it.numero_comprobante).padStart(8, "0") : "—"}
-              </span>
-            ),
+            tipo: "codigo",
+            render: (it) =>
+              `${String(it.punto_venta).padStart(5, "0")}-${
+                it.numero_comprobante ? String(it.numero_comprobante).padStart(8, "0") : "—"
+              }`,
           },
           {
             clave: "estado",
             titulo: "Estado",
+            tipo: "estado",
             render: (it) => <BadgeEstado tono={tonoCola(it.estado)}>{it.estado}</BadgeEstado>,
           },
           {
             clave: "intentos",
             titulo: "Intentos",
-            render: (it) => <span className="mono">{it.intentos}</span>,
+            tipo: "numero",
+            render: (it) => it.intentos,
           },
           {
             clave: "error",
@@ -101,13 +106,16 @@ export function TabColaPendientes({
           {
             clave: "reintento",
             titulo: "Próximo reintento",
-            render: (it) => <span className="mono">{it.proximo_reintento_en || "—"}</span>,
+            tipo: "codigo",
+            ocultarEnMovil: true,
+            render: (it) => it.proximo_reintento_en || "—",
           },
           {
             clave: "acciones",
             titulo: "Acciones",
+            tipo: "acciones",
             render: (it) => (
-              <div className="acciones-fila" style={{ gap: 4 }}>
+              <div className="acciones-fila">
                 {it.estado !== "emitido" && (
                   <button
                     type="button"
@@ -120,7 +128,9 @@ export function TabColaPendientes({
                 {it.qr_geometria && (
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-ghost btn-icon btn-sm"
+                    title={`Ver QR fiscal ${nombreComprobante(it.tipo_comprobante)}`}
+                    aria-label={`Ver QR fiscal ${nombreComprobante(it.tipo_comprobante)}`}
                     onClick={() =>
                       onVerQr({
                         titulo: `QR fiscal ${nombreComprobante(it.tipo_comprobante)}`,
@@ -129,7 +139,7 @@ export function TabColaPendientes({
                       })
                     }
                   >
-                    Ver QR
+                    <QrCode size={15} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -137,7 +147,7 @@ export function TabColaPendientes({
           },
         ]}
       />
-    </section>
+    </SeccionCard>
   );
 }
 
@@ -155,8 +165,7 @@ export function TabConfigFiscal({
   onGuardar: (ev: FormEvent) => void;
 }) {
   return (
-    <section className="card form-stack">
-      <h2>Datos fiscales de emisión</h2>
+    <SeccionCard titulo="Datos fiscales de emisión">
       <form className="form-stack" onSubmit={onGuardar}>
         <div className="acciones-fila">
           <Switch
@@ -179,7 +188,7 @@ export function TabConfigFiscal({
           />
         </div>
 
-        <div className="form-grid">
+        <div className="form-grid-3">
           <div className="campo">
             <label htmlFor="arca-amb">Ambiente</label>
             <select
@@ -249,6 +258,18 @@ export function TabConfigFiscal({
               <option value="exento">IVA Sujeto Exento (C)</option>
             </select>
           </div>
+          <div className="campo">
+            <label htmlFor="arca-inicio">Inicio de actividades</label>
+            <input
+              id="arca-inicio"
+              type="text"
+              className="mono"
+              placeholder="01/03/2020"
+              value={arca.inicio_actividades}
+              disabled={!puedeConfig}
+              onChange={(e) => onChangeArca({ ...arca, inicio_actividades: e.target.value })}
+            />
+          </div>
         </div>
 
         <AvisoEnLinea tono="info">
@@ -268,7 +289,7 @@ export function TabConfigFiscal({
           </button>
         </div>
       </form>
-    </section>
+    </SeccionCard>
   );
 }
 
@@ -284,12 +305,10 @@ export function TabCertificados({
   const certEstado = arca.cert_vencimiento ? estadoVencimientoCert(arca.cert_vencimiento) : null;
 
   return (
-    <section className="card form-stack">
-      <h2>Certificado digital y clave privada</h2>
-      <p className="texto-suave">
-        La clave privada se guarda cifrada fuera de la base principal y nunca vuelve a mostrarse en
-        pantalla.
-      </p>
+    <SeccionCard
+      titulo="Certificado digital y clave privada"
+      subtitulo="La clave privada se guarda cifrada fuera de la base principal y nunca vuelve a mostrarse en pantalla."
+    >
       <div className="acciones-fila">
         <BadgeEstado tono={arca.certificado_cargado ? "ok" : "warn"}>
           Certificado: {arca.certificado_cargado ? "Configurado" : "Faltante"}
@@ -304,7 +323,7 @@ export function TabCertificados({
       )}
       {puedeConfig && (
         <div className="acciones-fila">
-          <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+          <label className="btn btn-sm cursor-pointer">
             Cargar certificado (.crt / .pem)
             <input
               type="file"
@@ -313,7 +332,7 @@ export function TabCertificados({
               onChange={(e) => onSubirPem("certificado", e)}
             />
           </label>
-          <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+          <label className="btn btn-sm cursor-pointer">
             Cargar clave privada (.key)
             <input
               type="file"
@@ -324,6 +343,6 @@ export function TabCertificados({
           </label>
         </div>
       )}
-    </section>
+    </SeccionCard>
   );
 }

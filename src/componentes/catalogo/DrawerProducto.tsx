@@ -4,13 +4,13 @@
  * stock mínimo, stock objetivo, controla stock, es combo y componentes del combo).
  */
 
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import { AvisoEnLinea } from "../ui/AvisoEnLinea";
 import { Combobox, type OpcionCombobox } from "../ui/Combobox";
 import { Drawer } from "../ui/Drawer";
 import { Switch } from "../ui/Switch";
-import { Tabs } from "../ui/Tabs";
+import { TabPanel, Tabs, obtenerIdPanelTab, obtenerIdTab } from "../ui/Tabs";
 import { MiniaturaProducto, SelectorImagenProducto } from "./SelectorImagenProducto";
 import { notificar } from "../../lib/avisos";
 import {
@@ -75,9 +75,6 @@ function idDesdeTexto(valor: string): number | null {
   const n = parsearEnteroNoNegativo(valor.trim());
   return n && n > 0 ? n : null;
 }
-
-const ESTILO_CAMPO_DRAWER: CSSProperties = { minWidth: 0, flex: "1 1 100%" };
-const ESTILO_BOTON_FILA: CSSProperties = { gridColumn: "1 / -1" };
 
 export function DrawerProducto({
   abierto,
@@ -496,6 +493,8 @@ export function DrawerProducto({
     }
   }
 
+  const baseIdTabs = "drawer-producto";
+
   return (
     <Drawer
       abierto={abierto}
@@ -512,6 +511,8 @@ export function DrawerProducto({
         )}
 
         <Tabs<TabDrawerProducto>
+          baseId={baseIdTabs}
+          conPanel
           ariaLabel="Secciones del formulario de producto"
           activa={tab}
           onChange={setTab}
@@ -522,13 +523,18 @@ export function DrawerProducto({
             { id: "lotes", etiqueta: "Lotes y combos" },
             { id: "imagen", etiqueta: "Imagen" },
           ]}
+        />
+
+        <TabPanel
+          id={obtenerIdPanelTab(baseIdTabs, "general")}
+          labelledBy={obtenerIdTab(baseIdTabs, "general")}
+          oculto={tab !== "general"}
         >
-        {tab === "general" && (
           <div className="form-stack">
-            <div className="form-grid">
+            <div className="form-grid-2">
               <div className="campo">
                 <label htmlFor="cat-prod-sku">SKU</label>
-                <div className="acciones-fila" style={{ flexWrap: "nowrap", gap: 6 }}>
+                <div className="input-con-boton">
                   <input
                     id="cat-prod-sku"
                     type="text"
@@ -536,7 +542,6 @@ export function DrawerProducto({
                     spellCheck={false}
                     value={sku}
                     onChange={(e) => setSku(e.target.value)}
-                    style={{ flex: 1, minWidth: 0 }}
                   />
                   <button
                     type="button"
@@ -670,11 +675,15 @@ export function DrawerProducto({
               )}
             </div>
           </div>
-        )}
+        </TabPanel>
 
-        {tab === "precios" && (
+        <TabPanel
+          id={obtenerIdPanelTab(baseIdTabs, "precios")}
+          labelledBy={obtenerIdTab(baseIdTabs, "precios")}
+          oculto={tab !== "precios"}
+        >
           <div className="form-stack">
-            <div className="form-grid">
+            <div className="form-grid-2">
               {puedeVerCosto && (
                 <div className="campo">
                   <label htmlFor="cat-prod-costo">Costo ($)</label>
@@ -749,10 +758,10 @@ export function DrawerProducto({
             />
 
             {editId !== null && (
-              <div className="card form-stack">
-                <strong style={{ fontSize: "0.9rem" }}>Ajuste manual de stock (Kardex)</strong>
-                <div className="drawer-grid-responsive">
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+              <div className="drawer-seccion">
+                <h3 className="drawer-seccion-titulo">Ajuste manual de stock (Kardex)</h3>
+                <div className="form-grid-2">
+                  <div className="campo">
                     <label htmlFor="cat-ajuste-delta">Delta (+/-)</label>
                     <input
                       id="cat-ajuste-delta"
@@ -764,7 +773,7 @@ export function DrawerProducto({
                       onChange={(e) => setAjusteDelta(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                  <div className="campo">
                     <label htmlFor="cat-ajuste-motivo">Motivo del ajuste</label>
                     <input
                       id="cat-ajuste-motivo"
@@ -774,10 +783,11 @@ export function DrawerProducto({
                       onChange={(e) => setAjusteMotivo(e.target.value)}
                     />
                   </div>
+                </div>
+                <div className="acciones-fila">
                   <button
                     type="button"
                     className="btn btn-sm"
-                    style={ESTILO_BOTON_FILA}
                     onClick={() => void manejarAjusteStock()}
                   >
                     Aplicar ajuste
@@ -786,14 +796,18 @@ export function DrawerProducto({
               </div>
             )}
           </div>
-        )}
+        </TabPanel>
 
-        {tab === "variantes" && (
+        <TabPanel
+          id={obtenerIdPanelTab(baseIdTabs, "variantes")}
+          labelledBy={obtenerIdTab(baseIdTabs, "variantes")}
+          oculto={tab !== "variantes"}
+        >
           <div className="form-stack">
-            <div className="form-stack">
-              <strong style={{ fontSize: "0.9rem" }}>Códigos de barras y bultos</strong>
-              <div className="drawer-grid-responsive">
-                <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+            <div className="drawer-seccion">
+              <h3 className="drawer-seccion-titulo">Códigos de barras y bultos</h3>
+              <div className="form-grid-2">
+                <div className="campo">
                   <label htmlFor="cat-cod-nuevo">Código de barras</label>
                   <input
                     id="cat-cod-nuevo"
@@ -804,26 +818,27 @@ export function DrawerProducto({
                     onChange={(e) => setNuevoCodigo(e.target.value)}
                   />
                 </div>
-                <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                <div className="campo">
                   <label htmlFor="cat-cod-bulto">Unid. por bulto</label>
-                  <input
-                    id="cat-cod-bulto"
-                    type="text"
-                    inputMode="decimal"
-                    className="mono"
-                    value={nuevoBulto}
-                    onChange={(e) => setNuevoBulto(e.target.value)}
-                  />
+                  <div className="input-con-boton">
+                    <input
+                      id="cat-cod-bulto"
+                      type="text"
+                      inputMode="decimal"
+                      className="mono"
+                      value={nuevoBulto}
+                      onChange={(e) => setNuevoBulto(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={agregarCodigoLista}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      <span>Agregar código</span>
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={ESTILO_BOTON_FILA}
-                  onClick={agregarCodigoLista}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  <span>Agregar código</span>
-                </button>
               </div>
               <div className="acciones-fila">
                 {codigos.length === 0 ? (
@@ -834,8 +849,7 @@ export function DrawerProducto({
                       {cb.codigo} ×{formatearMilesimasEs(cb.cantidad_bulto_milli)}
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        style={{ minHeight: 24, minWidth: 24, padding: "0 4px", marginLeft: 4 }}
+                        className="btn btn-sm chip-quitar-btn"
                         aria-label={`Quitar código ${cb.codigo}`}
                         onClick={() => setCodigos((prev) => prev.filter((_, i) => i !== idx))}
                       >
@@ -848,12 +862,12 @@ export function DrawerProducto({
             </div>
 
             {variantesActivas && (
-              <div className="form-stack">
-                <strong style={{ fontSize: "0.9rem" }}>
+              <div className="drawer-seccion">
+                <h3 className="drawer-seccion-titulo">
                   Variantes (talles, colores o medidas)
-                </strong>
-                <div className="drawer-grid-responsive">
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                </h3>
+                <div className="form-grid-2">
+                  <div className="campo">
                     <label htmlFor="cat-var-attr">Atributos</label>
                     <input
                       id="cat-var-attr"
@@ -863,7 +877,7 @@ export function DrawerProducto({
                       onChange={(e) => setNuevaVarAttr(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                  <div className="campo">
                     <label htmlFor="cat-var-sku">SKU variante</label>
                     <input
                       id="cat-var-sku"
@@ -872,7 +886,7 @@ export function DrawerProducto({
                       onChange={(e) => setNuevaVarSku(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                  <div className="campo">
                     <label htmlFor="cat-var-extra">Extra (+$)</label>
                     <input
                       id="cat-var-extra"
@@ -884,31 +898,33 @@ export function DrawerProducto({
                       onChange={(e) => setNuevaVarExtra(e.target.value)}
                     />
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={ESTILO_BOTON_FILA}
-                    onClick={() => {
-                      if (!nuevaVarAttr.trim()) return;
-                      const extraC = parsearCentavosEs(nuevaVarExtra || "0") ?? 0;
-                      setVariantes((prev) => [
-                        ...prev,
-                        {
-                          id: 0,
-                          atributos_json: JSON.stringify({ etiqueta: nuevaVarAttr.trim() }),
-                          sku_variante: nuevaVarSku.trim(),
-                          stock_milli: 0,
-                          precio_extra_centavos: extraC,
-                          activa: true,
-                        },
-                      ]);
-                      setNuevaVarAttr("");
-                      setNuevaVarSku("");
-                      setNuevaVarExtra("0");
-                    }}
-                  >
-                    Agregar variante
-                  </button>
+                  <div className="acciones-fila">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        if (!nuevaVarAttr.trim()) return;
+                        const extraC = parsearCentavosEs(nuevaVarExtra || "0") ?? 0;
+                        setVariantes((prev) => [
+                          ...prev,
+                          {
+                            id: 0,
+                            atributos_json: JSON.stringify({ etiqueta: nuevaVarAttr.trim() }),
+                            sku_variante: nuevaVarSku.trim(),
+                            stock_milli: 0,
+                            precio_extra_centavos: extraC,
+                            activa: true,
+                          },
+                        ]);
+                        setNuevaVarAttr("");
+                        setNuevaVarSku("");
+                        setNuevaVarExtra("0");
+                      }}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      <span>Agregar variante</span>
+                    </button>
+                  </div>
                 </div>
 
                 {variantes.map((v, idx) => (
@@ -926,7 +942,7 @@ export function DrawerProducto({
                     </span>
                     {v.id > 0 && (
                       <>
-                        <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+                        <label className="btn btn-sm input-archivo-label">
                           Foto
                           <input
                             type="file"
@@ -1015,7 +1031,7 @@ export function DrawerProducto({
                     )}
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn btn-sm btn-icon"
                       aria-label={`Quitar variante ${v.sku_variante || idx}`}
                       onClick={() => setVariantes((prev) => prev.filter((_, i) => i !== idx))}
                     >
@@ -1026,11 +1042,15 @@ export function DrawerProducto({
               </div>
             )}
           </div>
-        )}
+        </TabPanel>
 
-        {tab === "lotes" && (
+        <TabPanel
+          id={obtenerIdPanelTab(baseIdTabs, "lotes")}
+          labelledBy={obtenerIdTab(baseIdTabs, "lotes")}
+          oculto={tab !== "lotes"}
+        >
           <div className="form-stack">
-            <div className="card form-stack">
+            <div className="drawer-seccion">
               <Switch
                 activo={esCombo}
                 etiqueta="Es combo / pack (descuenta componentes al vender)"
@@ -1038,8 +1058,8 @@ export function DrawerProducto({
               />
               {esCombo && (
                 <div className="form-stack">
-                  <div className="drawer-grid-responsive">
-                    <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                  <div className="form-grid-2">
+                    <div className="campo">
                       <label htmlFor="cat-comp-busq">Filtrar catálogo (servidor)</label>
                       <input
                         id="cat-comp-busq"
@@ -1049,17 +1069,17 @@ export function DrawerProducto({
                         onChange={(e) => setCompBusq(e.target.value)}
                       />
                     </div>
-                    <div style={{ minWidth: 0 }}>
-                      <Combobox
-                        id="cat-comp-sel"
-                        etiqueta="Componente"
-                        opciones={compOpciones}
-                        valor={compSelId}
-                        placeholder="Elegí un producto…"
-                        onChange={setCompSelId}
-                      />
-                    </div>
-                    <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                    <Combobox
+                      id="cat-comp-sel"
+                      etiqueta="Componente"
+                      opciones={compOpciones}
+                      valor={compSelId}
+                      placeholder="Elegí un producto…"
+                      onChange={setCompSelId}
+                    />
+                  </div>
+                  <div className="toolbar-inline">
+                    <div className="campo">
                       <label htmlFor="cat-comp-cant">Cantidad</label>
                       <input
                         id="cat-comp-cant"
@@ -1073,10 +1093,10 @@ export function DrawerProducto({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      style={ESTILO_BOTON_FILA}
                       onClick={agregarComponenteCombo}
                     >
-                      Agregar componente
+                      <Plus size={14} aria-hidden="true" />
+                      <span>Agregar componente</span>
                     </button>
                   </div>
                   <div className="acciones-fila">
@@ -1093,8 +1113,7 @@ export function DrawerProducto({
                           ×{formatearMilesimasEs(cc.cantidad_milli)}
                           <button
                             type="button"
-                            className="btn btn-sm"
-                            style={{ minHeight: 24, minWidth: 24, padding: "0 4px", marginLeft: 4 }}
+                            className="btn btn-sm chip-quitar-btn"
                             aria-label={`Quitar componente ${cc.componente_producto_id}`}
                             onClick={() =>
                               setComboComponentes((prev) => prev.filter((_, i) => i !== idx))
@@ -1111,10 +1130,10 @@ export function DrawerProducto({
             </div>
 
             {lotesActivos && (
-              <div className="form-stack">
-                <strong style={{ fontSize: "0.9rem" }}>Lotes y vencimientos (FEFO)</strong>
-                <div className="drawer-grid-responsive">
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+              <div className="drawer-seccion">
+                <h3 className="drawer-seccion-titulo">Lotes y vencimientos (FEFO)</h3>
+                <div className="form-grid-2">
+                  <div className="campo">
                     <label htmlFor="cat-lote-cod">Código de lote</label>
                     <input
                       id="cat-lote-cod"
@@ -1124,7 +1143,7 @@ export function DrawerProducto({
                       onChange={(e) => setNuevoLoteCod(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                  <div className="campo">
                     <label htmlFor="cat-lote-vence">Vencimiento</label>
                     <input
                       id="cat-lote-vence"
@@ -1133,7 +1152,9 @@ export function DrawerProducto({
                       onChange={(e) => setNuevoLoteVence(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                </div>
+                <div className="toolbar-inline">
+                  <div className="campo">
                     <label htmlFor="cat-lote-cant">Cantidad</label>
                     <input
                       id="cat-lote-cant"
@@ -1147,7 +1168,6 @@ export function DrawerProducto({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    style={ESTILO_BOTON_FILA}
                     onClick={() => {
                       const cant = parsearMilesimas(nuevoLoteCant, false);
                       if (!nuevoLoteCod.trim() || !cant) return;
@@ -1165,7 +1185,8 @@ export function DrawerProducto({
                       setNuevoLoteCant("1");
                     }}
                   >
-                    Agregar lote
+                    <Plus size={14} aria-hidden="true" />
+                    <span>Agregar lote</span>
                   </button>
                 </div>
                 <div className="acciones-fila">
@@ -1175,8 +1196,7 @@ export function DrawerProducto({
                       {formatearMilesimasEs(lt.cantidad_milli)}
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        style={{ minHeight: 24, minWidth: 24, padding: "0 4px", marginLeft: 4 }}
+                        className="btn btn-sm chip-quitar-btn"
                         aria-label={`Quitar lote ${lt.lote}`}
                         onClick={() => setLotes((prev) => prev.filter((_, i) => i !== idx))}
                       >
@@ -1189,10 +1209,10 @@ export function DrawerProducto({
             )}
 
             {seriesActivas && editId !== null && (
-              <div className="form-stack">
-                <strong style={{ fontSize: "0.9rem" }}>Series y garantías</strong>
-                <div className="drawer-grid-responsive">
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+              <div className="drawer-seccion">
+                <h3 className="drawer-seccion-titulo">Series y garantías</h3>
+                <div className="form-grid-2">
+                  <div className="campo">
                     <label htmlFor="cat-serie-num">N.º de serie / IMEI</label>
                     <input
                       id="cat-serie-num"
@@ -1201,44 +1221,46 @@ export function DrawerProducto({
                       onChange={(e) => setNuevaSerie(e.target.value)}
                     />
                   </div>
-                  <div className="campo" style={ESTILO_CAMPO_DRAWER}>
+                  <div className="campo">
                     <label htmlFor="cat-serie-dias">Garantía (días)</label>
-                    <input
-                      id="cat-serie-dias"
-                      type="number"
-                      min={0}
-                      max={3650}
-                      value={nuevaGarantiaDias}
-                      onChange={(e) => setNuevaGarantiaDias(e.target.value)}
-                    />
+                    <div className="input-con-boton">
+                      <input
+                        id="cat-serie-dias"
+                        type="number"
+                        min={0}
+                        max={3650}
+                        value={nuevaGarantiaDias}
+                        onChange={(e) => setNuevaGarantiaDias(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          if (!nuevaSerie.trim()) return;
+                          void guardarSerieProducto({
+                            producto_id: editId,
+                            serie: nuevaSerie.trim(),
+                            garantia_dias: parsearEnteroNoNegativo(nuevaGarantiaDias, 3650) ?? 180,
+                          })
+                            .then((s) => {
+                              setSeries((prev) => [s, ...prev]);
+                              setNuevaSerie("");
+                              notificar({
+                                id: "producto-serie-ok",
+                                tono: "exito",
+                                texto: `Serie ${s.serie} registrada.`,
+                              });
+                            })
+                            .catch((err) =>
+                              setErrorForm(extraerMensajeError(err, "No se pudo guardar la serie.")),
+                            );
+                        }}
+                      >
+                        <Plus size={14} aria-hidden="true" />
+                        <span>Agregar serie</span>
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={ESTILO_BOTON_FILA}
-                    onClick={() => {
-                      if (!nuevaSerie.trim()) return;
-                      void guardarSerieProducto({
-                        producto_id: editId,
-                        serie: nuevaSerie.trim(),
-                        garantia_dias: parsearEnteroNoNegativo(nuevaGarantiaDias, 3650) ?? 180,
-                      })
-                        .then((s) => {
-                          setSeries((prev) => [s, ...prev]);
-                          setNuevaSerie("");
-                          notificar({
-                            id: "producto-serie-ok",
-                            tono: "exito",
-                            texto: `Serie ${s.serie} registrada.`,
-                          });
-                        })
-                        .catch((err) =>
-                          setErrorForm(extraerMensajeError(err, "No se pudo guardar la serie.")),
-                        );
-                    }}
-                  >
-                    Agregar serie
-                  </button>
                 </div>
                 <div className="acciones-fila">
                   {series.map((s) => (
@@ -1250,9 +1272,13 @@ export function DrawerProducto({
               </div>
             )}
           </div>
-        )}
+        </TabPanel>
 
-        {tab === "imagen" && (
+        <TabPanel
+          id={obtenerIdPanelTab(baseIdTabs, "imagen")}
+          labelledBy={obtenerIdTab(baseIdTabs, "imagen")}
+          oculto={tab !== "imagen"}
+        >
           <div className="form-stack">
             {editId !== null ? (
               <SelectorImagenProducto
@@ -1300,15 +1326,15 @@ export function DrawerProducto({
                 }}
               />
             ) : imgDataUrl ? (
-              <div className="card form-stack">
-                <div className="acciones-fila" style={{ alignItems: "center" }}>
+              <div className="drawer-seccion">
+                <div className="virtual-celda-flex">
                   <MiniaturaProducto
                     src={imgDataUrl}
                     alt={nombre || sku || "Foto pendiente desde el móvil"}
                     nombre={nombre || sku || "PR"}
                     tamano={80}
                   />
-                  <div className="form-stack" style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                  <div className="form-stack campo-grow">
                     <strong>Foto pendiente recibida del escáner móvil</strong>
                     <span className="texto-suave">
                       Se optimizará y vinculará automáticamente al guardar el producto.
@@ -1335,16 +1361,15 @@ export function DrawerProducto({
               </p>
             )}
           </div>
-        )}
-        </Tabs>
+        </TabPanel>
 
-        <div className="drawer-footer acciones-fila">
+        <div className="drawer-footer">
+          <button type="button" className="btn" onClick={onCerrar}>
+            Cancelar
+          </button>
           <button type="submit" className="btn btn-primario" disabled={guardando}>
             <Save size={15} aria-hidden="true" />
             <span>{guardando ? "Guardando…" : editId ? "Actualizar producto" : "Guardar producto"}</span>
-          </button>
-          <button type="button" className="btn" onClick={onCerrar}>
-            Cancelar
           </button>
         </div>
       </form>

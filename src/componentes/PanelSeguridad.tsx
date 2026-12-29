@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { KeyRound, Shield, Users } from "lucide-react";
 import { ModalSupervisor } from "./ModalSupervisor";
 import { TabAuditoria } from "./seguridad/TabAuditoria";
@@ -6,7 +6,9 @@ import { TabRoles } from "./seguridad/TabRoles";
 import { TabUsuarios } from "./seguridad/TabUsuarios";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
-import { Tabs } from "./ui/Tabs";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
+import { obtenerIdPanelTab, obtenerIdTab, TabPanel, Tabs } from "./ui/Tabs";
 import { parsearEnteroNoNegativo } from "../lib/dinero";
 import { extraerMensajeError } from "../lib/ipc";
 import { emitirDatosActualizados } from "../lib/navegacion";
@@ -31,10 +33,14 @@ type TabSeguridad = "politicas" | "usuarios" | "roles" | "auditoria";
 
 /** Panel de políticas de acceso, usuarios, roles/permisos y auditoría. */
 export function PanelSeguridad({
+  embebido = false,
   ocultarEncabezado = false,
 }: {
+  embebido?: boolean | undefined;
   ocultarEncabezado?: boolean | undefined;
 }) {
+  const sinEncabezado = embebido || ocultarEncabezado;
+  const tabsId = useId();
   const [tab, setTab] = useState<TabSeguridad>("politicas");
   const [config, setConfig] = useState<ConfigSeguridad>({
     seguridad_activa: false,
@@ -207,15 +213,27 @@ export function PanelSeguridad({
     }
   }
 
+  async function manejarLimpiarAuditoria() {
+    setFiltroAccion("");
+    setFiltroUsuario("");
+    try {
+      const filas = await listarAuditoria({ limite: 50 });
+      setAuditoria(filas);
+    } catch (err) {
+      setAviso({
+        tipo: "err",
+        texto: extraerMensajeError(err, "Error al limpiar filtro de auditoría."),
+      });
+    }
+  }
+
   return (
     <div className="form-stack">
-      {!ocultarEncabezado && (
-        <div className="encabezado-pagina">
-          <h1>Seguridad, Roles y Auditoría</h1>
-          <p>
-            Acceso local por usuario y PIN, permisos por rol y registro de acciones del mostrador.
-          </p>
-        </div>
+      {!sinEncabezado && (
+        <PageHeader
+          titulo="Seguridad, Roles y Auditoría"
+          subtitulo="Acceso local por usuario y PIN, permisos por rol y registro de acciones del mostrador."
+        />
       )}
 
       {aviso && (
@@ -226,6 +244,8 @@ export function PanelSeguridad({
 
       <Tabs<TabSeguridad>
         ariaLabel="Secciones de seguridad"
+        baseId={tabsId}
+        conPanel
         activa={tab}
         onChange={setTab}
         tabs={[
@@ -249,132 +269,150 @@ export function PanelSeguridad({
             etiqueta: `Auditoría (${auditoria.length})`,
           },
         ]}
+      />
+
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "politicas")}
+        labelledBy={obtenerIdTab(tabsId, "politicas")}
+        oculto={tab !== "politicas"}
       >
-        {tab === "politicas" && (
-          <section className="card" aria-label="Políticas de acceso">
-            <form onSubmit={(e) => void manejarGuardarPoliticas(e)} className="form-stack">
-              <label className="modulo-check">
+        <SeccionCard titulo="Políticas de acceso">
+          <form onSubmit={(e) => void manejarGuardarPoliticas(e)} className="form-stack">
+            <label className="modulo-check">
+              <input
+                type="checkbox"
+                checked={config.seguridad_activa}
+                onChange={(e) => setConfig({ ...config, seguridad_activa: e.target.checked })}
+              />
+              <div>
+                <strong>Exigir usuario y PIN al abrir Mostrador</strong>
+                <span>
+                  Protege anulaciones, costos, caja, usuarios y respaldos. Requiere al menos un
+                  Administrador con PIN cargado.
+                </span>
+              </div>
+            </label>
+
+            <div className="form-grid-compacta">
+              <div className="campo">
+                <label htmlFor="seg-ttl">Duración de sesión (min)</label>
                 <input
-                  type="checkbox"
-                  checked={config.seguridad_activa}
-                  onChange={(e) => setConfig({ ...config, seguridad_activa: e.target.checked })}
+                  id="seg-ttl"
+                  type="number"
+                  min={15}
+                  max={1440}
+                  value={config.sesion_ttl_min}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      sesion_ttl_min: parsearEnteroNoNegativo(e.target.value, 1440) ?? 480,
+                    })
+                  }
                 />
-                <div>
-                  <strong>Exigir usuario y PIN al abrir Mostrador</strong>
-                  <span>
-                    Protege anulaciones, costos, caja, usuarios y respaldos. Requiere al menos un
-                    Administrador con PIN cargado.
-                  </span>
-                </div>
-              </label>
-
-              <div className="form-grid">
-                <div className="campo">
-                  <label htmlFor="seg-ttl">Duración de sesión (minutos)</label>
-                  <input
-                    id="seg-ttl"
-                    type="number"
-                    min={15}
-                    max={1440}
-                    value={config.sesion_ttl_min}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        sesion_ttl_min: parsearEnteroNoNegativo(e.target.value, 1440) ?? 480,
-                      })
-                    }
-                  />
-                </div>
-                <div className="campo">
-                  <label htmlFor="seg-max-int">Intentos fallidos antes de bloquear</label>
-                  <input
-                    id="seg-max-int"
-                    type="number"
-                    min={3}
-                    max={10}
-                    value={config.max_intentos_login}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        max_intentos_login: parsearEnteroNoNegativo(e.target.value, 10) ?? 5,
-                      })
-                    }
-                  />
-                </div>
-                <div className="campo">
-                  <label htmlFor="seg-bloqueo">Minutos de bloqueo temporal</label>
-                  <input
-                    id="seg-bloqueo"
-                    type="number"
-                    min={1}
-                    max={60}
-                    value={config.bloqueo_login_min}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        bloqueo_login_min: parsearEnteroNoNegativo(e.target.value, 60) ?? 5,
-                      })
-                    }
-                  />
-                </div>
               </div>
-
-              <div className="acciones-fila">
-                <button type="submit" className="btn btn-primario" disabled={guardandoPoliticas}>
-                  {guardandoPoliticas ? "Guardando…" : "Guardar políticas"}
-                </button>
-                <button type="button" className="btn" onClick={() => setModalSup(true)}>
-                  Probar PIN de supervisor
-                </button>
+              <div className="campo">
+                <label htmlFor="seg-max-int">Intentos antes de bloquear</label>
+                <input
+                  id="seg-max-int"
+                  type="number"
+                  min={3}
+                  max={10}
+                  value={config.max_intentos_login}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      max_intentos_login: parsearEnteroNoNegativo(e.target.value, 10) ?? 5,
+                    })
+                  }
+                />
               </div>
-            </form>
-          </section>
-        )}
+              <div className="campo">
+                <label htmlFor="seg-bloqueo">Bloqueo temporal (min)</label>
+                <input
+                  id="seg-bloqueo"
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={config.bloqueo_login_min}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      bloqueo_login_min: parsearEnteroNoNegativo(e.target.value, 60) ?? 5,
+                    })
+                  }
+                />
+              </div>
+            </div>
 
-        {tab === "usuarios" && (
-          <TabUsuarios
-            usuarios={usuarios}
-            roles={roles}
-            onRecargar={cargarTodo}
-            onAviso={setAviso}
-          />
-        )}
+            <div className="acciones-fila">
+              <button type="submit" className="btn btn-primario" disabled={guardandoPoliticas}>
+                {guardandoPoliticas ? "Guardando…" : "Guardar políticas"}
+              </button>
+              <button type="button" className="btn" onClick={() => setModalSup(true)}>
+                Probar PIN de supervisor
+              </button>
+            </div>
+          </form>
+        </SeccionCard>
+      </TabPanel>
 
-        {tab === "roles" && (
-          <TabRoles
-            roles={roles}
-            catalogo={catalogo}
-            rolSelId={rolSelId}
-            rCodigo={rCodigo}
-            rNombre={rNombre}
-            rDesc={rDesc}
-            rPermisos={rPermisos}
-            onSeleccionarRol={seleccionarRol}
-            onNuevoRol={prepararNuevoRol}
-            onChangeCodigo={setRCodigo}
-            onChangeNombre={setRNombre}
-            onChangeDesc={setRDesc}
-            onAlternarPermiso={(codigo) =>
-              setRPermisos((prev) =>
-                prev.includes(codigo) ? prev.filter((p) => p !== codigo) : [...prev, codigo],
-              )
-            }
-            onGuardar={(e) => void manejarGuardarRol(e)}
-            onPedirEliminar={setRolAEliminar}
-          />
-        )}
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "usuarios")}
+        labelledBy={obtenerIdTab(tabsId, "usuarios")}
+        oculto={tab !== "usuarios"}
+      >
+        <TabUsuarios
+          usuarios={usuarios}
+          roles={roles}
+          onRecargar={cargarTodo}
+          onAviso={setAviso}
+        />
+      </TabPanel>
 
-        {tab === "auditoria" && (
-          <TabAuditoria
-            auditoria={auditoria}
-            filtroAccion={filtroAccion}
-            filtroUsuario={filtroUsuario}
-            onChangeAccion={setFiltroAccion}
-            onChangeUsuario={setFiltroUsuario}
-            onFiltrar={(e) => void manejarFiltrarAuditoria(e)}
-          />
-        )}
-      </Tabs>
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "roles")}
+        labelledBy={obtenerIdTab(tabsId, "roles")}
+        oculto={tab !== "roles"}
+      >
+        <TabRoles
+          roles={roles}
+          catalogo={catalogo}
+          rolSelId={rolSelId}
+          rCodigo={rCodigo}
+          rNombre={rNombre}
+          rDesc={rDesc}
+          rPermisos={rPermisos}
+          guardando={guardandoRol}
+          onSeleccionarRol={seleccionarRol}
+          onNuevoRol={prepararNuevoRol}
+          onChangeCodigo={setRCodigo}
+          onChangeNombre={setRNombre}
+          onChangeDesc={setRDesc}
+          onAlternarPermiso={(codigo) =>
+            setRPermisos((prev) =>
+              prev.includes(codigo) ? prev.filter((p) => p !== codigo) : [...prev, codigo],
+            )
+          }
+          onGuardar={(e) => void manejarGuardarRol(e)}
+          onPedirEliminar={setRolAEliminar}
+        />
+      </TabPanel>
+
+      <TabPanel
+        id={obtenerIdPanelTab(tabsId, "auditoria")}
+        labelledBy={obtenerIdTab(tabsId, "auditoria")}
+        oculto={tab !== "auditoria"}
+      >
+        <TabAuditoria
+          auditoria={auditoria}
+          filtroAccion={filtroAccion}
+          filtroUsuario={filtroUsuario}
+          onChangeAccion={setFiltroAccion}
+          onChangeUsuario={setFiltroUsuario}
+          onFiltrar={(e) => void manejarFiltrarAuditoria(e)}
+          onLimpiar={() => void manejarLimpiarAuditoria()}
+        />
+      </TabPanel>
 
       <ModalSupervisor
         abierto={modalSup}
@@ -396,6 +434,7 @@ export function PanelSeguridad({
         titulo={rolAEliminar ? `Eliminar rol ${rolAEliminar.nombre}` : "Eliminar rol"}
         descripcion="Se eliminará este rol personalizado de forma permanente (solo es posible si no tiene usuarios asignados)."
         etiquetaConfirmar="Eliminar rol"
+        peligroso
         procesando={eliminandoRol}
         onConfirmar={() => void confirmarEliminarRol()}
         onCancelar={() => setRolAEliminar(null)}

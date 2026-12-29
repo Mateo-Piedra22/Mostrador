@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Download, Edit3, FileSpreadsheet, Plus, UserX } from "lucide-react";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
+import { BadgeEstado, type TonoEstado } from "./ui/BadgeEstado";
 import { DialogoConfirmacion } from "./ui/DialogoConfirmacion";
 import { Drawer } from "./ui/Drawer";
 import { FiltrosColapsables, type FiltroActivoResumen } from "./ui/FiltrosBar";
+import { KpiStrip, type KpiItem } from "./ui/KpiStrip";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
 import { Select } from "./ui/Select";
+import { Skeleton } from "./ui/Skeleton";
 import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
@@ -40,6 +45,15 @@ import {
 } from "../lib/transacciones";
 import { formatearCuitEnVivo } from "../lib/validacion";
 
+function tonoTipoMovimientoCliente(tipo: string): TonoEstado {
+  const norm = tipo.toLowerCase();
+  if (norm === "cobro" || norm === "pago") return "ok";
+  if (norm === "sena" || norm === "seña" || norm === "venta") return "info";
+  if (norm === "devolucion" || norm === "devolución") return "warn";
+  if (norm.includes("anul")) return "err";
+  return "neutro";
+}
+
 /** Panel de clientes con alta/edición en Drawer, filtros, exportación CSV y derechos Ley 25.326. */
 export function PanelClientes() {
   const { moduloActivo } = usePerfil();
@@ -47,6 +61,7 @@ export function PanelClientes() {
   const { puede } = useSesion();
   const puedeGestionar = puede("customers.manage");
 
+  const [cargando, setCargando] = useState(true);
   const [clientes, setClientes] = useState<ClienteResumen[]>([]);
   const [medios, setMedios] = useState<MedioPago[]>([]);
   const [libro, setLibro] = useState<LibroCliente | null>(null);
@@ -85,6 +100,8 @@ export function PanelClientes() {
         tipo: "err",
         texto: extraerMensajeError(err, "No se pudo cargar la lista de clientes."),
       });
+    } finally {
+      setCargando(false);
     }
   }, []);
 
@@ -357,20 +374,63 @@ export function PanelClientes() {
     }
   }
 
+  const kpisClientes = useMemo<KpiItem[]>(() => {
+    let conDeuda = 0;
+    let deudaTotal = 0;
+    let saldoAFavor = 0;
+    for (const c of clientes) {
+      if (c.saldo_centavos > 0) {
+        conDeuda += 1;
+        deudaTotal += c.saldo_centavos;
+      } else if (c.saldo_centavos < 0) {
+        saldoAFavor += Math.abs(c.saldo_centavos);
+      }
+    }
+    return [
+      {
+        clave: "total",
+        etiqueta: "Clientes",
+        valor: String(clientes.length),
+        detalle: `${clientesFiltrados.length} visibles`,
+      },
+      {
+        clave: "con_deuda",
+        etiqueta: "Con deuda",
+        valor: String(conDeuda),
+        detalle: "Cuentas por cobrar",
+        tono: conDeuda > 0 ? "warn" : undefined,
+      },
+      {
+        clave: "deuda_total",
+        etiqueta: "Deuda total",
+        valor: formatearCentavosEs(deudaTotal),
+        detalle: "Saldo pendiente de cobro",
+        tono: deudaTotal > 0 ? "err" : undefined,
+      },
+      {
+        clave: "a_favor",
+        etiqueta: "Saldo a favor",
+        valor: formatearCentavosEs(saldoAFavor),
+        detalle: "Señas y anticipos",
+        tono: saldoAFavor > 0 ? "ok" : undefined,
+      },
+    ];
+  }, [clientes, clientesFiltrados.length]);
+
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina acciones-fila" style={{ justifyContent: "space-between" }}>
-        <div>
-          <h1>Clientes y Cuenta Corriente</h1>
-          <p>Datos fiscales, saldo bidireccional conciliado y derechos Ley 25.326.</p>
-        </div>
-        {puedeGestionar && (
-          <button type="button" className="btn btn-primario btn-sm" onClick={abrirNuevoCliente}>
-            <Plus size={15} aria-hidden="true" />
-            <span>Nuevo cliente</span>
-          </button>
-        )}
-      </div>
+      <PageHeader
+        titulo="Clientes y Cuenta Corriente"
+        subtitulo="Datos fiscales, saldo bidireccional conciliado y derechos Ley 25.326."
+        acciones={
+          puedeGestionar ? (
+            <button type="button" className="btn btn-primario btn-sm" onClick={abrirNuevoCliente}>
+              <Plus size={15} aria-hidden="true" />
+              <span>Nuevo cliente</span>
+            </button>
+          ) : undefined
+        }
+      />
 
       {!ctaCteActiva && (
         <AvisoEnLinea tono="info">
@@ -385,6 +445,8 @@ export function PanelClientes() {
         </AvisoEnLinea>
       )}
 
+      <KpiStrip items={kpisClientes} etiqueta="Resumen de clientes y deuda" />
+
       <Drawer
         abierto={drawerFormAbierto}
         lado="derecha"
@@ -398,100 +460,110 @@ export function PanelClientes() {
               {aviso.texto}
             </AvisoEnLinea>
           )}
-          <div className="form-grid">
-            <div className="campo">
-              <label htmlFor="cli-nombre">Nombre / Razón social</label>
-              <input
-                id="cli-nombre"
-                type="text"
-                value={nombre}
-                onChange={(e) => setNombre(e.target.value)}
-                required
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-doc">CUIT o DNI</label>
-              <input
-                id="cli-doc"
-                type="text"
-                className="mono"
-                spellCheck={false}
-                value={documento}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setDocumento(v.replace(/\D/g, "").length >= 10 ? formatearCuitEnVivo(v) : v);
-                }}
-                placeholder="20-11111111-2"
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-iva">Condición IVA</label>
-              <select
-                id="cli-iva"
-                value={condicionIva}
-                onChange={(e) => setCondicionIva(e.target.value)}
-              >
-                <option value="consumidor_final">Consumidor Final</option>
-                <option value="responsable_inscripto">IVA Responsable Inscripto</option>
-                <option value="monotributo">Responsable Monotributo</option>
-                <option value="exento">IVA Sujeto Exento</option>
-              </select>
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-tel">Teléfono</label>
-              <input
-                id="cli-tel"
-                type="text"
-                value={telefono}
-                onChange={(e) => setTelefono(e.target.value)}
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-email">Email</label>
-              <input
-                id="cli-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-dir">Dirección</label>
-              <input
-                id="cli-dir"
-                type="text"
-                value={direccion}
-                onChange={(e) => setDireccion(e.target.value)}
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-lim">Límite crédito ($)</label>
-              <input
-                id="cli-lim"
-                type="text"
-                inputMode="decimal"
-                value={limiteTexto}
-                onChange={(e) => setLimiteTexto(e.target.value)}
-              />
-            </div>
-            <div className="campo">
-              <label htmlFor="cli-nota">Nota interna</label>
-              <input
-                id="cli-nota"
-                type="text"
-                value={nota}
-                onChange={(e) => setNota(e.target.value)}
-              />
+          <div className="drawer-seccion">
+            <h3 className="drawer-seccion-titulo">Identidad</h3>
+            <div className="form-grid-2">
+              <div className="campo">
+                <label htmlFor="cli-nombre">Nombre / Razón social</label>
+                <input
+                  id="cli-nombre"
+                  type="text"
+                  value={nombre}
+                  onChange={(e) => setNombre(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-doc">CUIT o DNI</label>
+                <input
+                  id="cli-doc"
+                  type="text"
+                  className="mono"
+                  spellCheck={false}
+                  value={documento}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setDocumento(v.replace(/\D/g, "").length >= 10 ? formatearCuitEnVivo(v) : v);
+                  }}
+                  placeholder="20-11111111-2"
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-iva">Condición IVA</label>
+                <select
+                  id="cli-iva"
+                  value={condicionIva}
+                  onChange={(e) => setCondicionIva(e.target.value)}
+                >
+                  <option value="consumidor_final">Consumidor Final</option>
+                  <option value="responsable_inscripto">IVA Responsable Inscripto</option>
+                  <option value="monotributo">Responsable Monotributo</option>
+                  <option value="exento">IVA Sujeto Exento</option>
+                </select>
+              </div>
             </div>
           </div>
-          <div className="acciones-fila">
-            <button type="submit" className="btn btn-primario" disabled={guardandoCli}>
-              {guardandoCli
-                ? "Guardando…"
-                : editId !== null
-                  ? "Guardar cambios"
-                  : "Registrar cliente"}
-            </button>
+
+          <div className="drawer-seccion">
+            <h3 className="drawer-seccion-titulo">Contacto</h3>
+            <div className="form-grid-2">
+              <div className="campo">
+                <label htmlFor="cli-tel">Teléfono</label>
+                <input
+                  id="cli-tel"
+                  type="text"
+                  value={telefono}
+                  onChange={(e) => setTelefono(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-email">Email</label>
+                <input
+                  id="cli-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-dir">Dirección</label>
+                <input
+                  id="cli-dir"
+                  type="text"
+                  value={direccion}
+                  onChange={(e) => setDireccion(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="drawer-seccion">
+            <h3 className="drawer-seccion-titulo">Crédito y notas</h3>
+            <div className="form-grid-2">
+              <div className="campo">
+                <label htmlFor="cli-lim">Límite crédito ($)</label>
+                <input
+                  id="cli-lim"
+                  type="text"
+                  inputMode="decimal"
+                  className="mono"
+                  value={limiteTexto}
+                  onChange={(e) => setLimiteTexto(e.target.value)}
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="cli-nota">Nota interna</label>
+                <input
+                  id="cli-nota"
+                  type="text"
+                  value={nota}
+                  onChange={(e) => setNota(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="drawer-footer">
             <button
               type="button"
               className="btn"
@@ -502,181 +574,198 @@ export function PanelClientes() {
             >
               Cancelar
             </button>
+            <button type="submit" className="btn btn-primario" disabled={guardandoCli}>
+              {guardandoCli
+                ? "Guardando…"
+                : editId !== null
+                  ? "Guardar cambios"
+                  : "Registrar cliente"}
+            </button>
           </div>
         </form>
       </Drawer>
 
-      <section className="card form-stack">
-        <FiltrosColapsables
-          ariaLabel="Filtros de clientes"
-          claveStorage="mostrador_clientes_filtros"
-          filtrosActivos={filtrosActivosClientes}
-          onLimpiarTodo={() => {
-            setFiltroEstado("todos");
-            setFiltroIva("");
-          }}
-          buscador={
-            <input
-              type="search"
-              aria-label="Buscar clientes"
-              placeholder="Buscar por nombre, documento, email o teléfono…"
-              value={busqueda}
-              onChange={(e) => setBusqueda(e.target.value)}
-              style={{ flex: 1, minWidth: 0 }}
-            />
-          }
-          accionesDerecha={
-            <button type="button" className="btn btn-sm" onClick={() => void manejarExportarCsv()}>
-              <FileSpreadsheet size={14} aria-hidden="true" />
-              <span>Exportar CSV</span>
-            </button>
-          }
-        >
-          <Select
-            id="cli-filtro-estado"
-            etiqueta="Estado de cuenta"
-            value={filtroEstado}
-            onChange={(e) =>
-              setFiltroEstado(
-                e.target.value as "todos" | "con_deuda" | "al_dia" | "con_limite" | "anonimizados",
-              )
-            }
-            opciones={[
-              { valor: "todos", etiqueta: "Todos" },
-              { valor: "con_deuda", etiqueta: "Con deuda" },
-              { valor: "al_dia", etiqueta: "Al día" },
-              { valor: "con_limite", etiqueta: "Con límite de crédito" },
-              { valor: "anonimizados", etiqueta: "Anonimizados" },
-            ]}
-          />
-          <Select
-            id="cli-filtro-iva"
-            etiqueta="Condición frente al IVA"
-            value={filtroIva}
-            onChange={(e) => setFiltroIva(e.target.value)}
-            opciones={[
-              { valor: "", etiqueta: "Todas" },
-              { valor: "consumidor_final", etiqueta: "Consumidor final" },
-              { valor: "monotributo", etiqueta: "Monotributo" },
-              { valor: "responsable_inscripto", etiqueta: "IVA Responsable Inscripto" },
-              { valor: "exento", etiqueta: "Exento" },
-            ]}
-          />
-        </FiltrosColapsables>
+      <SeccionCard
+        titulo="Padrón de clientes"
+        subtitulo="Buscá por documento o contacto y abrí el libro de cuenta corriente."
+      >
+        {cargando ? (
+          <Skeleton filas={6} />
+        ) : (
+          <>
+            <FiltrosColapsables
+              ariaLabel="Filtros de clientes"
+              claveStorage="mostrador_clientes_filtros"
+              filtrosActivos={filtrosActivosClientes}
+              onLimpiarTodo={() => {
+                setFiltroEstado("todos");
+                setFiltroIva("");
+              }}
+              buscador={
+                <input
+                  type="search"
+                  className="campo-grow"
+                  aria-label="Buscar clientes"
+                  placeholder="Buscar por nombre, documento, email o teléfono…"
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                />
+              }
+              accionesDerecha={
+                <button type="button" className="btn btn-sm" onClick={() => void manejarExportarCsv()}>
+                  <FileSpreadsheet size={14} aria-hidden="true" />
+                  <span>Exportar CSV</span>
+                </button>
+              }
+            >
+              <Select
+                id="cli-filtro-estado"
+                etiqueta="Estado de cuenta"
+                value={filtroEstado}
+                onChange={(e) =>
+                  setFiltroEstado(
+                    e.target.value as "todos" | "con_deuda" | "al_dia" | "con_limite" | "anonimizados",
+                  )
+                }
+                opciones={[
+                  { valor: "todos", etiqueta: "Todos" },
+                  { valor: "con_deuda", etiqueta: "Con deuda" },
+                  { valor: "al_dia", etiqueta: "Al día" },
+                  { valor: "con_limite", etiqueta: "Con límite de crédito" },
+                  { valor: "anonimizados", etiqueta: "Anonimizados" },
+                ]}
+              />
+              <Select
+                id="cli-filtro-iva"
+                etiqueta="Condición frente al IVA"
+                value={filtroIva}
+                onChange={(e) => setFiltroIva(e.target.value)}
+                opciones={[
+                  { valor: "", etiqueta: "Todas" },
+                  { valor: "consumidor_final", etiqueta: "Consumidor final" },
+                  { valor: "monotributo", etiqueta: "Monotributo" },
+                  { valor: "responsable_inscripto", etiqueta: "IVA Responsable Inscripto" },
+                  { valor: "exento", etiqueta: "Exento" },
+                ]}
+              />
+            </FiltrosColapsables>
 
-        <TablaDatos
-          ariaLabel="Listado de clientes"
-          filas={clientesFiltrados}
-          obtenerClave={(c) => c.id}
-          vacio="Sin clientes para este filtro."
-          columnas={[
-            {
-              clave: "cliente",
-              titulo: "Cliente",
-              render: (c) => (
-                <span dir="auto">
-                  <strong>{c.nombre}</strong>
-                  {c.anonimizado && (
-                    <>
-                      {" "}
-                      <span className="chip warn">Anonimizado</span>
-                    </>
-                  )}
-                </span>
-              ),
-            },
-            {
-              clave: "doc",
-              titulo: "Documento",
-              render: (c) => <span className="mono nowrap">{c.documento || "—"}</span>,
-            },
-            {
-              clave: "iva",
-              titulo: "IVA",
-              render: (c) => (
-                <span className="nowrap">{etiquetaCondicionIva(c.condicion_iva)}</span>
-              ),
-            },
-            {
-              clave: "saldo",
-              titulo: "Saldo",
-              alineacion: "right",
-              render: (c) => (
-                <span
-                  className="mono nowrap"
-                  style={
-                    c.saldo_centavos > 0
-                      ? { color: "var(--err-text)", fontWeight: 600 }
-                      : c.saldo_centavos < 0
-                        ? { color: "var(--ok-text)", fontWeight: 600 }
-                        : undefined
-                  }
-                >
-                  {formatearCentavosEs(c.saldo_centavos)}
-                </span>
-              ),
-            },
-            {
-              clave: "limite",
-              titulo: "Límite",
-              alineacion: "right",
-              render: (c) => (
-                <span className="mono nowrap">
-                  {c.limite_centavos > 0 ? formatearCentavosEs(c.limite_centavos) : "Sin tope"}
-                </span>
-              ),
-            },
-            {
-              clave: "acciones",
-              titulo: "Acciones",
-              render: (c) => (
-                <div className="acciones-fila" style={{ gap: 4, flexWrap: "nowrap" }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void abrirLibroCliente(c.id)}
-                  >
-                    Libro
-                  </button>
-                  {puedeGestionar && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-icon"
-                        aria-label={`Editar ${c.nombre}`}
-                        title={`Editar ${c.nombre}`}
-                        onClick={() => cargarParaEdicion(c)}
-                      >
-                        <Edit3 size={14} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-icon"
-                        aria-label={`JSON de ${c.nombre}`}
-                        title={`Exportar datos personales de ${c.nombre} en JSON`}
-                        onClick={() => void manejarExportarDatos(c)}
-                      >
-                        <Download size={14} aria-hidden="true" />
-                      </button>
-                      {!c.anonimizado && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-icon"
-                          aria-label={`Anonimizar ${c.nombre}`}
-                          title={`Anonimizar ${c.nombre}`}
-                          onClick={() => setClienteAAnonimizar(c)}
-                        >
-                          <UserX size={14} aria-hidden="true" />
-                        </button>
+            <TablaDatos
+              ariaLabel="Listado de clientes"
+              filas={clientesFiltrados}
+              obtenerClave={(c) => c.id}
+              vacio="Sin clientes para este filtro."
+              columnas={[
+                {
+                  clave: "cliente",
+                  titulo: "Cliente",
+                  minAncho: "160px",
+                  render: (c) => (
+                    <span dir="auto">
+                      <strong>{c.nombre}</strong>
+                      {c.anonimizado && (
+                        <>
+                          {" "}
+                          <BadgeEstado tono="warn">Anonimizado</BadgeEstado>
+                        </>
                       )}
-                    </>
-                  )}
-                </div>
-              ),
-            },
-          ]}
-        />
-      </section>
+                    </span>
+                  ),
+                },
+                {
+                  clave: "doc",
+                  titulo: "Documento",
+                  tipo: "codigo",
+                  nowrap: true,
+                  render: (c) => c.documento || "—",
+                },
+                {
+                  clave: "iva",
+                  titulo: "IVA",
+                  nowrap: true,
+                  ocultarEnMovil: true,
+                  render: (c) => etiquetaCondicionIva(c.condicion_iva),
+                },
+                {
+                  clave: "saldo",
+                  titulo: "Saldo",
+                  tipo: "numero",
+                  render: (c) => (
+                    <span
+                      className={
+                        c.saldo_centavos > 0
+                          ? "texto-peligro"
+                          : c.saldo_centavos < 0
+                            ? "texto-ok"
+                            : undefined
+                      }
+                    >
+                      {formatearCentavosEs(c.saldo_centavos)}
+                    </span>
+                  ),
+                },
+                {
+                  clave: "limite",
+                  titulo: "Límite",
+                  tipo: "numero",
+                  ocultarEnMovil: true,
+                  render: (c) =>
+                    c.limite_centavos > 0 ? formatearCentavosEs(c.limite_centavos) : "Sin tope",
+                },
+                {
+                  clave: "acciones",
+                  titulo: "Acciones",
+                  tipo: "acciones",
+                  render: (c) => (
+                    <div className="acciones-fila">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void abrirLibroCliente(c.id)}
+                      >
+                        Libro
+                      </button>
+                      {puedeGestionar && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-icon"
+                            aria-label={`Editar ${c.nombre}`}
+                            title={`Editar ${c.nombre}`}
+                            onClick={() => cargarParaEdicion(c)}
+                          >
+                            <Edit3 size={14} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-icon"
+                            aria-label={`JSON de ${c.nombre}`}
+                            title={`Exportar datos personales de ${c.nombre} en JSON`}
+                            onClick={() => void manejarExportarDatos(c)}
+                          >
+                            <Download size={14} aria-hidden="true" />
+                          </button>
+                          {!c.anonimizado && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-icon"
+                              aria-label={`Anonimizar ${c.nombre}`}
+                              title={`Anonimizar ${c.nombre}`}
+                              onClick={() => setClienteAAnonimizar(c)}
+                            >
+                              <UserX size={14} aria-hidden="true" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </>
+        )}
+      </SeccionCard>
 
       <Drawer
         abierto={libro !== null}
@@ -692,22 +781,24 @@ export function PanelClientes() {
                 {aviso.texto}
               </AvisoEnLinea>
             )}
-            <div className="acciones-fila" style={{ justifyContent: "space-between" }}>
-              <span
-                className={`chip mono ${
+            <div className="drawer-acciones-split">
+              <BadgeEstado
+                tono={
                   libro.cliente.saldo_centavos > 0
                     ? "err"
                     : libro.cliente.saldo_centavos < 0
                       ? "ok"
                       : "info"
-                }`}
+                }
               >
-                Saldo actual: {formatearCentavosEs(libro.cliente.saldo_centavos)}
-              </span>
+                <span className="mono">
+                  Saldo actual: {formatearCentavosEs(libro.cliente.saldo_centavos)}
+                </span>
+              </BadgeEstado>
             </div>
 
             {puedeGestionar && ctaCteActiva && (
-              <form onSubmit={(e) => void manejarPago(e)} className="acciones-fila">
+              <form onSubmit={(e) => void manejarPago(e)} className="toolbar-inline">
                 <select
                   aria-label="Tipo de registro"
                   value={pagoTipo}
@@ -730,6 +821,7 @@ export function PanelClientes() {
                 <input
                   type="text"
                   inputMode="decimal"
+                  className="mono"
                   placeholder="Monto $"
                   aria-label="Monto del movimiento"
                   value={pagoMonto}
@@ -748,47 +840,62 @@ export function PanelClientes() {
               obtenerClave={(m) => m.id}
               vacio="Sin movimientos registrados."
               columnas={[
-                { clave: "fecha", titulo: "Fecha", render: (m) => <span className="mono nowrap">{m.fecha}</span> },
-                { clave: "tipo", titulo: "Tipo", render: (m) => m.tipo },
+                { clave: "fecha", titulo: "Fecha", tipo: "codigo", nowrap: true, render: (m) => m.fecha },
+                {
+                  clave: "tipo",
+                  titulo: "Tipo",
+                  tipo: "estado",
+                  render: (m) => (
+                    <BadgeEstado tono={tonoTipoMovimientoCliente(m.tipo)}>{m.tipo}</BadgeEstado>
+                  ),
+                },
                 { clave: "nota", titulo: "Detalle", render: (m) => m.nota || "—" },
                 {
                   clave: "importe",
                   titulo: "Importe",
-                  alineacion: "right",
-                  render: (m) => <span className="mono nowrap">{formatearCentavosEs(m.monto_centavos)}</span>,
+                  tipo: "numero",
+                  render: (m) => formatearCentavosEs(m.monto_centavos),
                 },
                 {
                   clave: "saldo",
                   titulo: "Saldo corrido",
-                  alineacion: "right",
-                  render: (m) => (
-                    <span className="mono nowrap">{formatearCentavosEs(m.saldo_corrido_centavos)}</span>
-                  ),
+                  tipo: "numero",
+                  render: (m) => formatearCentavosEs(m.saldo_corrido_centavos),
                 },
                 {
                   clave: "accion",
                   titulo: "Acción",
+                  tipo: "acciones",
                   render: (m) =>
                     puedeGestionar && (m.tipo === "cobro" || m.tipo === "sena") && !m.anulado ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setPagoAAnularId(m.id)}
-                      >
-                        Anular
-                      </button>
+                      <div className="acciones-fila">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setPagoAAnularId(m.id)}
+                        >
+                          Anular
+                        </button>
+                      </div>
                     ) : (
                       "—"
                     ),
                 },
               ]}
             />
+
+            <div className="drawer-footer">
+              <button type="button" className="btn" onClick={() => setLibro(null)}>
+                Cerrar
+              </button>
+            </div>
           </div>
         )}
       </Drawer>
 
       <DialogoConfirmacion
         abierto={pagoAAnularId !== null}
+        peligroso
         titulo="Anular movimiento de cuenta corriente"
         descripcion="Se revertirá este cobro o seña con un contra-asiento auditado y se recalculará el saldo del cliente."
         etiquetaConfirmar="Anular movimiento"
@@ -799,6 +906,7 @@ export function PanelClientes() {
 
       <DialogoConfirmacion
         abierto={clienteAAnonimizar !== null}
+        peligroso
         titulo={
           clienteAAnonimizar
             ? `Anonimizar datos de ${clienteAAnonimizar.nombre}`

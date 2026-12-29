@@ -4,6 +4,10 @@ import { SeccionRespaldos } from "./compartidos/SeccionRespaldos";
 import { imprimirConModo } from "./comprobantes/ComprobanteImprimible";
 import { AvisoEnLinea } from "./ui/AvisoEnLinea";
 import { DateRangePicker } from "./ui/DateRangePicker";
+import { KpiStrip, type KpiItem } from "./ui/KpiStrip";
+import { PageHeader } from "./ui/PageHeader";
+import { SeccionCard } from "./ui/SeccionCard";
+import { TablaDatos } from "./ui/TablaDatos";
 import { usePerfil } from "../lib/ContextoPerfil";
 import { useSesion } from "../lib/ContextoSesion";
 import {
@@ -23,6 +27,13 @@ import {
   generarReportePnl,
   type ReportePnl,
 } from "../lib/reportes_impresion";
+
+function calcularParticipacionBps(montoCentavos: number, totalCentavos: number): number {
+  if (totalCentavos <= 0 || montoCentavos <= 0) return 0;
+  const monto = BigInt(montoCentavos);
+  const total = BigInt(totalCentavos);
+  return Number((monto * 10000n + total / 2n) / total);
+}
 
 export function PanelReportes() {
   const { moduloActivo } = usePerfil();
@@ -70,16 +81,46 @@ export function PanelReportes() {
     }
   }
 
-  const maxMedio = reporte
-    ? reporte.medios_pago.reduce((m, it) => Math.max(m, it.total_centavos), 1)
-    : 1;
+  const totalMediosCentavos = reporte
+    ? reporte.medios_pago.reduce((acc, m) => acc + m.total_centavos, 0)
+    : 0;
+
+  const kpiItems: KpiItem[] = reporte
+    ? [
+        {
+          clave: "ventas-netas",
+          etiqueta: "Ventas netas",
+          valor: formatearCentavosEs(reporte.ventas_netas_centavos),
+          detalle: `${formatearEnteroEs(reporte.cantidad_ventas)} ${pluralEs(reporte.cantidad_ventas, "ticket", "tickets")} · Dev: ${formatearCentavosEs(reporte.devoluciones_centavos)}`,
+        },
+        {
+          clave: "cmv-neto",
+          etiqueta: "CMV neto",
+          valor: formatearCentavosEs(reporte.cmv_neto_centavos),
+          detalle: `Utilidad bruta: ${formatearCentavosEs(reporte.utilidad_bruta_centavos)} (${formatearBpsEs(reporte.margen_bruto_bps, 1)})`,
+        },
+        {
+          clave: "gastos-operativos",
+          etiqueta: "Gastos operativos",
+          valor: formatearCentavosEs(reporte.gastos_operativos_centavos),
+          detalle: "Sin duplicar compras a proveedores",
+        },
+        {
+          clave: "resultado-neto",
+          etiqueta: "Resultado neto",
+          valor: formatearCentavosEs(reporte.resultado_neto_centavos),
+          detalle: `Margen neto: ${formatearBpsEs(reporte.margen_neto_bps, 1)}`,
+          tono: reporte.resultado_neto_centavos < 0 ? "err" : "ok",
+        },
+      ]
+    : [];
 
   return (
     <div className="form-stack">
-      <div className="encabezado-pagina">
-        <h1>Reportes y copias de seguridad</h1>
-        <p>Resumen de ventas netas, costos, gastos, ranking de productos y respaldos.</p>
-      </div>
+      <PageHeader
+        titulo="Reportes y copias de seguridad"
+        subtitulo="Resumen de ventas netas, costos, gastos, ranking de productos y respaldos."
+      />
 
       {mensaje && (
         <AvisoEnLinea tono={mensaje.tipo} descartable onDescartar={() => setMensaje(null)}>
@@ -87,279 +128,260 @@ export function PanelReportes() {
         </AvisoEnLinea>
       )}
 
-      <div className="panel-dos-columnas solo-wide">
-      <div className="form-stack">
+      <SeccionCard
+        titulo="Período y exportación"
+        className="no-print"
+        acciones={
+          <div className="toolbar-inline">
+            <button type="button" className="btn btn-primario btn-sm" onClick={() => void cargar()}>
+              <BarChart3 size={14} aria-hidden="true" />
+              <span>Actualizar reporte</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void manejarExportar("ventas")}
+            >
+              <FileSpreadsheet size={14} aria-hidden="true" />
+              <span>CSV Ventas</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void manejarExportar("stock")}
+            >
+              <FileSpreadsheet size={14} aria-hidden="true" />
+              <span>CSV Stock</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void manejarExportar("pnl")}
+            >
+              <FileSpreadsheet size={14} aria-hidden="true" />
+              <span>CSV Resultados</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => imprimirConModo("reporte-a4")}
+            >
+              <Printer size={14} aria-hidden="true" />
+              <span>Imprimir A4</span>
+            </button>
+          </div>
+        }
+      >
+        <DateRangePicker
+          desde={desde}
+          hasta={hasta}
+          onChange={(d, h) => {
+            setDesde(d);
+            setHasta(h);
+          }}
+        />
+      </SeccionCard>
+
       {reporte && (
         <>
-          <section className="metric-grid" aria-label="Indicadores de estado de resultados">
-            <div className="metric-cell">
-              <div className="metric-lbl">Ventas netas</div>
-              <div className="metric-val">{formatearCentavosEs(reporte.ventas_netas_centavos)}</div>
-              <div className="metric-sub">
-                {formatearEnteroEs(reporte.cantidad_ventas)}{" "}
-                {pluralEs(reporte.cantidad_ventas, "ticket", "tickets")} · Dev:{" "}
-                {formatearCentavosEs(reporte.devoluciones_centavos)}
-              </div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">CMV neto</div>
-              <div className="metric-val">{formatearCentavosEs(reporte.cmv_neto_centavos)}</div>
-              <div className="metric-sub">
-                Utilidad bruta: {formatearCentavosEs(reporte.utilidad_bruta_centavos)} (
-                {formatearBpsEs(reporte.margen_bruto_bps, 1)})
-              </div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Gastos operativos</div>
-              <div className="metric-val">
-                {formatearCentavosEs(reporte.gastos_operativos_centavos)}
-              </div>
-              <div className="metric-sub">Sin duplicar compras a proveedores</div>
-            </div>
-            <div className="metric-cell">
-              <div className="metric-lbl">Resultado neto</div>
-              <div
-                className="metric-val"
-                style={
-                  reporte.resultado_neto_centavos < 0 ? { color: "var(--err-text)" } : undefined
-                }
-              >
-                {formatearCentavosEs(reporte.resultado_neto_centavos)}
-              </div>
-              <div className="metric-sub">
-                Margen neto: {formatearBpsEs(reporte.margen_neto_bps, 1)}
-              </div>
-            </div>
-          </section>
+          <KpiStrip items={kpiItems} etiqueta="Indicadores de estado de resultados" />
 
-          <section className="card form-stack">
-            <h2>Desglose por medio de pago</h2>
-              {reporte.medios_pago.length > 0 && (
-                <div
-                  className="barras-reporte-lista"
-                  role="list"
-                  aria-label="Gráfico de ventas por medio de pago"
-                >
-                  {reporte.medios_pago.map((m) => {
-                    const pct =
-                      maxMedio > 0
-                        ? Math.max(2, Math.min(100, Math.trunc((m.total_centavos * 100) / maxMedio)))
-                        : 0;
-                    const label = etiquetaMedioPago(m.medio_pago_codigo);
-                    return (
-                      <div
-                        key={m.medio_pago_codigo}
-                        className="barras-reporte-fila"
-                        role="listitem"
-                        title={`${label}: ${formatearCentavosEs(m.total_centavos)}`}
-                      >
-                        <span className="barras-reporte-etiqueta">{label}</span>
-                        <div className="barras-reporte-pista" aria-hidden="true">
-                          <div className="barras-reporte-relleno" style={{ width: `${pct}%` }} />
-                        </div>
-                        <span className="mono barras-reporte-monto">
-                          {formatearCentavosEs(m.total_centavos)}
-                        </span>
-                      </div>
-                    );
-                  })}
+          <div className="grid-12">
+            <SeccionCard titulo="Desglose por medio de pago" className="col-span-6">
+              <TablaDatos
+                ariaLabel="Medios de pago"
+                filas={reporte.medios_pago}
+                obtenerClave={(m) => m.medio_pago_codigo}
+                vacio="Sin ventas en el período."
+                columnas={[
+                  {
+                    clave: "medio",
+                    titulo: "Medio",
+                    render: (m) => etiquetaMedioPago(m.medio_pago_codigo),
+                  },
+                  {
+                    clave: "pagos",
+                    titulo: "Pagos",
+                    tipo: "numero",
+                    render: (m) => formatearEnteroEs(m.cantidad_pagos),
+                  },
+                  {
+                    clave: "participacion",
+                    titulo: "Participación",
+                    tipo: "numero",
+                    ocultarEnMovil: true,
+                    render: (m) =>
+                      formatearBpsEs(
+                        calcularParticipacionBps(m.total_centavos, totalMediosCentavos),
+                        1,
+                      ),
+                  },
+                  {
+                    clave: "total",
+                    titulo: "Total",
+                    tipo: "numero",
+                    nowrap: true,
+                    render: (m) => formatearCentavosEs(m.total_centavos),
+                  },
+                ]}
+              />
+            </SeccionCard>
+
+            <SeccionCard titulo="Valorización de inventario" className="col-span-6">
+              <div className="form-grid-2">
+                <div className="metric-cell">
+                  <div className="metric-lbl">A costo</div>
+                  <div className="metric-val metric-val-compacta">
+                    {formatearCentavosEs(reporte.inventario_costo_centavos)}
+                  </div>
                 </div>
-              )}
-              <div className="table-wrap" tabIndex={0} role="region" aria-label="Medios de pago">
-                <table className="data">
-                  <thead>
-                    <tr>
-                      <th>Medio</th>
-                      <th>Pagos</th>
-                      <th>Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {reporte.medios_pago.map((m) => (
-                      <tr key={m.medio_pago_codigo}>
-                        <td>{etiquetaMedioPago(m.medio_pago_codigo)}</td>
-                        <td className="mono">{formatearEnteroEs(m.cantidad_pagos)}</td>
-                        <td className="mono nowrap">{formatearCentavosEs(m.total_centavos)}</td>
-                      </tr>
-                    ))}
-                    {reporte.medios_pago.length === 0 && (
-                      <tr>
-                        <td colSpan={3} className="texto-suave">
-                          Sin ventas en el período.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
+                <div className="metric-cell">
+                  <div className="metric-lbl">A precio de venta</div>
+                  <div className="metric-val metric-val-compacta">
+                    {formatearCentavosEs(reporte.inventario_venta_centavos)}
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-lbl">Alertas stock bajo</div>
+                  <div
+                    className={`metric-val metric-val-compacta ${reporte.alertas_stock.length > 0 ? "warn" : "ok"}`}
+                  >
+                    {formatearEnteroEs(reporte.alertas_stock.length)}
+                  </div>
+                </div>
+                {(lotesActivos || reporte.alertas_vencimiento.length > 0) && (
+                  <div className="metric-cell">
+                    <div className="metric-lbl">Lotes por vencer (30 d.)</div>
+                    <div
+                      className={`metric-val metric-val-compacta ${reporte.alertas_vencimiento.length > 0 ? "warn" : "ok"}`}
+                    >
+                      {formatearEnteroEs(reporte.alertas_vencimiento.length)}
+                    </div>
+                  </div>
+                )}
               </div>
-          </section>
+            </SeccionCard>
+          </div>
+
+          <SeccionCard titulo="Ranking ABC de productos">
+            <TablaDatos
+              ariaLabel="Ranking ABC"
+              filas={reporte.ranking_abc}
+              obtenerClave={(r) => r.sku}
+              vacio="Sin datos para ranking ABC."
+              columnas={[
+                {
+                  clave: "clase",
+                  titulo: "Clase",
+                  tipo: "estado",
+                  render: (r) => (
+                    <span
+                      className={`chip ${r.clase_abc === "A" ? "ok" : r.clase_abc === "B" ? "info" : ""}`}
+                    >
+                      {r.clase_abc}
+                    </span>
+                  ),
+                },
+                {
+                  clave: "sku",
+                  titulo: "SKU",
+                  tipo: "codigo",
+                  render: (r) => r.sku,
+                },
+                {
+                  clave: "nombre",
+                  titulo: "Producto",
+                  render: (r) => <span dir="auto">{r.nombre}</span>,
+                },
+                {
+                  clave: "cantidad",
+                  titulo: "Cantidad",
+                  tipo: "numero",
+                  render: (r) => formatearMilesimasEs(r.cantidad_milli),
+                },
+                {
+                  clave: "facturacion",
+                  titulo: "Facturación",
+                  tipo: "numero",
+                  render: (r) => formatearCentavosEs(r.facturacion_centavos),
+                },
+                {
+                  clave: "participacion",
+                  titulo: "Participación",
+                  tipo: "numero",
+                  render: (r) => formatearBpsEs(r.participacion_bps, 1),
+                },
+              ]}
+            />
+          </SeccionCard>
 
           {reporte.alertas_stock.length > 0 && (
-            <section className="card">
-              <h2>Alertas de stock bajo ({reporte.alertas_stock.length})</h2>
-              <div className="table-wrap" tabIndex={0} role="region" aria-label="Alertas de stock bajo">
-                <table className="data">
-                  <thead>
-                    <tr>
-                      <th>SKU</th>
-                      <th>Producto</th>
-                      <th>Stock actual</th>
-                      <th>Mínimo</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {reporte.alertas_stock.map((a) => (
-                      <tr key={a.producto_id}>
-                        <td className="mono">{a.sku}</td>
-                        <td dir="auto">{a.nombre}</td>
-                        <td className="mono">{formatearMilesimasEs(a.stock_milli)}</td>
-                        <td className="mono">{formatearMilesimasEs(a.stock_min_milli)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+            <SeccionCard titulo={`Alertas de stock bajo (${reporte.alertas_stock.length})`}>
+              <TablaDatos
+                ariaLabel="Alertas de stock bajo"
+                filas={reporte.alertas_stock}
+                obtenerClave={(a) => a.producto_id}
+                vacio="Sin alertas de stock bajo."
+                columnas={[
+                  { clave: "sku", titulo: "SKU", tipo: "codigo", render: (a) => a.sku },
+                  {
+                    clave: "nombre",
+                    titulo: "Producto",
+                    render: (a) => <span dir="auto">{a.nombre}</span>,
+                  },
+                  {
+                    clave: "stock",
+                    titulo: "Stock actual",
+                    tipo: "numero",
+                    render: (a) => formatearMilesimasEs(a.stock_milli),
+                  },
+                  {
+                    clave: "minimo",
+                    titulo: "Mínimo",
+                    tipo: "numero",
+                    render: (a) => formatearMilesimasEs(a.stock_min_milli),
+                  },
+                ]}
+              />
+            </SeccionCard>
           )}
 
           {(lotesActivos || reporte.alertas_vencimiento.length > 0) &&
             reporte.alertas_vencimiento.length > 0 && (
-              <section className="card">
-                <h2>Lotes próximos a vencer ({reporte.alertas_vencimiento.length})</h2>
-                <div className="table-wrap" tabIndex={0} role="region" aria-label="Lotes por vencer">
-                  <table className="data">
-                    <thead>
-                      <tr>
-                        <th>SKU</th>
-                        <th>Producto</th>
-                        <th>Lote</th>
-                        <th>Vence el</th>
-                        <th>Cantidad</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {reporte.alertas_vencimiento.map((l, idx) => (
-                        <tr key={`${l.sku}-${l.lote}-${idx}`}>
-                          <td className="mono">{l.sku}</td>
-                          <td dir="auto">{l.nombre}</td>
-                          <td className="mono">{l.lote}</td>
-                          <td className="mono">{l.vence_el}</td>
-                          <td className="mono">{formatearMilesimasEs(l.cantidad_milli)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+              <SeccionCard
+                titulo={`Lotes próximos a vencer (${reporte.alertas_vencimiento.length})`}
+              >
+                <TablaDatos
+                  ariaLabel="Lotes por vencer"
+                  filas={reporte.alertas_vencimiento}
+                  obtenerClave={(l, idx) => `${l.sku}-${l.lote}-${idx}`}
+                  vacio="Sin lotes próximos a vencer."
+                  columnas={[
+                    { clave: "sku", titulo: "SKU", tipo: "codigo", render: (l) => l.sku },
+                    {
+                      clave: "nombre",
+                      titulo: "Producto",
+                      render: (l) => <span dir="auto">{l.nombre}</span>,
+                    },
+                    { clave: "lote", titulo: "Lote", tipo: "codigo", render: (l) => l.lote },
+                    {
+                      clave: "vence",
+                      titulo: "Vence el",
+                      tipo: "codigo",
+                      render: (l) => l.vence_el,
+                    },
+                    {
+                      clave: "cantidad",
+                      titulo: "Cantidad",
+                      tipo: "numero",
+                      render: (l) => formatearMilesimasEs(l.cantidad_milli),
+                    },
+                  ]}
+                />
+              </SeccionCard>
             )}
-
-          <section className="card">
-            <h2>Ranking ABC de productos</h2>
-            <div className="table-wrap" tabIndex={0} role="region" aria-label="Ranking ABC">
-              <table className="data">
-                <thead>
-                  <tr>
-                    <th>Clase</th>
-                    <th>SKU</th>
-                    <th>Producto</th>
-                    <th>Cantidad</th>
-                    <th>Facturación</th>
-                    <th>Participación</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {reporte.ranking_abc.map((r) => (
-                    <tr key={r.sku}>
-                      <td>
-                        <span
-                          className={`chip ${r.clase_abc === "A" ? "ok" : r.clase_abc === "B" ? "info" : ""}`}
-                        >
-                          {r.clase_abc}
-                        </span>
-                      </td>
-                      <td className="mono">{r.sku}</td>
-                      <td dir="auto">{r.nombre}</td>
-                      <td className="mono">{formatearMilesimasEs(r.cantidad_milli)}</td>
-                      <td className="mono">{formatearCentavosEs(r.facturacion_centavos)}</td>
-                      <td className="mono">{formatearBpsEs(r.participacion_bps, 1)}</td>
-                    </tr>
-                  ))}
-                  {reporte.ranking_abc.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="texto-suave">
-                        Sin datos para ranking ABC.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
         </>
       )}
-      </div>
-
-      <div className="form-stack no-print">
-        <section className="card no-print form-stack">
-          <h2>Período y exportación</h2>
-          <DateRangePicker
-            desde={desde}
-            hasta={hasta}
-            onChange={(d, h) => {
-              setDesde(d);
-              setHasta(h);
-            }}
-          />
-          <div className="form-stack">
-            <button type="button" className="btn btn-primario" onClick={() => void cargar()}>
-              <BarChart3 size={15} aria-hidden="true" /> Actualizar reporte
-            </button>
-            <div className="acciones-fila">
-              <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("ventas")}>
-                <FileSpreadsheet size={14} aria-hidden="true" /> CSV Ventas
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("stock")}>
-                <FileSpreadsheet size={14} aria-hidden="true" /> CSV Stock
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => void manejarExportar("pnl")}>
-                <FileSpreadsheet size={14} aria-hidden="true" /> CSV Resultados
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => imprimirConModo("reporte-a4")}
-              >
-                <Printer size={14} aria-hidden="true" /> Imprimir A4
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {reporte && (
-          <section className="card form-stack">
-            <h2>Valorización de inventario</h2>
-            <p>
-              A costo:{" "}
-              <strong className="mono">
-                {formatearCentavosEs(reporte.inventario_costo_centavos)}
-              </strong>
-            </p>
-            <p>
-              A precio de venta:{" "}
-              <strong className="mono">
-                {formatearCentavosEs(reporte.inventario_venta_centavos)}
-              </strong>
-            </p>
-            <p className="texto-suave">
-              Alertas stock bajo: {formatearEnteroEs(reporte.alertas_stock.length)}
-              {lotesActivos || reporte.alertas_vencimiento.length > 0
-                ? ` · Lotes por vencer (30 d.): ${formatearEnteroEs(reporte.alertas_vencimiento.length)}`
-                : ""}
-            </p>
-          </section>
-        )}
-      </div>
-      </div>
 
       <SeccionRespaldos puedeBackup={puedeBackup} ocultarEnImpresion />
     </div>

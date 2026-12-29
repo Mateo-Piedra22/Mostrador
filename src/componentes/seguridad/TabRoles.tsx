@@ -1,5 +1,6 @@
 import { useMemo, type FormEvent } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Shield, Trash2 } from "lucide-react";
+import { SeccionCard } from "../ui/SeccionCard";
 import type { PermisoInfo, RolDetalle } from "../../lib/seguridad";
 
 export function TabRoles({
@@ -10,6 +11,7 @@ export function TabRoles({
   rNombre,
   rDesc,
   rPermisos,
+  guardando = false,
   onSeleccionarRol,
   onNuevoRol,
   onChangeCodigo,
@@ -26,6 +28,7 @@ export function TabRoles({
   rNombre: string;
   rDesc: string;
   rPermisos: string[];
+  guardando?: boolean | undefined;
   onSeleccionarRol: (rol: RolDetalle) => void;
   onNuevoRol: () => void;
   onChangeCodigo: (v: string) => void;
@@ -48,95 +51,122 @@ export function TabRoles({
   const rolActual = roles.find((r) => r.id === rolSelId) ?? null;
 
   return (
-    <section className="card form-stack" aria-label="Roles y matriz de permisos">
-      <div className="acciones-fila">
+    <div className="config-rail-layout">
+      <aside className="config-rail-nav" aria-label="Roles disponibles">
         {roles.map((r) => (
           <button
             key={r.id}
             type="button"
-            className={`btn btn-sm ${rolSelId === r.id ? "btn-primario" : ""}`}
+            className={`config-rail-item ${rolSelId === r.id ? "activo" : ""}`}
+            aria-pressed={rolSelId === r.id}
             onClick={() => onSeleccionarRol(r)}
           >
-            {r.nombre} ({r.permisos.length})
+            <Shield size={14} aria-hidden="true" />
+            <span>
+              {r.nombre} ({r.permisos.length})
+            </span>
           </button>
         ))}
         <button type="button" className="btn btn-sm" onClick={onNuevoRol}>
           <Plus size={14} aria-hidden="true" />
           <span>Nuevo rol</span>
         </button>
-      </div>
+      </aside>
 
-      <form onSubmit={onGuardar} className="form-stack">
-        <div className="form-grid">
-          <div className="campo">
-            <label htmlFor="r-codigo">Código interno</label>
-            <input
-              id="r-codigo"
-              type="text"
-              spellCheck={false}
-              value={rCodigo}
-              disabled={Boolean(rolActual?.sistema)}
-              onChange={(e) => onChangeCodigo(e.target.value)}
-              placeholder="encargado_turno"
-              required
-            />
-          </div>
-          <div className="campo">
-            <label htmlFor="r-nombre">Nombre visible</label>
-            <input
-              id="r-nombre"
-              type="text"
-              value={rNombre}
-              onChange={(e) => onChangeNombre(e.target.value)}
-              placeholder="Encargado de turno"
-              required
-            />
-          </div>
-        </div>
-        <div className="campo">
-          <label htmlFor="r-desc">Descripción</label>
-          <input
-            id="r-desc"
-            type="text"
-            value={rDesc}
-            onChange={(e) => onChangeDesc(e.target.value)}
-            placeholder="Alcance operativo del rol"
-          />
-        </div>
+      <div className="config-rail-contenido">
+        <SeccionCard
+          titulo={rolActual ? `Rol: ${rolActual.nombre}` : "Nuevo rol personalizado"}
+          subtitulo={
+            rolActual?.sistema
+              ? "Rol del sistema: el código interno está protegido, pero podés ajustar sus permisos."
+              : "Definí identidad y permisos operativos del rol."
+          }
+          acciones={
+            rolActual && !rolActual.sistema ? (
+              <button
+                type="button"
+                className="btn btn-peligro btn-sm"
+                onClick={() => onPedirEliminar(rolActual)}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                <span>Eliminar rol</span>
+              </button>
+            ) : undefined
+          }
+        >
+          <form onSubmit={onGuardar} className="form-stack">
+            <div className="form-grid-2">
+              <div className="campo">
+                <label htmlFor="r-codigo">Código interno</label>
+                <input
+                  id="r-codigo"
+                  type="text"
+                  className="mono"
+                  spellCheck={false}
+                  value={rCodigo}
+                  disabled={Boolean(rolActual?.sistema)}
+                  onChange={(e) => onChangeCodigo(e.target.value)}
+                  placeholder="encargado_turno"
+                  required
+                />
+              </div>
+              <div className="campo">
+                <label htmlFor="r-nombre">Nombre visible</label>
+                <input
+                  id="r-nombre"
+                  type="text"
+                  value={rNombre}
+                  onChange={(e) => onChangeNombre(e.target.value)}
+                  placeholder="Encargado de turno"
+                  required
+                />
+              </div>
+            </div>
 
-        <div className="modulos-grid">
-          {gruposPermisos.map(([grupo, lista]) => (
-            <fieldset key={grupo} className="grupo-permisos">
-              <legend>{grupo}</legend>
-              {lista.map((p) => (
-                <label key={p.codigo} className="check-inline">
-                  <input
-                    type="checkbox"
-                    checked={rPermisos.includes(p.codigo)}
-                    onChange={() => onAlternarPermiso(p.codigo)}
-                  />
-                  <span>
-                    <strong>{p.nombre}</strong>
-                    <small>{p.descripcion}</small>
-                  </span>
-                </label>
+            <div className="campo">
+              <label htmlFor="r-desc">Descripción</label>
+              <input
+                id="r-desc"
+                type="text"
+                value={rDesc}
+                onChange={(e) => onChangeDesc(e.target.value)}
+                placeholder="Alcance operativo del rol"
+              />
+            </div>
+
+            <div className="form-grid-2 grid-stretch">
+              {gruposPermisos.map(([grupo, lista]) => (
+                <fieldset key={grupo} className="grupo-permisos">
+                  <legend>{grupo}</legend>
+                  {lista.map((p) => (
+                    <label key={p.codigo} className="check-inline">
+                      <input
+                        type="checkbox"
+                        checked={rPermisos.includes(p.codigo)}
+                        onChange={() => onAlternarPermiso(p.codigo)}
+                      />
+                      <span>
+                        <strong>{p.nombre}</strong>
+                        <small>{p.descripcion}</small>
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
               ))}
-            </fieldset>
-          ))}
-        </div>
+            </div>
 
-        <div className="acciones-fila">
-          <button type="submit" className="btn btn-primario">
-            {rolSelId ? "Guardar permisos del rol" : "Crear rol"}
-          </button>
-          {rolActual && !rolActual.sistema && (
-            <button type="button" className="btn" onClick={() => onPedirEliminar(rolActual)}>
-              <Trash2 size={15} aria-hidden="true" />
-              <span>Eliminar rol</span>
-            </button>
-          )}
-        </div>
-      </form>
-    </section>
+            <div className="acciones-fila">
+              <button type="submit" className="btn btn-primario" disabled={guardando}>
+                {guardando
+                  ? "Guardando…"
+                  : rolSelId
+                    ? "Guardar permisos del rol"
+                    : "Crear rol"}
+              </button>
+            </div>
+          </form>
+        </SeccionCard>
+      </div>
+    </div>
   );
 }

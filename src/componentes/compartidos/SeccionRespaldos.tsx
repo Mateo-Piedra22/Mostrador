@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { HardDriveDownload, RotateCcw } from "lucide-react";
 import { DialogoConfirmacion } from "../ui/DialogoConfirmacion";
+import { SeccionCard } from "../ui/SeccionCard";
 import { TablaDatos } from "../ui/TablaDatos";
 import { notificar } from "../../lib/avisos";
 import { formatearTamanoBytesEs, parsearEnteroNoNegativo } from "../../lib/dinero";
@@ -151,15 +152,11 @@ export function SeccionRespaldos({
   }
 
   return (
-    <section
-      className={`card form-stack ${ocultarEnImpresion ? "no-print" : ""}`}
-      aria-label="Respaldos automáticos y restauración"
-    >
-      <div className="card-head">
-        <div>
-          <h2>Copias de seguridad comprimidas</h2>
-          {subtitulo && <p className="texto-suave">{subtitulo}</p>}
-        </div>
+    <SeccionCard
+      titulo="Copias de seguridad comprimidas"
+      subtitulo={subtitulo}
+      className={ocultarEnImpresion ? "no-print" : undefined}
+      acciones={
         <button
           type="button"
           className="btn btn-primario btn-sm"
@@ -169,11 +166,11 @@ export function SeccionRespaldos({
           <HardDriveDownload size={15} aria-hidden="true" />
           <span>Crear respaldo ahora</span>
         </button>
-      </div>
-
+      }
+    >
       {cfgResp && (
         <form className="form-stack" onSubmit={(e) => void manejarGuardarPolitica(e)}>
-          <div className="form-grid">
+          <div className="form-grid-compacta">
             <div className="campo">
               <label htmlFor="ssot-resp-freq">Frecuencia automática (horas)</label>
               <input
@@ -212,7 +209,7 @@ export function SeccionRespaldos({
             </div>
           </div>
 
-          <div className="acciones-fila">
+          <div className="form-grid-2">
             <label className="check-inline">
               <input
                 type="checkbox"
@@ -276,21 +273,23 @@ export function SeccionRespaldos({
         obtenerClave={(b) => b.nombre}
         vacio="Aún no hay respaldos guardados en la carpeta local."
         columnas={[
-          { clave: "nombre", titulo: "Archivo", render: (b) => <span className="mono">{b.nombre}</span> },
+          { clave: "nombre", titulo: "Archivo", tipo: "codigo", render: (b) => b.nombre },
           {
             clave: "tamano",
             titulo: "Tamaño",
-            alineacion: "right",
-            render: (b) => <span className="mono nowrap">{formatearTamanoBytesEs(b.tamano_bytes)}</span>,
+            tipo: "numero",
+            render: (b) => formatearTamanoBytesEs(b.tamano_bytes),
           },
           {
             clave: "fecha",
             titulo: "Última copia",
-            render: (b) => <span className="mono nowrap">{b.creado_en}</span>,
+            tipo: "codigo",
+            render: (b) => b.creado_en,
           },
           {
             clave: "accion",
             titulo: "Acción",
+            tipo: "acciones",
             render: (b) => (
               <button
                 type="button"
@@ -315,10 +314,11 @@ export function SeccionRespaldos({
             : ""
         }
         etiquetaConfirmar="Restaurar respaldo"
+        peligroso
         procesando={procesando}
         onConfirmar={() => void confirmarRestauracion()}
         onCancelar={() => setRespaldoARestaurar(null)}
       />
-    </section>
+    </SeccionCard>
   );
 }
