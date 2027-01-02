@@ -30,7 +30,7 @@ subtle = "2"
 hex = "0.4"
 chacha20poly1305 = { version = "0.10", features = ["alloc"] }
 flate2 = "1"
-base64 = "0.22"
+base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 image-webp = "0.2"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
