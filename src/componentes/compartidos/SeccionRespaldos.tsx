@@ -132,12 +132,12 @@ export function SeccionRespaldos({
       setRespaldoARestaurar(null);
       setPassphraseRestaurar("");
       limpiarIdempotenciaVenta();
-      limpiarTokenSesion();
       try {
-        await detenerServidorEscanerMovil();
+        await detenerServidorEscanerMovil({ silenciarSesionInvalida: true });
       } catch {
-        // Best-effort: la sesión y la BD ya fueron restauradas.
+        // Best-effort: `restaurar_respaldo` ya detuvo el escáner y revocó sesiones en backend.
       }
+      limpiarTokenSesion();
       notificar({
         id: "respaldos-restaurar-ok",
         tono: "exito",

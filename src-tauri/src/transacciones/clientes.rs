@@ -626,9 +626,15 @@ pub fn anonimizar_cliente(
     }
     let alias = format!("Cliente anonimizado #{cliente_id}");
     let reemplazo_pii = "[DATO SUPRIMIDO Ley 25.326]";
+    let doc_limpio = cli.documento.trim();
+    let doc_match_valido = doc_limpio.len() >= 3 && doc_limpio != "0";
     let pii_original: Vec<String> = [
         cli.nombre.trim().to_string(),
-        cli.documento.trim().to_string(),
+        if doc_match_valido {
+            doc_limpio.to_string()
+        } else {
+            String::new()
+        },
         cli.email.trim().to_string(),
         cli.telefono.trim().to_string(),
         cli.direccion.trim().to_string(),
@@ -636,24 +642,75 @@ pub fn anonimizar_cliente(
     .into_iter()
     .filter(|v| v.len() >= 3)
     .collect();
-    let sanitizar = |texto: &str| -> String {
-        let mut out = texto.to_string();
-        for valor in &pii_original {
-            out = out.replace(valor, reemplazo_pii);
-            let minus = valor.to_lowercase();
-            if minus != *valor {
-                out = out.replace(&minus, reemplazo_pii);
+    // Reemplazo seguro respetando límites de palabra para no corromper términos ajenos
+    // (ej. nombre "Ana" no debe mutar "ganancia" ni "anulada").
+    let reemplazar_con_limite = |texto: &str, aguja: &str| -> String {
+        if aguja.is_empty() {
+            return texto.to_string();
+        }
+        let texto_low = texto.to_lowercase();
+        let aguja_low = aguja.to_lowercase();
+        let chars_t: Vec<char> = texto.chars().collect();
+        let chars_tl: Vec<char> = texto_low.chars().collect();
+        let chars_al: Vec<char> = aguja_low.chars().collect();
+        let len_a = chars_al.len();
+        if len_a == 0 || chars_tl.len() < len_a {
+            return texto.to_string();
+        }
+        let mut out = String::with_capacity(texto.len());
+        let mut i = 0;
+        while i < chars_tl.len() {
+            if i + len_a <= chars_tl.len() && chars_tl[i..i + len_a] == chars_al[..] {
+                let antes_ok = i == 0 || !chars_t[i - 1].is_alphanumeric();
+                let despues_ok =
+                    i + len_a == chars_t.len() || !chars_t[i + len_a].is_alphanumeric();
+                if antes_ok && despues_ok {
+                    out.push_str(reemplazo_pii);
+                    i += len_a;
+                    continue;
+                }
             }
+            out.push(chars_t[i]);
+            i += 1;
         }
         out
     };
-    // Preservar respaldo legal ARCA: si el cliente tiene comprobantes con CAE emitido,
+    let sanitizar = |texto: &str| -> String {
+        let mut out = texto.to_string();
+        for valor in &pii_original {
+            out = reemplazar_con_limite(&out, valor);
+        }
+        out
+    };
+    fn sanitizar_valor_json(valor: &mut serde_json::Value, sanitizar_fn: &dyn Fn(&str) -> String) {
+        match valor {
+            serde_json::Value::String(s) => {
+                let nuevo = sanitizar_fn(s);
+                if nuevo != *s {
+                    *s = nuevo;
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    sanitizar_valor_json(item, sanitizar_fn);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (_, v) in map.iter_mut() {
+                    sanitizar_valor_json(v, sanitizar_fn);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Preservar respaldo legal ARCA: si el cliente tiene comprobantes con CAE emitido o en vuelo,
     // conservar nombre, documento, condición IVA y domicilio fiscal en `clientes` y en esas ventas.
     let tiene_facturas_cae: i64 = tx.query_row(
         "SELECT COUNT(*)
          FROM ventas v
          JOIN cola_arca ca ON ca.venta_id = v.id
-         WHERE v.cliente_id = ?1 AND ca.estado = 'emitido' AND TRIM(ca.cae) <> ''",
+         WHERE v.cliente_id = ?1
+           AND ((ca.estado = 'emitido' AND TRIM(ca.cae) <> '') OR ca.estado = 'en_proceso')",
         [cliente_id],
         |r| r.get(0),
     )?;
@@ -689,8 +746,7 @@ pub fn anonimizar_cliente(
            AND NOT EXISTS (
                SELECT 1 FROM cola_arca ca
                WHERE ca.venta_id = ventas.id
-                 AND ca.estado = 'emitido'
-                 AND TRIM(ca.cae) <> ''
+                 AND ((ca.estado = 'emitido' AND TRIM(ca.cae) <> '') OR ca.estado = 'en_proceso')
            )",
         params![alias, cliente_id],
     )?;
@@ -699,7 +755,8 @@ pub fn anonimizar_cliente(
         params![alias, cliente_id],
     )?;
 
-    // M8: completar anonimización Ley 25.326 en auditoría, carritos activos y cola ARCA pendiente.
+    // M8: completar anonimización Ley 25.326 en auditoría, carritos activos y cola ARCA pendiente
+    // sin corromper JSON ni comprobantes clase A pendientes de emisión.
     if !pii_original.is_empty() {
         let filas_aud: Vec<(i64, String)> = {
             let mut stmt = tx.prepare("SELECT id, detalle FROM auditoria")?;
@@ -725,47 +782,66 @@ pub fn anonimizar_cliente(
             rows
         };
         for (car_id, estado_json) in carritos {
-            let mut nuevo = sanitizar(&estado_json);
             if let Ok(mut valor) = serde_json::from_str::<serde_json::Value>(&estado_json) {
                 if valor.get("cliente_id").and_then(|v| v.as_i64()) == Some(cliente_id) {
                     if let Some(obj) = valor.as_object_mut() {
                         obj.insert("cliente_id".to_string(), serde_json::Value::Null);
                     }
-                    if let Ok(serializado) = serde_json::to_string(&valor) {
-                        nuevo = sanitizar(&serializado);
+                }
+                sanitizar_valor_json(&mut valor, &sanitizar);
+                if let Ok(serializado) = serde_json::to_string(&valor) {
+                    if serializado != estado_json {
+                        tx.execute(
+                            "UPDATE carritos_activos SET estado_json = ?1 WHERE id = ?2",
+                            params![serializado, car_id],
+                        )?;
                     }
                 }
             }
-            if nuevo != estado_json {
-                tx.execute(
-                    "UPDATE carritos_activos SET estado_json = ?1 WHERE id = ?2",
-                    params![nuevo, car_id],
-                )?;
-            }
         }
-        let cola_pendiente: Vec<(i64, String)> = {
+        let cola_pendiente: Vec<(i64, i64, String)> = if doc_match_valido {
             let mut stmt = tx.prepare(
-                "SELECT id, payload_json FROM cola_arca
+                "SELECT id, tipo_comprobante, payload_json FROM cola_arca
                  WHERE estado = 'pendiente'
                    AND (doc_nro = ?1
                         OR venta_id IN (SELECT id FROM ventas WHERE cliente_id = ?2))",
             )?;
             let rows = stmt
-                .query_map(params![cli.documento, cliente_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
+                .query_map(params![doc_limpio, cliente_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        } else {
+            let mut stmt = tx.prepare(
+                "SELECT id, tipo_comprobante, payload_json FROM cola_arca
+                 WHERE estado = 'pendiente'
+                   AND venta_id IN (SELECT id FROM ventas WHERE cliente_id = ?1)",
+            )?;
+            let rows = stmt
+                .query_map(params![cliente_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
-        for (cola_id, payload_json) in cola_pendiente {
-            let limpio = sanitizar(&payload_json);
-            tx.execute(
-                "UPDATE cola_arca
-                 SET payload_json = ?1, doc_nro = '0', doc_tipo = 99,
-                     condicion_iva_receptor_id = 5
-                 WHERE id = ?2 AND estado = 'pendiente'",
-                params![limpio, cola_id],
-            )?;
+        for (cola_id, tipo_cbte, payload_json) in cola_pendiente {
+            // Nunca degradar a Consumidor Final comprobantes clase A (1, 2, 3), ya que ARCA los rechaza.
+            if matches!(tipo_cbte, 1..=3) {
+                continue;
+            }
+            if let Ok(mut valor) = serde_json::from_str::<serde_json::Value>(&payload_json) {
+                sanitizar_valor_json(&mut valor, &sanitizar);
+                if let Ok(limpio) = serde_json::to_string(&valor) {
+                    tx.execute(
+                        "UPDATE cola_arca
+                         SET payload_json = ?1, doc_nro = '0', doc_tipo = 99,
+                             condicion_iva_receptor_id = 5
+                         WHERE id = ?2 AND estado = 'pendiente'",
+                        params![limpio, cola_id],
+                    )?;
+                }
+            }
         }
     }
 

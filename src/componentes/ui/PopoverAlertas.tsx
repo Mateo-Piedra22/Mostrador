@@ -8,7 +8,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSP
 import { createPortal } from "react-dom";
 import { AlertTriangle, Bell, Download, Info, RefreshCw, RotateCcw, X } from "lucide-react";
 import { TOPES_NORMATIVOS } from "../../lib/constantes";
-import type { VistaApp } from "../../lib/navegacion";
+import { solicitarTabConfiguracion, type VistaApp } from "../../lib/navegacion";
 import type { AlertaId, AlertasOperativas } from "../../lib/soporte";
 import type { EstadoActualizacion } from "../../lib/tauri";
 import { DialogoConfirmacion } from "./DialogoConfirmacion";
@@ -289,6 +289,7 @@ export function PopoverAlertas({
           accionLabel: "Respaldos",
           onAccion: () => {
             setAbierto(false);
+            solicitarTabConfiguracion("respaldos");
             onIrAVista("configuracion");
           },
         });

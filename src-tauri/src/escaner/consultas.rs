@@ -303,11 +303,11 @@ pub fn registrar_conteo_movil_idempotente(
         ));
     }
     let qty = cantidad_milli;
-    // Baja: resolver también SKU de variante y etiquetas EAN-13 de balanza.
+    // Baja: resolver también SKU de variante y etiquetas EAN-13 de balanza (PLU normalizado y crudo).
     let cfg_bal = crate::catalogo::balanza::obtener_config_balanza(conn)?;
     let cod_balanza = crate::catalogo::balanza::parsear_ean13_balanza(cod, &cfg_bal)
         .filter(|lec| lec.digito_verificador_valido)
-        .map(|lec| lec.codigo_plu);
+        .map(|lec| (lec.codigo_plu, lec.codigo_plu_raw));
     let mut prod: Option<(i64, String, String)> = conn
         .query_row(
             "SELECT p.id, p.sku, p.nombre
@@ -338,19 +338,20 @@ pub fn registrar_conteo_movil_idempotente(
             .optional()?;
     }
     if prod.is_none() {
-        if let Some(plu) = cod_balanza {
+        if let Some((plu, plu_raw)) = cod_balanza {
             prod = conn
                 .query_row(
                     "SELECT p.id, p.sku, p.nombre
                      FROM productos p
                      WHERE p.activo = 1
                        AND (LOWER(p.sku) = LOWER(?1)
+                            OR LOWER(p.sku) = LOWER(?2)
                             OR EXISTS (
                                 SELECT 1 FROM producto_codigos_barras cb
-                                WHERE cb.producto_id = p.id AND cb.codigo = ?1
+                                WHERE cb.producto_id = p.id AND (cb.codigo = ?1 OR cb.codigo = ?2)
                             ))
                      LIMIT 1",
-                    [plu],
+                    params![plu, plu_raw],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
@@ -529,6 +530,7 @@ pub fn aplicar_conteo_movil(
     }
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let cfg_bal = crate::catalogo::balanza::obtener_config_balanza(&tx)?;
     let ahora = ahora_local_iso();
     let mut vistos = HashSet::new();
     let mut grupos: std::collections::BTreeMap<i64, GrupoConteo> =
@@ -561,17 +563,55 @@ pub fn aplicar_conteo_movil(
         }
         let pid = match pid_opt {
             Some(p) => Some(p),
-            None => tx
-                .query_row(
-                    "SELECT p.id FROM productos p
-                     WHERE p.activo = 1
-                       AND (LOWER(p.sku) = LOWER(?1)
-                            OR EXISTS (SELECT 1 FROM producto_codigos_barras cb WHERE cb.producto_id = p.id AND cb.codigo = ?1))
-                     LIMIT 1",
-                    [&codigo],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()?,
+            None => {
+                let mut encontrado: Option<i64> = tx
+                    .query_row(
+                        "SELECT p.id FROM productos p
+                         WHERE p.activo = 1
+                           AND (LOWER(p.sku) = LOWER(?1)
+                                OR EXISTS (SELECT 1 FROM producto_codigos_barras cb WHERE cb.producto_id = p.id AND cb.codigo = ?1))
+                         LIMIT 1",
+                        [&codigo],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                if encontrado.is_none() {
+                    encontrado = tx
+                        .query_row(
+                            "SELECT p.id FROM producto_variantes v
+                             JOIN productos p ON p.id = v.producto_id
+                             WHERE p.activo = 1 AND v.activa = 1
+                               AND LOWER(v.sku_variante) = LOWER(?1)
+                             LIMIT 1",
+                            [&codigo],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()?;
+                }
+                if encontrado.is_none() {
+                    if let Some(lec) =
+                        crate::catalogo::balanza::parsear_ean13_balanza(&codigo, &cfg_bal)
+                            .filter(|l| l.digito_verificador_valido)
+                    {
+                        encontrado = tx
+                            .query_row(
+                                "SELECT p.id FROM productos p
+                                 WHERE p.activo = 1
+                                   AND (LOWER(p.sku) = LOWER(?1)
+                                        OR LOWER(p.sku) = LOWER(?2)
+                                        OR EXISTS (
+                                            SELECT 1 FROM producto_codigos_barras cb
+                                            WHERE cb.producto_id = p.id AND (cb.codigo = ?1 OR cb.codigo = ?2)
+                                        ))
+                                 LIMIT 1",
+                                params![lec.codigo_plu, lec.codigo_plu_raw],
+                                |r| r.get::<_, i64>(0),
+                            )
+                            .optional()?;
+                    }
+                }
+                encontrado
+            }
         };
         let Some(producto_id) = pid else {
             omitidos_sin_producto += 1;
@@ -660,7 +700,7 @@ pub fn aplicar_conteo_movil(
                 .map(|(_, d)| d.as_str())
                 .unwrap_or("móvil");
             format!(
-                "Conteo móvil #{ref_id} ({}, modo: {disp})",
+                "Conteo móvil #{ref_id} ({}, dispositivo: {disp})",
                 modo_conteo.as_str()
             )
         } else {
@@ -702,6 +742,16 @@ pub fn aplicar_conteo_movil(
         if tiene_lotes_o_series {
             advertencias.push(format!(
                 "'{nombre}' ({sku}) tiene lotes o series activos: se ajustó el stock total, revisá sus lotes/series manualmente."
+            ));
+        }
+        let variantes_activas: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM producto_variantes WHERE producto_id = ?1 AND activa = 1",
+            [producto_id],
+            |r| r.get(0),
+        )?;
+        if variantes_activas > 0 {
+            advertencias.push(format!(
+                "'{nombre}' ({sku}) tiene variantes activas: se ajustó el stock total del producto padre; revisá el stock por variante."
             ));
         }
 

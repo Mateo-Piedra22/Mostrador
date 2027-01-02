@@ -121,8 +121,10 @@ pub fn guardar_par_credenciales_pem(
     let info = parsear_certificado_pem(cert_pem)?;
     validar_pem_clave_privada(key_pem)?;
     verificar_par_certificado_clave(cert_pem, key_pem)?;
-    let (ruta_cert, _) = guardar_credencial_pem(dir_datos, "arca_cert.pem", cert_pem, false)?;
+    // Persistir primero la clave privada (DPAPI) para no sobrescribir el certificado público
+    // en disco si falla el resguardo de la clave y evitar desincronización del par ARCA.
     let (ruta_key, _) = guardar_credencial_pem(dir_datos, "arca_privada.key", key_pem, true)?;
+    let (ruta_cert, _) = guardar_credencial_pem(dir_datos, "arca_cert.pem", cert_pem, false)?;
     Ok((ruta_cert, ruta_key, info))
 }
 

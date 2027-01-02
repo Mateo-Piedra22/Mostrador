@@ -30,7 +30,7 @@ import { aparcarCarrito, confirmarVenta, descartarCarritoEspera, guardarCliente,
 import { calcularTotalLinea } from "../../lib/dinero";
 
 export function usePanelPosEfectos(modelo: PanelPosAccionesModelo) {
-  const { perfil, listasActivas, cuentasCorrientesActivas, puedeDescuento, cfgHid, colaEscanerRef, busqueda, categoriaFiltroId, ocultarSinStock, medios, clientes, setClientes, listaPrecioId, setListaPrecioId, setLineas, setEsperas, setDescuentoTexto, clienteId, setClienteId, nota, setNota, presupuestoId, setPresupuestoId, tramos, setTramos, setAbonadoTexto, tokenAutorizacion, setTokenAutorizacion, setAutorizadoPor, setModalSupAbierto, ultimaVenta, setUltimaVenta, setModalCompAbierto, setCobroModal, setNotaAbierta, setCantidadesDraft, estadoTurno, setVentaToastPendiente, setFocoBusquedaPendiente, searchRef, clienteRef, descRef, descTimerRef, notaTimerRef, notaLineaTimerRef, setCobrando, cobrandoRef, setGenerandoCobro, generandoCobroRef, lineasRef, claveSesion, errorDescuento, descuentoBps, irACaja, cargarCatalogoPos, cargarInicial, lineasConExcesoStock, listaActiva, calculo, faltaClienteRequerido, abonadoCentavos, persistir, procesarCodigoEscaneado } = modelo;
+  const { perfil, listasActivas, cuentasCorrientesActivas, puedeDescuento, cfgHid, colaEscanerRef, busqueda, categoriaFiltroId, ocultarSinStock, medios, clientes, setClientes, listaPrecioId, setListaPrecioId, setLineas, setEsperas, setDescuentoTexto, clienteId, setClienteId, nota, setNota, presupuestoId, setPresupuestoId, tramos, setTramos, abonadoTexto, setAbonadoTexto, tokenAutorizacion, setTokenAutorizacion, setAutorizadoPor, setModalSupAbierto, ultimaVenta, setUltimaVenta, setModalCompAbierto, setCobroModal, setNotaAbierta, setCantidadesDraft, estadoTurno, setVentaToastPendiente, setFocoBusquedaPendiente, searchRef, clienteRef, descRef, descTimerRef, notaTimerRef, notaLineaTimerRef, setCobrando, cobrandoRef, setGenerandoCobro, generandoCobroRef, lineasRef, claveSesion, errorDescuento, descuentoBps, irACaja, cargarCatalogoPos, cargarInicial, lineasConExcesoStock, listaActiva, calculo, faltaClienteRequerido, abonadoCentavos, persistir, procesarCodigoEscaneado } = modelo;
   const manejarCodigoEscaneado = useCallback(
     (codigo: string) => {
       void colaEscanerRef.current.encolar(() => procesarCodigoEscaneado(codigo));
@@ -205,19 +205,23 @@ export function usePanelPosEfectos(modelo: PanelPosAccionesModelo) {
       clienteRef.current?.querySelector("input")?.focus();
       return;
     }
-    if (
-      calculo.hayEfectivo &&
-      calculo.montoEfectivo > 0 &&
-      abonadoCentavos !== null &&
-      abonadoCentavos > 0 &&
-      abonadoCentavos < calculo.montoEfectivo
-    ) {
-      notificar({
-        id: "pos-efectivo-insuficiente",
-        tono: "error",
-        texto: "El efectivo abonado no cubre la porción en efectivo.",
-      });
-      return;
+    if (calculo.hayEfectivo && calculo.montoEfectivo > 0) {
+      if (abonadoTexto.trim() !== "" && abonadoCentavos === null) {
+        notificar({
+          id: "pos-efectivo-invalido",
+          tono: "error",
+          texto: "El importe abonado en efectivo no es válido.",
+        });
+        return;
+      }
+      if (abonadoCentavos !== null && abonadoCentavos > 0 && abonadoCentavos < calculo.montoEfectivo) {
+        notificar({
+          id: "pos-efectivo-insuficiente",
+          tono: "error",
+          texto: "El efectivo abonado no cubre la porción en efectivo.",
+        });
+        return;
+      }
     }
     if (descuentoBps > 0 && !puedeDescuento && !tokenAutorizacion) {
       setModalSupAbierto(true);

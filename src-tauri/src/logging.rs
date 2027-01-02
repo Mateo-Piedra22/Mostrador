@@ -445,6 +445,8 @@ pub fn mostrar_error_fatal(dir_datos: &Path, titulo: &str, mensaje: &str) {
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = "Add-Type -AssemblyName System.Windows.Forms; \
                       [void][System.Windows.Forms.MessageBox]::Show($env:MOSTRADOR_FATAL_MSG, $env:MOSTRADOR_FATAL_TITLE, 'OK', 'Error')";
         if let Err(err) = std::process::Command::new("powershell")
@@ -456,6 +458,7 @@ pub fn mostrar_error_fatal(dir_datos: &Path, titulo: &str, mensaje: &str) {
                 "-Command",
                 script,
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .env("MOSTRADOR_FATAL_TITLE", titulo)
             .env("MOSTRADOR_FATAL_MSG", &msg_san)
             .status()

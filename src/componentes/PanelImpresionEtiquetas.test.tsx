@@ -405,4 +405,74 @@ describe("PanelImpresionEtiquetas", () => {
       ),
     );
   });
+
+  it("limita copias mayores a 40 con aviso explícito en vez de reiniciar silenciosamente a 1", async () => {
+    instalarMockTauri(
+      {
+        listar_productos_catalogo: () => ({
+          items: [],
+          total: 0,
+          offset: 0,
+          limite: 50,
+        }),
+        generar_etiqueta_geometria: (args) => ({
+          formato: "code128",
+          codigo_mostrado: String(args?.["codigo"] ?? "LIM-1"),
+          width: 180,
+          height: 60,
+          bars: [],
+          text: String(args?.["codigo"] ?? "LIM-1"),
+          text_x: 90,
+          text_y: 55,
+          font_size: 11,
+          aria_label: `Etiqueta ${String(args?.["codigo"] ?? "LIM-1")}`,
+        }),
+        obtener_config_escaner_hid: () => ({
+          prefijo: "",
+          sufijo: "",
+          terminador: "ambos",
+          tolerancia_ms: 65,
+          usar_mapa_us: true,
+          sonido_habilitado: true,
+          calibrado: false,
+        }),
+      },
+      { sesion: SESION_ADMIN_MOCK },
+    );
+
+    render(
+      <ProveedorSesion sesion={SESION_ADMIN_MOCK}>
+        <PanelImpresionEtiquetas />
+      </ProveedorSesion>,
+    );
+
+    const inputCopias = await screen.findByLabelText(/Copias \(1–40\)/i);
+    fireEvent.change(inputCopias, { target: { value: "50" } });
+    fireEvent.blur(inputCopias);
+    expect(inputCopias).toHaveValue("40");
+    expect(notificar).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tono: "error",
+        texto: expect.stringMatching(/máximo por etiqueta es 40/i),
+      }),
+    );
+
+    fireEvent.change(inputCopias, { target: { value: "0" } });
+    fireEvent.blur(inputCopias);
+    expect(inputCopias).toHaveValue("1");
+
+    fireEvent.change(screen.getByLabelText(/Código a codificar/i), { target: { value: "LIM-1" } });
+    fireEvent.change(screen.getByLabelText(/Título de la etiqueta/i), { target: { value: "Limite" } });
+    fireEvent.change(inputCopias, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar manual/i }));
+
+    const fila = await screen.findByLabelText(/Copias para Limite/i);
+    fireEvent.change(fila, { target: { value: "55" } });
+    fireEvent.keyDown(fila, { key: "Enter" });
+    expect(fila).toHaveValue("40");
+
+    fireEvent.change(fila, { target: { value: "0" } });
+    fireEvent.keyDown(fila, { key: "Enter" });
+    expect(fila).toHaveValue("1");
+  });
 });

@@ -33,6 +33,7 @@ import {
   listarPresupuestos,
   obtenerCarritoYEsperas,
   obtenerPresupuesto,
+  obtenerTurnoActivo,
   prepararConversionPresupuesto,
   reabrirPresupuesto,
   type EstadoCarrito,
@@ -194,6 +195,15 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
     },
   });
 
+  async function resolverClaveSesionPos(): Promise<string> {
+    try {
+      const turno = await obtenerTurnoActivo();
+      return turno ? `caja-${turno.caja_id}` : "caja-1";
+    } catch {
+      return "caja-1";
+    }
+  }
+
   async function ejecutarConversion(
     p: PresupuestoResumen,
     refrescarPrecios: boolean,
@@ -203,11 +213,12 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
     if (procesando) return;
     setProcesando(true);
     try {
+      const claveSesion = await resolverClaveSesionPos();
       if (aparcarActual) {
-        await aparcarCarrito(`Antes de presupuesto #${p.id}`, aparcarActual);
+        await aparcarCarrito(`Antes de presupuesto #${p.id}`, aparcarActual, claveSesion);
       }
       const carrito = await prepararConversionPresupuesto(p.id, refrescarPrecios, forzarVencido);
-      await guardarCarritoActivo(carrito);
+      await guardarCarritoActivo(carrito, claveSesion);
       setVencidoAConvertir(null);
       setConflictoCarrito(null);
       emitirDatosActualizados();
@@ -225,7 +236,8 @@ export function PanelPresupuestos({ onCargadoEnPos, onNuevo }: Props) {
   async function convertir(p: PresupuestoResumen, refrescarPrecios: boolean) {
     if (procesando) return;
     try {
-      const estado = await obtenerCarritoYEsperas();
+      const claveSesion = await resolverClaveSesionPos();
+      const estado = await obtenerCarritoYEsperas(claveSesion);
       if (estado.activo.lineas.length > 0) {
         setVencidoAConvertir(null);
         setConflictoCarrito({

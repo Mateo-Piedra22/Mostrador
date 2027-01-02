@@ -840,6 +840,11 @@ pub fn guardar_config_impresora(
             "El tipo de conexión debe ser 'navegador', 'tcp' o 'spooler'.".to_string(),
         ));
     }
+    if cfg.tipo_conexion == "tcp" && !matches!(cfg.puerto_tcp, 9100 | 9101) {
+        return Err(ErrorMostrador::Validacion(
+            "El puerto TCP de la impresora debe ser 9100 o 9101.".to_string(),
+        ));
+    }
     let ancho = if cfg.ancho_mm <= 58 { 58 } else { 80 };
     let copias = cfg.copias.clamp(1, 5);
     let cp = cfg.codepage_escpos.clamp(0, 255);

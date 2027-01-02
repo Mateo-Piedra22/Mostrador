@@ -645,3 +645,100 @@ fn tcp_real_preauth_410_rate_limit_extender_y_webapp_r3() -> Result<(), ErrorMos
         Ok(())
     })
 }
+
+#[test]
+fn http1_builder_real_con_timer_sirve_emparejamiento_sin_panico() -> Result<(), ErrorMostrador> {
+    use crate::escaner::servidor::{
+        construir_http1_builder, construir_router_bootstrap_prueba, construir_router_prueba,
+        instalar_sesion_prueba, GestorEscanerMovil,
+    };
+    use hyper_util::rt::TokioIo;
+    use hyper_util::service::TowerToHyperService;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let rt = tokio::runtime::Runtime::new()
+        .map_err(|e| ErrorMostrador::Io(format!("No se pudo iniciar runtime tokio: {e}")))?;
+
+    rt.block_on(async {
+        let bd = BaseDatos::en_memoria()?;
+        let gestor = GestorEscanerMovil::nuevo();
+        instalar_sesion_prueba(
+            &gestor,
+            ModoEscanerMovil::PosVenta,
+            Utc::now() + ChronoDuration::minutes(10),
+            "tok-valido-http1",
+        );
+
+        let ip_local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let router_api = construir_router_prueba(gestor.clone(), bd.clone())
+            .layer(axum::Extension(ip_local));
+        let router_boot = construir_router_bootstrap_prueba(gestor.clone(), bd.clone())
+            .layer(axum::Extension(ip_local));
+
+        async fn servir_una_peticion(
+            router: axum::Router,
+            raw: &str,
+        ) -> Result<String, ErrorMostrador> {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|e| ErrorMostrador::Io(format!("Bind efímero falló: {e}")))?;
+            let addr = listener
+                .local_addr()
+                .map_err(|e| ErrorMostrador::Io(format!("local_addr falló: {e}")))?;
+            let srv = tokio::spawn(async move {
+                let (stream, _) = listener
+                    .accept()
+                    .await
+                    .map_err(|e| ErrorMostrador::Io(format!("Accept falló: {e}")))?;
+                let io = TokioIo::new(stream);
+                let svc = TowerToHyperService::new(router);
+                let _res = construir_http1_builder().serve_connection(io, svc).await;
+                Ok::<(), ErrorMostrador>(())
+            });
+            let mut client = TcpStream::connect(addr)
+                .await
+                .map_err(|e| ErrorMostrador::Io(format!("Connect falló: {e}")))?;
+            client
+                .write_all(raw.as_bytes())
+                .await
+                .map_err(|e| ErrorMostrador::Io(format!("Write falló: {e}")))?;
+            let mut buf = vec![0_u8; 4096];
+            let n = tokio::time::timeout(Duration::from_secs(3), client.read(&mut buf))
+                .await
+                .map_err(|_| ErrorMostrador::Io("Timeout leyendo respuesta HTTP/1.1".to_string()))?
+                .map_err(|e| ErrorMostrador::Io(format!("Read falló: {e}")))?;
+            let _ = srv.await;
+            Ok(String::from_utf8_lossy(&buf[..n]).to_string())
+        }
+
+        // 1. Bootstrap HTTP (Vía B, puerto 48732 en producción) debe responder 200 sin pánico por timer.
+        let resp_boot = servir_una_peticion(
+            router_boot,
+            "GET /f HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await?;
+        assert!(
+            resp_boot.starts_with("HTTP/1.1 200"),
+            "Bootstrap HTTP falló: {resp_boot}"
+        );
+
+        // 2. Emparejamiento real (Vía A, puerto 48731 en producción) debe devolver 200 y código SAS.
+        let body = r#"{"token":"tok-maestro-test","nombre_dispositivo":"Celular Test"}"#;
+        let req_pair = format!(
+            "POST /api/emparejar HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let resp_pair = servir_una_peticion(router_api, &req_pair).await?;
+        assert!(
+            resp_pair.starts_with("HTTP/1.1 200"),
+            "POST /api/emparejar falló: {resp_pair}"
+        );
+        assert!(
+            resp_pair.contains("\"codigo_sas\""),
+            "Respuesta sin código SAS: {resp_pair}"
+        );
+
+        Ok(())
+    })
+}

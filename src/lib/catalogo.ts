@@ -343,6 +343,11 @@ export async function listarProductosCatalogo(
   soloBajoStock: boolean,
   limite = 100,
   offset = 0,
+  filtrosExtra?: {
+    estado?: "activos" | "inactivos" | "todos";
+    soloSinStock?: boolean;
+    tipo?: "todos" | "simple" | "combo" | "pesable";
+  },
 ): Promise<PaginaProductosCatalogo> {
   if (!enEntornoTauri()) return { items: [], total: 0, offset, limite };
   return invocarSeguro<PaginaProductosCatalogo>("listar_productos_catalogo", {
@@ -353,6 +358,9 @@ export async function listarProductosCatalogo(
     soloBajoStock,
     limite,
     offset,
+    estado: filtrosExtra?.estado ?? null,
+    soloSinStock: filtrosExtra?.soloSinStock ?? null,
+    tipo: filtrosExtra?.tipo && filtrosExtra.tipo !== "todos" ? filtrosExtra.tipo : null,
   });
 }
 

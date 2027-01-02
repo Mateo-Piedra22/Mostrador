@@ -576,11 +576,20 @@ pub const JS_MOVIL: &str = r#"
         colaReintentar = false;
         drenarCola();
       }
-    }).catch(function () {
+    }).catch(function (err) {
       drenandoCola = false;
       colaReintentar = false;
-      // N-P1-18: nunca descartar lecturas offline de conteo rápido ante 401/410/503 o fallos de red.
-      // La cola se conserva intacta para reanudar luego de volver a vincular el celular.
+      // N-P1-18: conservar la cola ante 401/410/503 o fallos de red para reanudar luego.
+      // Solo descartar el elemento ante errores deterministas de validación (400/413/422)
+      // para evitar que un registro inválido bloquee la cola indefinidamente.
+      if (err && (err.status === 400 || err.status === 413 || err.status === 422)) {
+        var restoErr = leerCola().filter(function (entry) {
+          return entry && entry.idempotency_key !== claveEnVuelo;
+        });
+        guardarCola(restoErr);
+        mostrarResultado("Se descartó una lectura inválida en cola: " + (err.message || ("HTTP " + err.status)), false);
+        if (restoErr.length > 0) drenarCola();
+      }
     });
   }
 
@@ -625,6 +634,10 @@ pub const JS_MOVIL: &str = r#"
         } else {
           detenerEscaneoYLimpiar("El servidor de escáner móvil se detuvo en Mostrador. Volvé a iniciarlo y escaneá el QR.");
         }
+        return;
+      }
+      if (err && (err.status === 400 || err.status === 413 || err.status === 422)) {
+        mostrarResultado("Error: " + (err.message || "lectura inválida"), false);
         return;
       }
       if (modoActual === "conteo_rapido" && !item.imagen_base64) {

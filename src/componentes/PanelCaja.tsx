@@ -199,20 +199,38 @@ export function PanelCaja() {
     }
   }
 
-  function resolverConteosActuales(): Record<number, number> {
+  function resolverConteosActuales(): {
+    conteos: Record<number, number>;
+    errores: string[];
+  } {
     const next = { ...conteos };
+    const errores: string[] = [];
     for (const [clave, crudo] of Object.entries(conteosBorrador)) {
       const valNum = Number(clave);
-      const parsed = parsearEnteroNoNegativo(crudo.trim() || "0", 100_000);
-      next[valNum] = parsed ?? 0;
+      const limpio = crudo.trim();
+      const parsed = parsearEnteroNoNegativo(limpio || "0", 100_000);
+      if (parsed === null) {
+        const denom = denominaciones.find((d) => d.valor_centavos === valNum);
+        errores.push(denom ? denom.etiqueta : clave);
+        continue;
+      }
+      next[valNum] = parsed;
     }
-    return next;
+    return { conteos: next, errores };
   }
 
   function confirmarConteoBillete(valorCentavos: number) {
     const crudo = conteosBorrador[valorCentavos];
     if (crudo === undefined) return;
-    const parsed = parsearEnteroNoNegativo(crudo.trim() || "0", 100_000) ?? 0;
+    const parsed = parsearEnteroNoNegativo(crudo.trim() || "0", 100_000);
+    if (parsed === null) {
+      const denom = denominaciones.find((d) => d.valor_centavos === valorCentavos);
+      setAviso({
+        tipo: "err",
+        texto: `Cantidad inválida en ${denom ? denom.etiqueta : "billetes"} (ingresá un entero entre 0 y 100.000).`,
+      });
+      return;
+    }
     setConteos((prev) => ({ ...prev, [valorCentavos]: parsed }));
     setConteosBorrador((prev) =>
       Object.fromEntries(
@@ -245,7 +263,14 @@ export function PanelCaja() {
       setConfirmarCierre(true);
       return;
     }
-    const consolidados = resolverConteosActuales();
+    const { conteos: consolidados, errores } = resolverConteosActuales();
+    if (errores.length > 0) {
+      setAviso({
+        tipo: "err",
+        texto: `Revisá las cantidades inválidas de billetes (${errores.join(", ")}) antes de cerrar el turno.`,
+      });
+      return;
+    }
     setConteos(consolidados);
     setConteosBorrador({});
     setConfirmarCierre(true);
@@ -263,7 +288,15 @@ export function PanelCaja() {
       }
       contadoDirecto = contadoManualCentavos;
     } else {
-      const consolidados = resolverConteosActuales();
+      const { conteos: consolidados, errores } = resolverConteosActuales();
+      if (errores.length > 0) {
+        setAviso({
+          tipo: "err",
+          texto: `Revisá las cantidades inválidas de billetes (${errores.join(", ")}) antes de cerrar el turno.`,
+        });
+        setConfirmarCierre(false);
+        return;
+      }
       det = denominaciones
         .map((d) => ({ valor_centavos: d.valor_centavos, cantidad: consolidados[d.valor_centavos] ?? 0 }))
         .filter((x) => x.cantidad > 0);

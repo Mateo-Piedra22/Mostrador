@@ -7,7 +7,7 @@
 //!
 //! También expone el historial local de versiones embebido desde `CHANGELOG.md`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -498,8 +498,58 @@ pub async fn instalar_actualizacion(
     version_esperada: Option<String>,
 ) -> Result<String, ErrorMostrador> {
     bd.con_conexion(|conn| seguridad::exigir_permiso(conn, token.as_deref(), "config.manage"))?;
+    let bytes_descargados_ref = Arc::new(AtomicU64::new(0));
+    let bytes_total_ref = Arc::new(AtomicU64::new(0));
+    let limpieza_ejecutada = Arc::new(AtomicBool::new(false));
+    let ejecutar_cierre_limpio = {
+        let app_cierre = app.clone();
+        let bytes_cierre = Arc::clone(&bytes_descargados_ref);
+        let total_cierre = Arc::clone(&bytes_total_ref);
+        let hecho = Arc::clone(&limpieza_ejecutada);
+        move || {
+            if hecho.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let bytes_finales = bytes_cierre.load(Ordering::Relaxed);
+            let total_final = match total_cierre.load(Ordering::Relaxed) {
+                0 => None,
+                t => Some(t),
+            };
+            emitir_progreso(
+                &app_cierre,
+                ProgresoActualizacion {
+                    fase: FaseActualizacion::Reiniciando,
+                    bytes_descargados: bytes_finales,
+                    bytes_total: total_final,
+                    porcentaje: Some(100),
+                },
+            );
+            // Detener escáner móvil, hilos de fondo y cerrar WAL limpiamente antes de salir/reiniciar.
+            if let Some(escaner) =
+                app_cierre.try_state::<crate::escaner::servidor::GestorEscanerMovil>()
+            {
+                escaner.detener_con_motivo(
+                    "actualizacion",
+                    "Mostrador se está actualizando y se detuvo el escáner móvil.",
+                );
+            }
+            if let Some(ctrl) = app_cierre.try_state::<crate::ControlHilosFondo>() {
+                ctrl.detener_y_esperar();
+            }
+            if let Some(bd_state) = app_cierre.try_state::<BaseDatos>() {
+                bd_state.cerrar_limpiamente();
+            }
+        }
+    };
+
+    // En Windows `download_and_install` lanza el instalador y llama `std::process::exit(0)`
+    // inmediatamente después de `on_before_exit`, por lo que el cierre limpio debe
+    // registrarse en `updater_builder().on_before_exit(...)`.
+    let cierre_hook = ejecutar_cierre_limpio.clone();
     let updater = app
-        .updater()
+        .updater_builder()
+        .on_before_exit(cierre_hook)
+        .build()
         .map_err(|e| ErrorMostrador::Actualizador(e.to_string()))?;
     let Some(actualizacion) = updater.check().await.map_err(|err| {
         eprintln!("Error al revalidar actualización antes de instalar: {err}");
@@ -544,8 +594,6 @@ pub async fn instalar_actualizacion(
         ));
     }
 
-    let bytes_descargados_ref = Arc::new(AtomicU64::new(0));
-    let bytes_total_ref = Arc::new(AtomicU64::new(0));
     let mut controlador = ControladorProgreso::nuevo();
 
     let app_chunk = app.clone();
@@ -600,35 +648,7 @@ pub async fn instalar_actualizacion(
             ErrorMostrador::Actualizador(mensaje)
         })?;
 
-    let bytes_finales = bytes_descargados_ref.load(Ordering::Relaxed);
-    let total_final = match bytes_total_ref.load(Ordering::Relaxed) {
-        0 => None,
-        t => Some(t),
-    };
-    emitir_progreso(
-        &app,
-        ProgresoActualizacion {
-            fase: FaseActualizacion::Reiniciando,
-            bytes_descargados: bytes_finales,
-            bytes_total: total_final,
-            porcentaje: Some(100),
-        },
-    );
-
-    // Detener escáner móvil, hilos de fondo y cerrar WAL limpiamente antes de reiniciar el proceso
-    if let Some(escaner) = app.try_state::<crate::escaner::servidor::GestorEscanerMovil>() {
-        escaner.detener_con_motivo(
-            "actualizacion",
-            "Mostrador se está actualizando y se detuvo el escáner móvil.",
-        );
-    }
-    if let Some(ctrl) = app.try_state::<crate::ControlHilosFondo>() {
-        ctrl.detener_y_esperar();
-    }
-    if let Some(bd) = app.try_state::<BaseDatos>() {
-        bd.cerrar_limpiamente();
-    }
-
+    ejecutar_cierre_limpio();
     app.restart();
 }
 
@@ -643,13 +663,14 @@ mod tests {
         let versiones: Vec<&str> = entradas.iter().map(|e| e.version.as_str()).collect();
         assert_eq!(
             versiones,
-            vec!["0.9.1", "0.9.0", "0.8.0", "0.7.0", "0.6.0", "0.5.0", "0.4.0"]
+            vec!["0.9.2", "0.9.1", "0.9.0", "0.8.0", "0.7.0", "0.6.0", "0.5.0", "0.4.0"]
         );
 
         let fechas: Vec<&str> = entradas.iter().map(|e| e.fecha.as_str()).collect();
         assert_eq!(
             fechas,
             vec![
+                "2027-01-02",
                 "2026-12-29",
                 "2026-12-29",
                 "2026-12-29",

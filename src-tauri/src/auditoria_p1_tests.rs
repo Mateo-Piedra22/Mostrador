@@ -308,3 +308,100 @@ fn m11_respaldo_automatico_pre_migracion_antes_de_abrir() -> TestRes {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn v092_regresiones_balanza_anonimizacion_impresora_y_catalogo() -> TestRes {
+    let bd = BaseDatos::en_memoria()?;
+    Ok(bd.con_conexion(|conn| {
+        let actor = seguridad::resolver_sesion(conn, None)?;
+
+        // 1. Balanza: decimales > 6 rechazados en guardado y sin pánico en parseo.
+        let cfg_bad = crate::catalogo::balanza::ConfigBalanza {
+            habilitada: true,
+            prefijo_peso: "20".to_string(),
+            prefijo_precio: "21".to_string(),
+            largo_codigo: 5,
+            largo_valor: 5,
+            decimales_peso: 40,
+            decimales_precio: 2,
+        };
+        assert!(crate::catalogo::balanza::guardar_config_balanza(conn, &cfg_bad).is_err());
+        assert!(crate::catalogo::balanza::parsear_ean13_balanza("2012345012349", &cfg_bad).is_none());
+
+        // 2. Anonimización: no corrompe palabras ni JSON y preserva Factura A pendiente.
+        conn.execute(
+            "INSERT INTO clientes (nombre, documento, condicion_iva, telefono, email, direccion, activo)
+             VALUES ('Ana', '20111222334', 'responsable_inscripto', '', '', '', 1)",
+            [],
+        )?;
+        let cli_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO auditoria (fecha, usuario_id, usuario_nombre, rol_codigo, accion, entidad, entidad_id, detalle)
+             VALUES ('2026-12-30T10:00:00-03:00', 1, 'admin', 'admin', 'reporte', 'venta', 1, 'Ganancia semanal de Ana verificada')",
+            [],
+        )?;
+        let payload_fa = serde_json::json!({ "cliente": { "nombre": "Ana", "doc": "20111222334" } });
+        conn.execute(
+            "INSERT INTO cola_arca (tipo_comprobante, punto_venta, estado, cae, payload_json, doc_tipo, doc_nro, condicion_iva_receptor_id, creado_en, actualizado_en)
+             VALUES (1, 1, 'pendiente', '', ?1, 80, '20111222334', 1, '2026-12-30T10:00:00-03:00', '2026-12-30T10:00:00-03:00')",
+            params![payload_fa.to_string()],
+        )?;
+        clientes::anonimizar_cliente(conn, &actor, cli_id, "Pedido titular")?;
+        let aud: String = conn.query_row(
+            "SELECT detalle FROM auditoria WHERE accion = 'reporte'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(aud.contains("Ganancia"), "Corrompió palabra ajena: {aud}");
+        assert!(aud.contains("semanal"), "Corrompió palabra ajena: {aud}");
+        assert!(!aud.contains(" Ana "));
+        let doc_fa: String = conn.query_row(
+            "SELECT doc_nro FROM cola_arca WHERE tipo_comprobante = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(doc_fa, "20111222334", "No debe degradar Factura A pendiente");
+
+        // 3. Impresora TCP: rechaza puertos fuera de {9100, 9101}.
+        let cfg_imp = crate::impresion::escpos::ConfigImpresora {
+            tipo_conexion: "tcp".to_string(),
+            ancho_mm: 80,
+            host_tcp: "192.168.1.50".to_string(),
+            puerto_tcp: 22,
+            nombre_spooler: String::new(),
+            abrir_cajon_efectivo: false,
+            cortar_papel: true,
+            copias: 1,
+            codepage_escpos: 19,
+        };
+        assert!(crate::impresion::escpos::guardar_config_impresora(conn, &cfg_imp).is_err());
+
+        // 4. Catálogo: filtro `estado=inactivos` y `tipo=simple` devuelven total real desde SQLite.
+        let mut ent = entrada_producto_base(None, "INA-001", Vec::new(), Vec::new());
+        ent.nombre = "Producto Inactivo".to_string();
+        ent.stock_milli = 0;
+        ent.activo = false;
+        let p_inactivo = guardar_producto(conn, &actor, &ent)?;
+        assert!(!p_inactivo.producto.activo);
+        let pagina_ina = crate::catalogo::productos::listar_productos_con_filtros(
+            conn,
+            &actor,
+            "",
+            None,
+            false,
+            false,
+            Some(50),
+            Some(0),
+            &crate::catalogo::productos::FiltrosCatalogoExtra {
+                estado: Some("inactivos".to_string()),
+                solo_sin_stock: Some(true),
+                tipo: Some("simple".to_string()),
+            },
+        )?;
+        assert_eq!(pagina_ina.total, 1);
+        assert_eq!(pagina_ina.items.len(), 1);
+        assert_eq!(pagina_ina.items[0].sku, "INA-001");
+
+        Ok(())
+    })?)
+}

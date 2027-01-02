@@ -3,6 +3,24 @@
 Todas las modificaciones notables de este proyecto se documentan en este archivo (generado con `git-cliff` en cada release).
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.9.2] - 2027-01-02
+
+> Corrección crítica del cierre inesperado al vincular celulares (panic de `hyper` por falta de `TokioTimer`) y remediación integral de bugs en backend, actualizador Windows, ARCA/Mercado Pago, catálogo, DB y frontend detectados en auditoría de todas las capas.
+> Verificado al cierre de `v0.9.2`: **`59` tablas / `70/70` FKs con índice líder / esquema `001–018`**, **`149/149` comandos IPC (`4` eventos)**, **`173/173` tests Rust (`--locked`)**, **`334/334` tests Vitest (`49/49` archivos; `73,84%` stmts / `69,14%` branch / `70,11%` funcs / `76,26%` líneas)**, **`34/34` tests E2E Playwright**, **`127` archivos limpios en `verificar-ui.mjs`** y **`0` vulnerabilidades** en `pnpm audit --audit-level=high`.
+
+### 🐛 Correcciones
+- **Escáner móvil (crash crítico al vincular):** se agrega `TokioTimer::new()` en `construir_http1_builder()` para ambos listeners (`48731` HTTPS y `48732` HTTP bootstrap); antes `header_read_timeout` disparaba `panic = "abort"` (`0xc0000409`) en la primera petición entrante del celular.
+- **Reinicio y cola offline del escáner:** `iniciar` valida la IP antes de detener la sesión previa y usa cierre asíncrono con espera de liberación de sockets (`detener_con_motivo_async`) sin bloquear hilos de Tokio; se alinea el tope de código (`120`), se evita encolar errores de validación `400/413/422` que trababan `conteo_rapido`, se amplían los límites de decodificación de imágenes para fotos móviles (`8192px` / `256 MiB`), se completa la resolución de balanza (`codigo_plu_raw`) y variantes en conteo diferido, se advierte al ajustar productos con variantes y se corrige el motivo Kardex (`dispositivo:`).
+- **Actualizador en Windows:** el cierre limpio (`Reiniciando`, detención del escáner, join de hilos de fondo y checkpoint WAL) pasa a registrarse en `updater_builder().on_before_exit(...)` con guardia `AtomicBool`, evitando que `std::process::exit(0)` de `tauri-plugin-updater` saltee el shutdown.
+- **Anonimización Ley 25.326 y datos fiscales:** `anonimizar_cliente` reemplaza PII respetando límites de palabra (sin corromper palabras ajenas ni JSON), preserva comprobantes `en_proceso` y clase A (`1..=3`) pendientes en `cola_arca`, y solo matchea `doc_nro` cuando tiene longitud `>= 3` y no es `"0"`.
+- **ARCA y Mercado Pago:** `guardar_par_credenciales_pem` persiste primero la clave privada (DPAPI) antes de reemplazar el certificado público; `mercadopago_cobros` informa error explícito ante HTTP 200 no-JSON y protege estados terminales (`aprobado`, `cancelado`, `rechazado`, `vencido`) contra regresiones.
+- **Catálogo, balanzas, ventas, compras y migración legacy:** `balanza.rs` valida `decimales_peso`/`decimales_precio <= 6` y usa `checked_pow`; `ventas.rs` persiste el `codigo` canónico de `medios_pago`; `compras.rs` registra el CPP real (`nuevo_costo`) en `historial_precios`; `productos.rs` bloquea la eliminación silenciosa de lotes con stock; `migracion_legacy.rs` asegura la existencia de medios desconocidos antes de insertar pagos; `escpos.rs` valida puertos TCP `{9100, 9101}`; `logging.rs` agrega `CREATE_NO_WINDOW` al diálogo fatal PowerShell en Windows.
+- **Frontend e IPC:** se estabiliza `onDescartarMotivoDetencion` vía `useRef` en `useModalEscanerMovil` (evitando tormentas IPC al contar el último minuto); POS valida stock por `variante_id` al editar cantidades y rechaza efectivo abonado malformado en lugar de tratarlo como `0`; `PanelCatalogo` empuja filtros (`estado`, `soloSinStock`, `tipo`) a SQLite con paginación y `total` exactos; `PanelCaja` bloquea el cierre ante conteos de billetes inválidos en vez de resetearlos a `0`; `SeccionRespaldos` detiene el escáner con `silenciarSesionInvalida: true` antes de limpiar el token; `PanelImpresionEtiquetas` deduplica/limita dentro de `setLote` y advierte al acotar copias `> 40`; `PanelPresupuestos` resuelve `claveSesion` desde `obtenerTurnoActivo()`; `PopoverAlertas` dirige a la pestaña `respaldos` en Configuración.
+
+### ✅ Pruebas
+- **Rust:** `http1_builder_real_con_timer_sirve_emparejamiento_sin_panico` (TCP real sobre `construir_http1_builder()`), `v092_regresiones_balanza_anonimizacion_impresora_y_catalogo`, y actualización de `changelog_embebido_parsea_versiones_reales`.
+- **Frontend:** nuevo test en `PanelImpresionEtiquetas.test.tsx` verificando aviso y límite en `40` copias (sin reset silencioso a `1`).
+
 ## [0.9.1] - 2026-12-29
 
 > Pulido visual y de accesibilidad posterior a `v0.9.0`: POS virtualizado estable, foco y espaciado consistentes, notificaciones no invasivas, impresión de etiquetas sin salto de página, escala tipográfica accesible, logo adaptativo y render correcto de Markdown inline.

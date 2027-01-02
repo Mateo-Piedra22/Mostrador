@@ -492,7 +492,7 @@ pub fn registrar_compra(
                     }
                 }
 
-                if entrada.actualizar_costo && costo_ant != it.costo_unit_centavos {
+                if entrada.actualizar_costo && costo_ant != nuevo_costo {
                     tx.execute(
                         "INSERT INTO historial_precios
                             (fecha, producto_id, sku, producto_nombre, campo, valor_anterior_centavos,
@@ -504,8 +504,8 @@ pub fn registrar_compra(
                             sku,
                             nombre,
                             costo_ant,
-                            it.costo_unit_centavos,
-                            format!("Compra #{compra_id}"),
+                            nuevo_costo,
+                            format!("Compra #{compra_id} (CPP; unit. factura: {})", it.costo_unit_centavos),
                             actor.usuario_id,
                             actor.usuario_nombre,
                         ],

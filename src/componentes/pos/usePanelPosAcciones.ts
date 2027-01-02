@@ -241,6 +241,16 @@ export function usePanelPosAcciones(modelo: PanelPosCargaModelo) {
     await persistir(nuevas);
   }
 
+  function resolverStockTotalLinea(linea: LineaCarrito, prod: ProductoPos | undefined): number | undefined {
+    if (linea.producto_id !== null && linea.variante_id != null) {
+      const varMatch = (variantesPorProducto[linea.producto_id] ?? []).find(
+        (v) => v.id === linea.variante_id,
+      );
+      if (varMatch) return varMatch.stock_milli;
+    }
+    return prod?.stock_milli ?? linea.stock_milli;
+  }
+
   function cambiarCantidadLinea(lineaId: string, deltaMilli: number) {
     setCantidadesDraft((prev) => (lineaId in prev ? quitarClaveDraft(prev, lineaId) : prev));
     const linea = lineasRef.current.find((l) => l.linea_id === lineaId);
@@ -251,10 +261,14 @@ export function usePanelPosAcciones(modelo: PanelPosCargaModelo) {
       const permitirNeg = prod?.permitir_stock_negativo ?? linea.permitir_stock_negativo ?? false;
       const controlaStk = prod?.controla_stock ?? linea.controla_stock ?? false;
       const esCombo = prod?.es_combo ?? linea.es_combo ?? false;
-      const stockTotal = prod?.stock_milli ?? linea.stock_milli;
+      const stockTotal = resolverStockTotalLinea(linea, prod);
+      const varObjetivo = linea.variante_id ?? null;
       if (!permitirNeg && controlaStk && !esCombo && stockTotal !== undefined) {
         const enTicket = lineasRef.current.reduce(
-          (acc, l) => (l.producto_id === linea.producto_id ? acc + l.cantidad_milli : acc),
+          (acc, l) =>
+            l.producto_id === linea.producto_id && (l.variante_id ?? null) === varObjetivo
+              ? acc + l.cantidad_milli
+              : acc,
           0,
         );
         const restante = stockTotal - enTicket;
@@ -311,11 +325,14 @@ export function usePanelPosAcciones(modelo: PanelPosCargaModelo) {
     const permitirNeg = prod?.permitir_stock_negativo ?? linea.permitir_stock_negativo ?? false;
     const controlaStk = prod?.controla_stock ?? linea.controla_stock ?? false;
     const esCombo = prod?.es_combo ?? linea.es_combo ?? false;
-    const stockTotal = prod?.stock_milli ?? linea.stock_milli;
+    const stockTotal = resolverStockTotalLinea(linea, prod);
+    const varObjetivo = linea.variante_id ?? null;
     if (!permitirNeg && controlaStk && !esCombo && stockTotal !== undefined) {
       const otras = lineasRef.current.reduce(
         (acc, l) =>
-          l.linea_id !== lineaId && l.producto_id === linea.producto_id
+          l.linea_id !== lineaId &&
+          l.producto_id === linea.producto_id &&
+          (l.variante_id ?? null) === varObjetivo
             ? acc + l.cantidad_milli
             : acc,
         0,

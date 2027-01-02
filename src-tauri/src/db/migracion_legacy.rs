@@ -677,9 +677,25 @@ pub fn migrar_json_legacy(
                 otro => otro.replace(' ', "_"),
             }
         };
+        let asegurar_medio_legacy = |codigo: &str, raw: &str| -> Result<(), ErrorMostrador> {
+            let nombre = if raw.trim().is_empty() {
+                codigo.to_string()
+            } else {
+                raw.trim().to_string()
+            };
+            tx.execute(
+                "INSERT OR IGNORE INTO medios_pago
+                    (codigo, nombre, tipo, ajuste_bps, impacta_caja_fisica, requiere_cliente, permite_cuotas, cuotas_csv, orden, activo)
+                 VALUES (?1, ?2, 'otro', 0, 0, 0, 0, '1', 99, 1)",
+                params![codigo, nombre],
+            )?;
+            Ok(())
+        };
         let medio1 = codigo_medio_legacy(&v.payment);
+        asegurar_medio_legacy(&medio1, &v.payment)?;
         if !v.payment2.trim().is_empty() && v.payment2_cents > 0 {
             let medio2 = codigo_medio_legacy(&v.payment2);
+            asegurar_medio_legacy(&medio2, &v.payment2)?;
             tx.execute(
                 "INSERT INTO venta_pagos (venta_id, medio_pago_codigo, monto_centavos, cuotas)
                  VALUES (?1, ?2, ?3, 1)",

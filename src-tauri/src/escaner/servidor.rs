@@ -19,7 +19,7 @@ use axum::{Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{Duration as ChronoDuration, Utc};
 use hyper::server::conn::http1;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use rand::RngCore;
 use serde::Deserialize;
@@ -181,6 +181,7 @@ struct SesionActiva {
     shutdown_tx: watch::Sender<bool>,
     app: Option<AppHandle>,
     conexiones_activas: Arc<AtomicUsize>,
+    tareas_listeners: Vec<tauri::async_runtime::JoinHandle<()>>,
 }
 
 impl SesionActiva {
@@ -285,6 +286,18 @@ enum AccionTick {
     Expirado,
 }
 
+/// Construye el builder HTTP/1.1 con `TokioTimer` para que `header_read_timeout`
+/// no entre en pánico (`hyper` aborta el proceso en release si falta el temporizador).
+pub(crate) fn construir_http1_builder() -> http1::Builder {
+    let mut builder = http1::Builder::new();
+    builder
+        .keep_alive(false)
+        .timer(TokioTimer::new())
+        .header_read_timeout(TIMEOUT_HEADER_HTTP)
+        .max_buf_size(MAX_HTTP_BUF_BYTES);
+    builder
+}
+
 /// Estado global thread-safe del servidor LAN de escáner móvil administrado por Tauri.
 #[derive(Clone, Default)]
 pub struct GestorEscanerMovil {
@@ -328,8 +341,6 @@ impl GestorEscanerMovil {
         modo: ModoEscanerMovil,
         ttl_min: Option<i64>,
     ) -> Result<EstadoServidorEscaner, ErrorMostrador> {
-        self.detener_con_motivo("manual", "Reiniciando el servidor del escáner móvil.");
-
         let interfaces = escaner::listar_interfaces_privadas();
         let ip_str = match ip_lan_opt
             .as_deref()
@@ -356,6 +367,11 @@ impl GestorEscanerMovil {
         let ip_bind: IpAddr = ip_str
             .parse()
             .map_err(|_| ErrorMostrador::Validacion("IP LAN inválida.".to_string()))?;
+
+        // Detener la sesión previa de forma asíncrona recién después de validar la IP,
+        // esperando que los listeners liberen los puertos 48731/48732 para evitar `AddrInUse`.
+        self.detener_con_motivo_async("manual", "Reiniciando el servidor del escáner móvil.")
+            .await;
 
         let nombre_comercio = bd.con_conexion(|conn| {
             Ok(perfil::obtener_perfil_completo(conn)
@@ -430,6 +446,7 @@ impl GestorEscanerMovil {
                 shutdown_tx: shutdown_tx.clone(),
                 app: Some(app),
                 conexiones_activas: Arc::clone(&conexiones_activas),
+                tareas_listeners: Vec::new(),
             });
         }
 
@@ -456,7 +473,7 @@ impl GestorEscanerMovil {
         let mut rx_https = shutdown_rx.clone();
         let conns_https = Arc::clone(&conexiones_activas);
         let sem_tcp_https = Arc::clone(&sem_tcp);
-        tauri::async_runtime::spawn(async move {
+        let tarea_https = tauri::async_runtime::spawn(async move {
             loop {
                 tokio::select! {
                     _ = rx_https.changed() => {
@@ -483,11 +500,7 @@ impl GestorEscanerMovil {
                             ).await else { return; };
                             let io = TokioIo::new(tls_stream);
                             let svc = TowerToHyperService::new(app_conn);
-                            let mut builder = http1::Builder::new();
-                            builder
-                                .keep_alive(false)
-                                .header_read_timeout(TIMEOUT_HEADER_HTTP)
-                                .max_buf_size(MAX_HTTP_BUF_BYTES);
+                            let builder = construir_http1_builder();
                             let mut conn = Box::pin(builder.serve_connection(io, svc));
                             tokio::select! {
                                 _ = tokio::time::timeout(TIMEOUT_CONEXION_HTTP, &mut conn) => {}
@@ -506,7 +519,7 @@ impl GestorEscanerMovil {
         let mut rx_http = shutdown_rx.clone();
         let conns_http = Arc::clone(&conexiones_activas);
         let sem_tcp_http = Arc::clone(&sem_tcp);
-        tauri::async_runtime::spawn(async move {
+        let tarea_http = tauri::async_runtime::spawn(async move {
             loop {
                 tokio::select! {
                     _ = rx_http.changed() => {
@@ -528,11 +541,7 @@ impl GestorEscanerMovil {
                             let _guard_conn = GuardConexion::entrar(&conns_item);
                             let io = TokioIo::new(stream);
                             let svc = TowerToHyperService::new(app_conn);
-                            let mut builder = http1::Builder::new();
-                            builder
-                                .keep_alive(false)
-                                .header_read_timeout(TIMEOUT_HEADER_HTTP)
-                                .max_buf_size(MAX_HTTP_BUF_BYTES);
+                            let builder = construir_http1_builder();
                             let mut conn = Box::pin(builder.serve_connection(io, svc));
                             tokio::select! {
                                 _ = tokio::time::timeout(TIMEOUT_CONEXION_HTTP, &mut conn) => {}
@@ -545,6 +554,13 @@ impl GestorEscanerMovil {
                 }
             }
         });
+
+        // Guardar los handles de ambos listeners para esperar la liberación de sockets al detener.
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(ref mut ses) = *guard {
+                ses.tareas_listeners = vec![tarea_https, tarea_http];
+            }
+        }
 
         // Temporizador de sesión: aviso a los 60 s previos, corte al vencer y purga periódica.
         let gestor_ttl = self.clone();
@@ -621,10 +637,12 @@ impl GestorEscanerMovil {
                                 }
                             }
                             AccionTick::Expirado => {
-                                gestor_ttl.detener_con_motivo(
-                                    "ttl_expirado",
-                                    "Se alcanzó el tiempo límite de la sesión del escáner móvil.",
-                                );
+                                gestor_ttl
+                                    .detener_con_motivo_async(
+                                        "ttl_expirado",
+                                        "Se alcanzó el tiempo límite de la sesión del escáner móvil.",
+                                    )
+                                    .await;
                                 break;
                             }
                         }
@@ -634,6 +652,38 @@ impl GestorEscanerMovil {
         });
 
         self.obtener_estado(&bd)
+    }
+
+    /// Detiene listeners de forma asíncrona sin bloquear hilos de Tokio, esperando que los
+    /// sockets `48731`/`48732` se liberen antes de retornar.
+    pub async fn detener_con_motivo_async(&self, motivo: &str, mensaje: &str) {
+        let sesion_opt = self.inner.lock().ok().and_then(|mut guard| guard.take());
+        let Some(ses) = sesion_opt else {
+            return;
+        };
+        if let Err(err) = ses.shutdown_tx.send(true) {
+            eprintln!("Aviso deteniendo servidor escáner móvil: {err}");
+        }
+        if let Some(app_ev) = ses.app {
+            if let Err(err) = app_ev.emit(
+                "escaner-movil://expirado",
+                EventoExpiradoEscanerMovil {
+                    motivo: motivo.to_string(),
+                    mensaje: mensaje.to_string(),
+                },
+            ) {
+                eprintln!("No se pudo emitir el evento escaner-movil://expirado: {err}");
+            }
+        }
+        // Esperar a que los accept loops salgan y liberen los `TcpListener` antes de rebindear.
+        for handle in ses.tareas_listeners {
+            let _res = tokio::time::timeout(Duration::from_millis(600), handle).await;
+        }
+        // Drenado graceful acotado (máx. 600 ms) sin bloquear workers de Tokio.
+        let limite = Instant::now() + Duration::from_millis(600);
+        while ses.conexiones_activas.load(AtomicOrdering::SeqCst) > 0 && Instant::now() < limite {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Detiene listeners con drenado acotado, revoca tokens y emite `escaner-movil://expirado`

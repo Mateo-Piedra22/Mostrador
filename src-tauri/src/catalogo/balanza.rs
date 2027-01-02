@@ -114,7 +114,10 @@ pub fn parsear_ean13_balanza(codigo: &str, cfg: &ConfigBalanza) -> Option<Lectur
     let dv_ok = validar_digito_ean13(limpio);
 
     if modo == "peso" {
-        let factor = 10_i128.pow(cfg.decimales_peso);
+        if cfg.decimales_peso > 6 {
+            return None;
+        }
+        let factor = 10_i128.checked_pow(cfg.decimales_peso)?;
         let milli =
             crate::core::dinero::div_redondear_half_up_i128(valor_raw * 1000, factor).ok()?;
         Some(LecturaBalanza {
@@ -126,7 +129,10 @@ pub fn parsear_ean13_balanza(codigo: &str, cfg: &ConfigBalanza) -> Option<Lectur
             digito_verificador_valido: dv_ok,
         })
     } else {
-        let factor = 10_i128.pow(cfg.decimales_precio);
+        if cfg.decimales_precio > 6 {
+            return None;
+        }
+        let factor = 10_i128.checked_pow(cfg.decimales_precio)?;
         let centavos =
             crate::core::dinero::div_redondear_half_up_i128(valor_raw * 100, factor).ok()?;
         Some(LecturaBalanza {
@@ -203,6 +209,11 @@ pub fn guardar_config_balanza(
     if cfg.largo_codigo + cfg.largo_valor > 10 {
         return Err(ErrorMostrador::Validacion(
             "La suma de largo de código y largo de valor no puede superar 10 dígitos.".to_string(),
+        ));
+    }
+    if cfg.decimales_peso > 6 || cfg.decimales_precio > 6 {
+        return Err(ErrorMostrador::Validacion(
+            "Los decimales de peso y precio deben estar entre 0 y 6.".to_string(),
         ));
     }
 

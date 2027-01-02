@@ -435,8 +435,14 @@ fn ejecutar_consulta_estado_http(
         return Ok(ResultadoConsultaEstado::ErrorHttp { mensaje });
     }
 
-    let val: serde_json::Value =
-        serde_json::from_str(&resp.cuerpo).unwrap_or(serde_json::Value::Null);
+    let val: serde_json::Value = match serde_json::from_str(&resp.cuerpo) {
+        Ok(v) => v,
+        Err(err) => {
+            return Ok(ResultadoConsultaEstado::ErrorHttp {
+                mensaje: format!("Respuesta no JSON de Mercado Pago: {err}"),
+            });
+        }
+    };
     let nuevo_estado = mapear_estado_mp_json(&val);
     Ok(ResultadoConsultaEstado::Actualizado {
         nuevo_estado,
@@ -464,7 +470,7 @@ fn persistir_consulta_estado(
             conn.execute(
                 "UPDATE cobros_digitales
                  SET estado = ?1, raw_estado_json = ?2, intentos = intentos + 1, ultimo_error = '', actualizado_en = ?3
-                 WHERE id = ?4",
+                 WHERE id = ?4 AND estado NOT IN ('aprobado', 'cancelado', 'rechazado', 'vencido')",
                 params![nuevo_estado, raw_json, ahora, cobro_id],
             )?;
         }

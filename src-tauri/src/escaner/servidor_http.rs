@@ -178,6 +178,7 @@ pub(crate) fn instalar_sesion_prueba(
             shutdown_tx,
             app: None,
             conexiones_activas: Arc::new(AtomicUsize::new(0)),
+            tareas_listeners: Vec::new(),
         });
     }
 }
@@ -638,7 +639,7 @@ async fn ruta_lectura(
     let modo = auth.modo;
 
     let codigo = req.codigo.trim().to_string();
-    if codigo.is_empty() || codigo.len() > 128 {
+    if codigo.is_empty() || codigo.len() > 120 {
         return respuesta_error(StatusCode::BAD_REQUEST, "Código vacío o demasiado largo.");
     }
     let key = req.idempotency_key.trim().to_string();

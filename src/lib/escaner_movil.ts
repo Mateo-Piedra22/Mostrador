@@ -219,10 +219,16 @@ export async function iniciarServidorEscanerMovil(params: {
   });
 }
 
-export async function detenerServidorEscanerMovil(): Promise<EstadoServidorEscaner> {
-  return invocarSeguro<EstadoServidorEscaner>("detener_servidor_escaner_movil", {
-    token: obtenerTokenSesion(),
-  });
+export async function detenerServidorEscanerMovil(opciones?: {
+  silenciarSesionInvalida?: boolean;
+}): Promise<EstadoServidorEscaner> {
+  return invocarSeguro<EstadoServidorEscaner>(
+    "detener_servidor_escaner_movil",
+    {
+      token: obtenerTokenSesion(),
+    },
+    opciones,
+  );
 }
 
 export async function extenderSesionEscanerMovil(

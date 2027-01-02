@@ -932,12 +932,15 @@ pub fn confirmar_venta(
         &hoy_ar,
     )?;
     for p in &entrada.pagos {
+        let codigo_canonico = medios_pago::obtener_medio_por_codigo(&tx, &p.medio_pago_codigo)?
+            .map(|m| m.codigo)
+            .unwrap_or_else(|| p.medio_pago_codigo.trim().to_lowercase());
         tx.execute(
             "INSERT INTO venta_pagos (venta_id, medio_pago_codigo, monto_centavos, cuotas, referencia)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 venta_id,
-                p.medio_pago_codigo.trim(),
+                codigo_canonico,
                 p.monto_centavos,
                 p.cuotas.max(1),
                 p.referencia.trim()

@@ -129,6 +129,11 @@ export function PosFooterCobro({
   onCobrar,
 }: PosFooterCobroProps) {
   const [refsAbiertas, setRefsAbiertas] = useState<Record<string, boolean>>({});
+  const efectivoInvalido =
+    calculo.hayEfectivo &&
+    calculo.montoEfectivo > 0 &&
+    abonadoTexto.trim() !== "" &&
+    abonadoCentavos === null;
   const efectivoInsuficiente =
     calculo.hayEfectivo &&
     calculo.montoEfectivo > 0 &&
@@ -143,6 +148,7 @@ export function PosFooterCobro({
     Boolean(errorDescuento) ||
     calculo.pagoMixtoDescuadrado ||
     faltaClienteRequerido ||
+    efectivoInvalido ||
     efectivoInsuficiente;
 
   const textoBotonCobrar = cobrando
@@ -153,11 +159,13 @@ export function PosFooterCobro({
         ? "Ajustar medios de pago"
         : faltaClienteRequerido
           ? "Seleccioná un cliente"
-          : efectivoInsuficiente
-            ? "Efectivo insuficiente"
-            : hayExcesoStock
-              ? "Revisar stock antes de cobrar"
-              : "Confirmar venta (F12)";
+          : efectivoInvalido
+            ? "Revisar efectivo"
+            : efectivoInsuficiente
+              ? "Efectivo insuficiente"
+              : hayExcesoStock
+                ? "Revisar stock antes de cobrar"
+                : "Confirmar venta (F12)";
 
   const tituloBotonCobrar = cobrando
     ? "Confirmando la venta…"
@@ -167,11 +175,13 @@ export function PosFooterCobro({
         ? "Los medios de pago deben cubrir exactamente el total."
         : faltaClienteRequerido
           ? "Este medio de pago requiere seleccionar un cliente."
-          : efectivoInsuficiente
-            ? "El efectivo abonado no cubre la porción en efectivo."
-            : hayExcesoStock
-              ? "Ajustá las cantidades que superan el stock disponible."
-              : "Confirmar venta (F12)";
+          : efectivoInvalido
+            ? "El importe abonado en efectivo no es válido."
+            : efectivoInsuficiente
+              ? "El efectivo abonado no cubre la porción en efectivo."
+              : hayExcesoStock
+                ? "Ajustá las cantidades que superan el stock disponible."
+                : "Confirmar venta (F12)";
 
   return (
     <>

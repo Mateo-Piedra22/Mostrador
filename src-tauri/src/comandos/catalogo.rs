@@ -111,10 +111,18 @@ pub fn listar_productos_catalogo(
     solo_bajo_stock: bool,
     limite: Option<i64>,
     offset: Option<i64>,
+    estado: Option<String>,
+    solo_sin_stock: Option<bool>,
+    tipo: Option<String>,
 ) -> Result<PaginaProductosCatalogo, ErrorMostrador> {
     let actor = bd.con_conexion(|conn| exigir_permiso(conn, token.as_deref(), "catalog.view"))?;
+    let extra = productos::FiltrosCatalogoExtra {
+        estado,
+        solo_sin_stock,
+        tipo,
+    };
     bd.con_conexion(|conn| {
-        productos::listar_productos(
+        productos::listar_productos_con_filtros(
             conn,
             &actor,
             &busqueda,
@@ -123,6 +131,7 @@ pub fn listar_productos_catalogo(
             solo_bajo_stock,
             limite,
             offset,
+            &extra,
         )
     })
 }

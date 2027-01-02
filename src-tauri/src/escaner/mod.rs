@@ -532,9 +532,9 @@ fn decodificar_imagen_con_limites(
     let mut reader = ImageReader::new(Cursor::new(bytes));
     reader.set_format(formato);
     let mut limites = Limits::default();
-    limites.max_image_width = Some(4096);
-    limites.max_image_height = Some(4096);
-    limites.max_alloc = Some(64 * 1024 * 1024);
+    limites.max_image_width = Some(8192);
+    limites.max_image_height = Some(8192);
+    limites.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limites);
     reader
         .decode()

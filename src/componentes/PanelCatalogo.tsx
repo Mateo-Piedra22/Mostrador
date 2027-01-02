@@ -175,19 +175,16 @@ export function PanelCatalogo() {
           soloBajoStock,
           LIMITE_PAGINA_CATALOGO,
           offset,
+          {
+            estado: estadoFiltro,
+            soloSinStock,
+            tipo: tipoFiltro,
+          },
         ),
         listarKardex(editId, 30),
       ]);
       if (seq !== prodReqSeqRef.current) return;
-      const filtrados = pagina.items.filter((p) => {
-        if (estadoFiltro === "inactivos" && p.activo) return false;
-        if (soloSinStock && (!p.controla_stock || p.es_combo || p.stock_milli > 0)) return false;
-        if (tipoFiltro === "simple" && (p.es_combo || p.es_pesable)) return false;
-        if (tipoFiltro === "combo" && !p.es_combo) return false;
-        if (tipoFiltro === "pesable" && !p.es_pesable) return false;
-        return true;
-      });
-      setProductos(filtrados);
+      setProductos(pagina.items);
       setTotalProductos(pagina.total);
       setKardex(kdx);
       for (const p of pagina.items) {

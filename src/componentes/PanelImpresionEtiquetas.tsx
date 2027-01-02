@@ -152,13 +152,13 @@ export function PanelImpresionEtiquetas() {
       const fmt: "ean13" | "code128" = /^\d{12,13}$/.test(codBuscar) ? "ean13" : "code128";
       const codGeo = fmt === "ean13" ? codBuscar : cod;
       const geo = await generarEtiquetaGeometria(fmt, codGeo);
-      const totalActual = lote.reduce((a, b) => a + b.copias, 0);
-      if (totalActual >= MAX_TOTAL_LOTE_ETIQUETAS) {
-        reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
-        avisarError(`El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas. Imprimí o vaciá el lote antes de sumar más.`);
-        return;
-      }
       setLote((prev) => {
+        const totalPrev = prev.reduce((a, b) => a + b.copias, 0);
+        if (totalPrev >= MAX_TOTAL_LOTE_ETIQUETAS) {
+          reproducirBeepEscaner("error", cfgHid.sonido_habilitado);
+          avisarError(`El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas. Imprimí o vaciá el lote antes de sumar más.`);
+          return prev;
+        }
         const idx = prev.findIndex((it) => it.codigo === codGeo);
         if (idx >= 0) {
           return prev.map((it, i) =>
@@ -232,18 +232,41 @@ export function PanelImpresionEtiquetas() {
     }
     try {
       const geo = await generarEtiquetaGeometria(fmt, cod);
-      setLote((prev) => [
-        ...prev,
-        {
-          id: `${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          titulo: p.nombre,
-          precioTexto: formatearCentavosEs(p.precio_centavos),
-          codigo: cod,
-          formato: fmt,
-          copias: 2,
-          geometria: geo,
-        },
-      ]);
+      setLote((prev) => {
+        const totalPrev = prev.reduce((a, b) => a + b.copias, 0);
+        const idxPrev = prev.findIndex((it) => it.codigo === cod);
+        if (idxPrev >= 0) {
+          const itemPrev = prev[idxPrev];
+          if (!itemPrev || itemPrev.copias >= MAX_COPIAS_ETIQUETA) {
+            avisarError(`“${itemPrev?.titulo ?? p.nombre}” ya tiene el máximo de ${MAX_COPIAS_ETIQUETA} copias.`);
+            return prev;
+          }
+          if (totalPrev >= MAX_TOTAL_LOTE_ETIQUETAS) {
+            avisarError(`El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`);
+            return prev;
+          }
+          avisarExito(`Se sumó 1 copia de “${itemPrev.titulo}” (${itemPrev.copias + 1}).`);
+          return prev.map((it, i) =>
+            i === idxPrev ? { ...it, copias: Math.min(MAX_COPIAS_ETIQUETA, it.copias + 1) } : it,
+          );
+        }
+        if (totalPrev + 2 > MAX_TOTAL_LOTE_ETIQUETAS) {
+          avisarError(`El lote llegó al tope de ${MAX_TOTAL_LOTE_ETIQUETAS} etiquetas.`);
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            id: `${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            titulo: p.nombre,
+            precioTexto: formatearCentavosEs(p.precio_centavos),
+            codigo: cod,
+            formato: fmt,
+            copias: 2,
+            geometria: geo,
+          },
+        ];
+      });
     } catch (err) {
       avisarError(extraerMensajeError(err, `No se pudo generar código para ${p.nombre}.`));
     }
@@ -287,8 +310,17 @@ export function PanelImpresionEtiquetas() {
   function confirmarCopiasFila(itemId: string) {
     const crudo = copiasBorrador[itemId];
     if (crudo === undefined) return;
-    const parsed = parsearEnteroNoNegativo(crudo, MAX_COPIAS_ETIQUETA);
-    let copiasValidas = parsed !== null && parsed >= 1 ? parsed : 1;
+    const rawNum = parsearEnteroNoNegativo(crudo, 100_000);
+    let copiasValidas: number;
+    if (rawNum === null || rawNum < 1) {
+      copiasValidas = 1;
+      avisarError(`Ingresá una cantidad de copias entre 1 y ${MAX_COPIAS_ETIQUETA}.`);
+    } else if (rawNum > MAX_COPIAS_ETIQUETA) {
+      copiasValidas = MAX_COPIAS_ETIQUETA;
+      avisarError(`Se limitó a ${MAX_COPIAS_ETIQUETA} copias por etiqueta.`);
+    } else {
+      copiasValidas = rawNum;
+    }
     const actual = lote.find((x) => x.id === itemId);
     const totalSinEsta = lote.reduce((a, b) => a + (b.id === itemId ? 0 : b.copias), 0);
     if (actual && totalSinEsta + copiasValidas > MAX_TOTAL_LOTE_ETIQUETAS) {
@@ -499,8 +531,15 @@ export function PanelImpresionEtiquetas() {
                     value={copiasEtiqTexto}
                     onChange={(e) => setCopiasEtiqTexto(e.target.value)}
                     onBlur={() => {
-                      const parsed = parsearEnteroNoNegativo(copiasEtiqTexto, 40);
-                      setCopiasEtiqTexto(String(parsed !== null && parsed >= 1 ? parsed : 1));
+                      const rawNum = parsearEnteroNoNegativo(copiasEtiqTexto, 100_000);
+                      if (rawNum === null || rawNum < 1) {
+                        setCopiasEtiqTexto("1");
+                      } else if (rawNum > MAX_COPIAS_ETIQUETA) {
+                        setCopiasEtiqTexto(String(MAX_COPIAS_ETIQUETA));
+                        avisarError(`El máximo por etiqueta es ${MAX_COPIAS_ETIQUETA} copias.`);
+                      } else {
+                        setCopiasEtiqTexto(String(rawNum));
+                      }
                     }}
                   />
                 </div>

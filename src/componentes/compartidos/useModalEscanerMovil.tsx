@@ -135,24 +135,26 @@ export function useModalEscanerMovil(props: ModalEscanerMovilProps) {
     alEscape: onCerrar,
   });
 
-  const aplicarEstado = useCallback(
-    (res: EstadoServidorEscaner) => {
-      const estabaActivo = estadoActivoRef.current;
-      estadoActivoRef.current = res.activo;
-      if (res.activo) {
-        setMotivoLocal(null);
-        onDescartarMotivoDetencion?.();
-      } else if (estabaActivo) {
-        setMotivoLocal({
-          motivo: "ttl_expirado",
-          mensaje: mensajePorMotivoDetencion("ttl_expirado"),
-          en: new Date().toISOString(),
-        });
-      }
-      setEstado(res);
-    },
-    [onDescartarMotivoDetencion],
-  );
+  const onDescartarMotivoRef = useRef(onDescartarMotivoDetencion);
+  useEffect(() => {
+    onDescartarMotivoRef.current = onDescartarMotivoDetencion;
+  }, [onDescartarMotivoDetencion]);
+
+  const aplicarEstado = useCallback((res: EstadoServidorEscaner) => {
+    const estabaActivo = estadoActivoRef.current;
+    estadoActivoRef.current = res.activo;
+    if (res.activo) {
+      setMotivoLocal(null);
+      onDescartarMotivoRef.current?.();
+    } else if (estabaActivo) {
+      setMotivoLocal({
+        motivo: "ttl_expirado",
+        mensaje: mensajePorMotivoDetencion("ttl_expirado"),
+        en: new Date().toISOString(),
+      });
+    }
+    setEstado(res);
+  }, []);
 
   const marcarExpirado = useCallback((motivo = "ttl_expirado", mensaje?: string) => {
     estadoActivoRef.current = false;

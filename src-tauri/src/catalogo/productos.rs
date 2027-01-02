@@ -34,6 +34,18 @@ pub use productos_tipos::*;
 
 /// Lista productos del catálogo usando FTS5 sanitizado + paginación real (`BE-22`).
 #[allow(clippy::too_many_arguments)]
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct FiltrosCatalogoExtra {
+    /// `"activos"`, `"inactivos"` o `"todos"` (si se omite, deriva de `solo_activos`).
+    pub estado: Option<String>,
+    /// Filtra productos con control de stock, no combos y `stock_milli <= 0`.
+    pub solo_sin_stock: Option<bool>,
+    /// `"simple"`, `"combo"` o `"pesable"`.
+    pub tipo: Option<String>,
+}
+
+/// Lista productos paginados para el panel de Catálogo con filtros aplicados en SQLite.
+#[allow(clippy::too_many_arguments)]
 pub fn listar_productos(
     conn: &Connection,
     actor: &ContextoSesion,
@@ -44,20 +56,61 @@ pub fn listar_productos(
     limite: Option<i64>,
     offset: Option<i64>,
 ) -> Result<PaginaProductosCatalogo, ErrorMostrador> {
+    listar_productos_con_filtros(
+        conn,
+        actor,
+        busqueda,
+        categoria_id,
+        solo_activos,
+        solo_bajo_stock,
+        limite,
+        offset,
+        &FiltrosCatalogoExtra::default(),
+    )
+}
+
+/// Variante de [`listar_productos`] con filtros opcionales de estado, sin stock y tipo en SQLite.
+#[allow(clippy::too_many_arguments)]
+pub fn listar_productos_con_filtros(
+    conn: &Connection,
+    actor: &ContextoSesion,
+    busqueda: &str,
+    categoria_id: Option<i64>,
+    solo_activos: bool,
+    solo_bajo_stock: bool,
+    limite: Option<i64>,
+    offset: Option<i64>,
+    extra: &FiltrosCatalogoExtra,
+) -> Result<PaginaProductosCatalogo, ErrorMostrador> {
     let ver_costos = !actor.seguridad_activa || actor.tiene_permiso("catalog.see_cost");
     let q = busqueda.trim();
     let fts_q = construir_query_fts(q);
     let patron = format!("%{q}%");
     let lim = limite.unwrap_or(50).clamp(1, 500);
     let off = offset.unwrap_or(0).max(0);
+    let estado_filtro = match extra.estado.as_deref().map(str::trim) {
+        Some("activos") => 1_i64,
+        Some("inactivos") => 2_i64,
+        Some("todos") => 0_i64,
+        _ => i64::from(solo_activos),
+    };
+    let solo_sin_stock = i64::from(extra.solo_sin_stock.unwrap_or(false));
+    let tipo_filtro = match extra.tipo.as_deref().map(str::trim) {
+        Some("simple") => 1_i64,
+        Some("combo") => 2_i64,
+        Some("pesable") => 3_i64,
+        _ => 0_i64,
+    };
 
     let (where_sql, use_fts) = if !q.is_empty() && !fts_q.is_empty() {
         (
             "WHERE (p.id IN (SELECT rowid FROM productos_fts WHERE productos_fts MATCH ?1)
                     OR EXISTS (SELECT 1 FROM producto_codigos_barras cb2 WHERE cb2.producto_id = p.id AND cb2.codigo LIKE ?2))
                AND (?3 IS NULL OR p.categoria_id = ?3)
-               AND (?4 = 0 OR p.activo = 1)
-               AND (?5 = 0 OR (p.controla_stock = 1 AND p.stock_milli <= p.stock_min_milli))",
+               AND (?4 = 0 OR (?4 = 1 AND p.activo = 1) OR (?4 = 2 AND p.activo = 0))
+               AND (?5 = 0 OR (p.controla_stock = 1 AND p.stock_milli <= p.stock_min_milli))
+               AND (?6 = 0 OR (p.controla_stock = 1 AND p.es_combo = 0 AND p.stock_milli <= 0))
+               AND (?7 = 0 OR (?7 = 1 AND p.es_combo = 0 AND p.es_pesable = 0) OR (?7 = 2 AND p.es_combo = 1) OR (?7 = 3 AND p.es_pesable = 1))",
             true,
         )
     } else {
@@ -65,8 +118,10 @@ pub fn listar_productos(
             "WHERE (?1 = '' OR p.sku LIKE ?2 OR p.nombre LIKE ?2 OR p.marca LIKE ?2 OR p.variante LIKE ?2
                     OR EXISTS (SELECT 1 FROM producto_codigos_barras cb2 WHERE cb2.producto_id = p.id AND cb2.codigo LIKE ?2))
                AND (?3 IS NULL OR p.categoria_id = ?3)
-               AND (?4 = 0 OR p.activo = 1)
-               AND (?5 = 0 OR (p.controla_stock = 1 AND p.stock_milli <= p.stock_min_milli))",
+               AND (?4 = 0 OR (?4 = 1 AND p.activo = 1) OR (?4 = 2 AND p.activo = 0))
+               AND (?5 = 0 OR (p.controla_stock = 1 AND p.stock_milli <= p.stock_min_milli))
+               AND (?6 = 0 OR (p.controla_stock = 1 AND p.es_combo = 0 AND p.stock_milli <= 0))
+               AND (?7 = 0 OR (?7 = 1 AND p.es_combo = 0 AND p.es_pesable = 0) OR (?7 = 2 AND p.es_combo = 1) OR (?7 = 3 AND p.es_pesable = 1))",
             false,
         )
     };
@@ -79,8 +134,10 @@ pub fn listar_productos(
             p1,
             patron,
             categoria_id,
-            i64::from(solo_activos),
+            estado_filtro,
             i64::from(solo_bajo_stock),
+            solo_sin_stock,
+            tipo_filtro,
         ],
         |r| r.get(0),
     )?;
@@ -107,7 +164,7 @@ pub fn listar_productos(
          LEFT JOIN alicuotas_iva a ON a.id = p.alicuota_iva_id
          {where_sql}
          ORDER BY p.favorito DESC, p.nombre ASC
-         LIMIT ?6 OFFSET ?7"
+         LIMIT ?8 OFFSET ?9"
     );
     let mut stmt = conn.prepare(&sql_items)?;
 
@@ -116,8 +173,10 @@ pub fn listar_productos(
             p1,
             patron,
             categoria_id,
-            i64::from(solo_activos),
+            estado_filtro,
             i64::from(solo_bajo_stock),
+            solo_sin_stock,
+            tipo_filtro,
             lim,
             off,
         ],
@@ -682,12 +741,17 @@ pub fn guardar_producto(
         )?;
         ids_lote_keep.insert(tx.last_insert_rowid());
     }
-    let existentes_lote: Vec<i64> = tx
-        .prepare("SELECT id FROM producto_lotes WHERE producto_id = ?1")?
-        .query_map([prod_id], |r| r.get(0))?
+    let existentes_lote: Vec<(i64, String, i64)> = tx
+        .prepare("SELECT id, lote, cantidad_milli FROM producto_lotes WHERE producto_id = ?1")?
+        .query_map([prod_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<Vec<_>, _>>()?;
-    for eid in existentes_lote {
+    for (eid, nombre_lote, qty_lote) in existentes_lote {
         if !ids_lote_keep.contains(&eid) {
+            if qty_lote != 0 {
+                return Err(ErrorMostrador::Validacion(format!(
+                    "No se puede eliminar el lote '{nombre_lote}' mientras tenga stock ({qty_lote} milésimas); ajustalo a 0 primero."
+                )));
+            }
             tx.execute("DELETE FROM producto_lotes WHERE id = ?1", [eid])?;
         }
     }
