@@ -36,7 +36,7 @@ image-webp = "0.2"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "blocking", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 # M12: crates.io solo publica cms 0.3.0-rc.2 (sin estable 0.3.x al 2026-12-29).
 # Uso encapsulado exclusivamente en `arca/wsaa.rs::firmar_tra_cms_der` y verificado en tests DER.
